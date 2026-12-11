@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# simple-bn inbound: goat-ingress receives the outside system's messages on the link's tunnel address, checks
+# sender, format and rate, and publishes them under the outside system's keyless slot with adapter-attested
+# provenance, over mutual TLS to the router (ADR 1327). Its configuration and this machine's goat context reach
+# it as credentials (context.conf, rendered by the role); its status document goes beside the sender's.
+[Unit]
+Description=simple-bn inbound: goat-ingress on the link's tunnel address
+After=network-online.target simple-bn-ingress-firewall.service
+Wants=network-online.target
+Requires=simple-bn-ingress-firewall.service
+
+[Service]
+LoadCredential=ingress.toml:/etc/simple-bn/ingress.toml
+ExecStart=/usr/local/bin/goat-ingress --config %d/ingress.toml
+Restart=always
+RestartSec=5
+DynamicUser=yes
+User=simple-bn
+RuntimeDirectory=simple-bn
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=128M
+CPUQuota=25%
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,7 @@
 synthetic-only guard, fixed per-feed source ports, the ansible role (`ops/ansible/simple-bn.yml`) and the egress relay
 (`--input relay`), the fabric input (`--input fabric`), encryption stage 1 (WireGuard interface, key and peer) and stage 2
 with IPsec are built. The pseudo boundary node is designed, not built. Each link is declared outbound, inbound or both;
-the outbound direction is built, and the inbound direction (§2a) is designed, not built. The gate that lifts WIP: one
+both directions are built, and the inbound direction (§2a) runs with synthetic data only. The gate that lifts WIP: one
 non-synthetic feed leaves through an encrypted stage and the monitor shows it for seven days without a gap. Decision
 records: [ADR 1253](../adr/1253-simple-boundary-node-pseudo-boundary-node-and-one-boundary-monitor.md),
 [ADR 1263](../adr/1263-simple-boundary-node-partner-ipsec-gateway-fails-closed-and-real-data-needs-a-validated-module.md) for
@@ -20,7 +20,7 @@ for what it does on the far side.
 | Kind | Short name | Far side | What crosses | Decision |
 |---|---|---|---|---|
 | Federation boundary node | `bn` | another sovereign's goatnet | Zenoh, through a dedicated edge router per partner, `release/<set>/**` republished as `from/<us>/<set>/**` | [ADR 1157](../adr/1157-cross-sovereign-federation-edge-terminated.md), [`03-boundary-node.md`](../tutorials/03-boundary-node.md) |
-| Simple boundary node | `simple-bn` | a system that is not goat and does not speak Zenoh | plain UDP or TCP messages in the outside system's own format (for radar: ASTERIX CAT034 and CAT048), outbound, inbound or both, as declared per link (outbound built; inbound designed, not built) | ADR 1253, ADR 1327 |
+| Simple boundary node | `simple-bn` | a system that is not goat and does not speak Zenoh | plain UDP or TCP messages in the outside system's own format (for radar: ASTERIX CAT034 and CAT048), outbound, inbound or both, as declared per link (both built) | ADR 1253, ADR 1327 |
 | Pseudo boundary node | `pseudo-bn` | another goatnet of the same sovereign (another environment) | whatever the crossing declares; may join the far goatnet instead of opening a tunnel | ADR 1253 |
 
 **Detail.** The federation boundary node federates two fabrics and so carries the full trust model of
@@ -131,8 +131,8 @@ encryption field shows `--encryption`.
 
 Each link to an outside system is declared `direction: outbound` (the default, everything in §2), `inbound` or `both`
 ([ADR 1327](../adr/1327-a-simple-boundary-nodes-link-is-declared-outbound-inbound-or-both-and-inbound-messages-enter-under-the-outside-systems-own-slot.md)).
-`both` is one outside system and one tunnel, with traffic each way. **The `direction` field and the inbound path are
-designed, not built.**
+`both` is one outside system and one tunnel, with traffic each way. The `direction` field and the inbound path are built
+(role `simple-bn`, `tasks/inbound.yml`; adapter `goat-ingress`).
 
 ```
 outside system ──► tunnel (stage 1 or 2) ──► goat-ingress on the boundary host ──► <source-slot>/stream/asterix/<cat>/raw/v1
@@ -160,8 +160,8 @@ when the signer is a simple boundary node.
 
 | Check | Rule | Counter | Status |
 |---|---|---|---|
-| Tunnel | Inbound needs stage 1 or 2. The adapter listens on the link's tunnel address only (stage 1 the WireGuard address, stage 2 route mode `tunnel_local`); the host firewall admits the port only on the tunnel interface. The role refuses `inbound` or `both` at stage 0. Real data from outside our organization uses stage 2 on a validated module (§4) | — | built in `goat-ingress`: with `[boundary]` it refuses a wildcard listen address; the role's listener and firewall rule designed |
-| Source address | Only the declared sender's inside address, and its port when declared | `rejected_source` | built in `goat-ingress` (`wrong_sender`) |
+| Tunnel | Inbound needs stage 1 or 2. The adapter listens on the link's tunnel address only (stage 1 the WireGuard address, stage 2 route mode `tunnel_local`); the host firewall admits the port only on the tunnel interface. The role refuses `inbound` or `both` at stage 0, and stage 2 in policy mode. Real data from outside our organization uses stage 2 on a validated module (§4) | — | built: the role binds the adapter to the tunnel address and loads the table `inet simple_bn_ingress`, which drops the port on any other interface; `goat-ingress` refuses a wildcard listen address with `[boundary]` |
+| Source address | Only the declared sender's inside address, and its port when declared | `rejected_source` | built in `goat-ingress` (`wrong_sender`), and in the role's firewall table |
 | Format | ASTERIX: whole blocks and declared categories; when the link declares `sac` or `sic`, only blocks from that source (I010 of the first record), as the egress relay checks (§3). A format with no built adapter is refused by the role; CoT is designed | `rejected_format` | built in `goat-ingress` (`lint_dropped`), SAC/SIC included |
 | Rate | A per-link ceiling in datagrams and bytes per second, from the interconnection agreement, required for `inbound` and `both`; a burst of one second's allowance passes | `rate_dropped` | built in `goat-ingress` (`rate`); the adapter refuses a boundary source without one |
 
@@ -174,6 +174,28 @@ interconnection agreement records the outside system's owner's consent, and it t
 ([ADR 1224](../adr/1224-transit-is-one-hop-unless-the-owner-marks-a-general-release.md)).
 
 **What the monitor shows** is in §6: each inbound feed with its counters and state, beside the outbound feeds.
+
+**How the role builds it.** With `direction: inbound` or `both`, the role (`tasks/inbound.yml`):
+
+- refuses stage 0, stage 2 in policy mode, a slot that is not 32 hex, a port below 1024, a format other than ASTERIX, a
+  missing or zero rate ceiling, a SAC or SIC outside 0-255, and a host without a goat context (`inbound.context`, else
+  `fabric.context`);
+- reads the sender from `inbound.sender_env` and writes it only to two mode-600 files, `/etc/simple-bn/ingress.toml`
+  and `/etc/simple-bn/ingress.nft`;
+- copies `goat-ingress` from `ops/provenance/bin/linux-<arch>/` on the controller (`simple_bn_ingress_binary_src`),
+  built with `cargo build --release --locked -p goat-ingress` on a Linux machine of that architecture; a released
+  binary is designed;
+- runs `simple-bn-ingress-firewall` (the nftables table) and `simple-bn-ingress` (the adapter, a dynamic user, its
+  configuration and the machine's goat context handed over as systemd credentials). The fabric session is a zenoh
+  client over TLS with the host's own certificate and key, so the router authenticates the boundary host on every
+  connection and admits only its declared writes;
+- checks that the table is loaded, that the adapter listens on the tunnel address and nowhere else, and that it writes a
+  fresh status document with the feed `receiving` or `waiting-for-input`; then prints what the outside system needs:
+  port, format, SAC/SIC and the ceiling.
+
+An inbound-only link runs no sender. Moving a link back to `outbound`, or `-e state=absent`, stops both inbound units
+and removes their files. Tests: `ops/simple-bn/tests/test_inbound_role.py` (refusals and rendered files),
+`ops/provenance/goat-ingress/tests/adapter.rs` (wrong sender, wrong format and over-rate datagrams are never published).
 
 ## 3. Where a simple-bn runs
 
@@ -602,9 +624,10 @@ simple_bn:
   scene: {reference: [<lat>, <lon>]}                  # notional: one shared scene; radars have a profile `site`, the fused feed `kind: fused`
   relay: {from_env: <ENV VAR>}                        # relay: the inside senders' mesh addresses, comma-separated, from the store
   fabric: {context: <goat context dir on the host>, relay_dest_env: <ENV VAR>}   # fabric: the relay's mesh address
-  direction: outbound                                 # outbound | inbound | both (designed: §2a); default outbound
-  inbound:                                            # inbound and both only; refused at stage 0
+  direction: outbound                                 # outbound | inbound | both (§2a); default outbound
+  inbound:                                            # inbound and both only; refused at stage 0 and in IPsec policy mode
     source_slot: <keyless source slot>                # the outside system, enrolled keyless with this host as adapter
+    context: <goat context dir on the host>           # optional; default fabric.context
     port: <udp port on the tunnel address>
     sender_env: <ENV VAR>                             # the outside system's inside address[:port], from the store
     format: asterix:034,048                           # declared categories
@@ -715,14 +738,28 @@ fixed address and dials us, declare a responder (`initiator: false`) with the `r
 tunnel as not up until they connect. When their gateway is route-based, declare `mode: route` with the tunnel subnet
 and the two tunnel addresses agreed with them, and give them our tunnel address and the feeds' source ports.
 
+**When the link is inbound or both** (§2a):
+
+1. Enroll the outside system as a keyless source with this host in `adapters` and `receive` naming the tunnel
+   interface, the port and the sender ([`pod-carriage-and-provenance.md`](pod-carriage-and-provenance.md) §7.3), so the
+   core router renders its carriage subject and admits the host's writes to that slot only.
+2. Put the outside system's inside address in the secret store and name its variable in `inbound.sender_env`; take
+   the rate ceiling from the interconnection agreement.
+3. Stage the `goat-ingress` binary in `ops/provenance/bin/linux-<arch>/` and run the playbook. The run ends by printing
+   the port, format and ceiling to give the outside system.
+4. From another machine, `goat sub '<source-slot>/stream/asterix/**' --provenance` shows each sample
+   `adapter-attested` by this host.
+
 `-e state=absent` stops the services and removes the files.
 
-Checks on the host: `systemctl is-active simple-bn-sender bn-monitor`, `curl http://<mesh address>:8740/healthz`.
+Checks on the host: `systemctl is-active simple-bn-sender bn-monitor` (inbound: `simple-bn-ingress`),
+`curl http://<mesh address>:8740/healthz`.
 From the operator's machine, `goatbuilder doctor --target simple-boundary --site <site> --live` reads the same on each
-machine of the type, as root over Ansible, and changes nothing: the sender and the monitor running, the receiver file
-mode 600 and root's, the monitor listening on the mesh address only, and the declared stage's tunnel up (a WireGuard
-handshake in the last 180 s at stage 1, an installed IPsec child SA at stage 2). A fact it cannot read is UNKNOWN,
-never a pass. Built.
+machine of the type, as root over Ansible, and changes nothing: the services the link's direction needs running (the
+sender for outbound, `simple-bn-ingress` for inbound, both for `both`, read from `SIMPLE_BN_DIRECTION` in the receiver
+file) and the monitor, the receiver file mode 600 and root's, the monitor listening on the mesh address only, and the
+declared stage's tunnel up (a WireGuard handshake in the last 180 s at stage 1, an installed IPsec child SA at stage
+2). A fact it cannot read is UNKNOWN, never a pass. Built.
 Tests: `python3 -m unittest discover -s ops/simple-bn/tests`.
 
 ## 8a. Repeating a feed into a partner's IPsec gateway

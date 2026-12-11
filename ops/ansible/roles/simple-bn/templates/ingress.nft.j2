@@ -1,0 +1,18 @@
+# Rendered by the simple-bn role: the inbound port of this link is admitted only on the tunnel
+# interface and only from the declared sender (ADR 1327 decision 5). A table of its own: it only
+# drops, so another table's rules stay as they are. Mode 600; it names the sender.
+{% set _ip = _sbn_in_sender.split(':')[0] %}
+{% set _port = _sbn_in_conf.port | int %}
+table inet simple_bn_ingress
+delete table inet simple_bn_ingress
+table inet simple_bn_ingress {
+  chain input {
+    type filter hook input priority filter - 5; policy accept;
+    udp dport {{ _port }} iifname != "{{ _sbn_in_iface | trim }}" counter drop comment "inbound: tunnel interface only"
+    udp dport {{ _port }} meta nfproto ipv6 counter drop comment "inbound: IPv4 sender only"
+    udp dport {{ _port }} ip saddr != {{ _ip }} counter drop comment "inbound: the declared sender only"
+{% if ':' in _sbn_in_sender %}
+    udp dport {{ _port }} udp sport != {{ _sbn_in_sender.split(':')[1] | int }} counter drop comment "inbound: the declared sender port only"
+{% endif %}
+  }
+}

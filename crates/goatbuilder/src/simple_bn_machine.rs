@@ -25,7 +25,8 @@ const HANDSHAKE_SECONDS: u64 = 180;
 /// encryption and tunnel interface lines only.
 const READ: &str = concat!(
     "E=/etc/simple-bn/receiver.env; ",
-    "for u in simple-bn-sender bn-monitor; do echo \"GBSB unit $u $(systemctl is-active $u 2>/dev/null || true)\"; done; ",
+    "for u in simple-bn-sender simple-bn-ingress bn-monitor; do echo \"GBSB unit $u $(systemctl is-active $u 2>/dev/null || true)\"; done; ",
+    "echo \"GBSB dir $(sed -n 's/^SIMPLE_BN_DIRECTION=//p' $E 2>/dev/null)\"; ",
     "echo \"GBSB file $(stat -c '%a %U' $E 2>/dev/null || echo absent)\"; ",
     "echo \"GBSB enc $(sed -n 's/^SIMPLE_BN_ENCRYPTION=//p' $E 2>/dev/null)\"; ",
     "W=$(sed -n 's/^SIMPLE_BN_WG_INTERFACE=//p' $E 2>/dev/null); ",
@@ -73,7 +74,21 @@ pub(crate) fn judge(facts: &str) -> Result<(Vec<String>, Vec<String>), String> {
         })
     };
     let (mut held, mut off) = (Vec::new(), Vec::new());
-    for unit in ["simple-bn-sender", "bn-monitor"] {
+    // The link's direction (ADR 1327) decides which services must run: the sender for outbound,
+    // goat-ingress for inbound. A receiver file from before the field names none: outbound.
+    let dir = line("dir").filter(|d| !d.is_empty());
+    let units: &[&str] = match dir.as_deref().unwrap_or("outbound") {
+        "outbound" => &["simple-bn-sender", "bn-monitor"],
+        "inbound" => &["simple-bn-ingress", "bn-monitor"],
+        "both" => &["simple-bn-sender", "simple-bn-ingress", "bn-monitor"],
+        d => {
+            off.push(format!(
+                "the receiver file names direction {d}, which is not outbound, inbound or both"
+            ));
+            &["bn-monitor"]
+        }
+    };
+    for unit in units {
         match line(&format!("unit {unit}"))
             .ok_or_else(|| format!("{unit}'s state was not read"))?
             .as_str()
@@ -293,6 +308,48 @@ mod tests {
         let (_, off) = judge(&format!("{s2}GBSB sas 1 0\n")).unwrap();
         assert!(off[0].contains("IPsec not up"), "{off:?}");
         assert!(judge(&s2).is_err(), "stage 2 with no SA line is unknown");
+    }
+
+    #[test]
+    fn the_direction_decides_which_services_must_run() {
+        let inbound = STAGE0
+            .replace(
+                "GBSB unit simple-bn-sender active",
+                "GBSB unit simple-bn-sender inactive\nGBSB unit simple-bn-ingress active",
+            )
+            .replace("GBSB file", "GBSB dir inbound\nGBSB file");
+        let (held, off) = judge(&inbound).unwrap();
+        assert!(
+            off.is_empty(),
+            "an inbound-only link runs no sender: {off:?}"
+        );
+        assert!(
+            held.iter().any(|h| h.contains("simple-bn-ingress running")),
+            "{held:?}"
+        );
+
+        let both = inbound.replace("dir inbound", "dir both");
+        let (_, off) = judge(&both).unwrap();
+        assert_eq!(off, vec!["simple-bn-sender is inactive".to_string()]);
+
+        let down = inbound.replace("simple-bn-ingress active", "simple-bn-ingress failed");
+        let (_, off) = judge(&down).unwrap();
+        assert_eq!(off, vec!["simple-bn-ingress is failed".to_string()]);
+        assert!(
+            judge(&inbound.replace("GBSB unit simple-bn-ingress active\n", "")).is_err(),
+            "an inbound link whose adapter state was not read is unknown"
+        );
+
+        let outbound = STAGE0.replace("GBSB file", "GBSB dir \nGBSB file");
+        assert!(
+            judge(&outbound).unwrap().1.is_empty(),
+            "an empty direction is outbound"
+        );
+        let (_, off) = judge(&STAGE0.replace("GBSB file", "GBSB dir sideways\nGBSB file")).unwrap();
+        assert!(
+            off.iter().any(|o| o.contains("direction sideways")),
+            "{off:?}"
+        );
     }
 
     #[test]

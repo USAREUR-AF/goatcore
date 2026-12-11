@@ -1,10 +1,20 @@
 ---
+# Each link is declared outbound (the default), inbound or both (ADR 1327). Outbound is the sender
+# below; inbound is goat-ingress on the tunnel address (tasks/inbound.yml).
+- name: simple-bn | the link's direction
+  ansible.builtin.set_fact:
+    _sbn_out: "{{ (simple_bn.direction | default('outbound')) in ['outbound', 'both'] }}"
+    _sbn_in: "{{ (simple_bn.direction | default('outbound')) in ['inbound', 'both'] }}"
+    _sbn_in_conf: "{{ simple_bn.inbound | default({}) }}"
+    _sbn_in_context: "{{ (simple_bn.inbound | default({})).context | default((simple_bn.fabric | default({})).context | default('')) }}"
+
 - name: simple-bn | the declaration is complete
   ansible.builtin.assert:
     that:
       - simple_bn.node is defined
       - simple_bn.receiver.label is defined and simple_bn.receiver.label is match('^[a-z0-9][a-z0-9-]{0,62}$')
-      - simple_bn.receiver.dest_env is defined or (simple_bn.input | default('notional')) in ['relay', 'fabric']
+      - (simple_bn.direction | default('outbound')) in ['outbound', 'inbound', 'both']
+      - not (_sbn_out | bool) or simple_bn.receiver.dest_env is defined or (simple_bn.input | default('notional')) in ['relay', 'fabric']
       - (simple_bn.input | default('notional')) in ['notional', 'relay', 'fabric']
       - simple_bn.scene is not defined or ((simple_bn.input | default('notional')) == 'notional' and (simple_bn.scene.reference | length) == 2)
       - (simple_bn.input | default('notional')) != 'fabric' or (simple_bn.fabric.context is defined and simple_bn.fabric.relay_dest_env is defined)
@@ -12,16 +22,19 @@
       - (simple_bn.encryption.stage | default(0) | int) != 1 or (simple_bn.wireguard.interface is defined)
       - (simple_bn.receiver.transport | default('udp')) in ['udp', 'tcp']
       - (simple_bn.encryption.stage | default(0) | int) in [0, 1, 2]
-      - simple_bn.feeds is defined and (simple_bn.feeds | length > 0)
+      - not (_sbn_out | bool) or (simple_bn.feeds is defined and (simple_bn.feeds | length > 0))
       - (simple_bn.receiver.feedback_port | default(0) | int) == 0 or ((simple_bn.receiver.feedback_port | int) >= 1024 and (simple_bn.receiver.feedback_port | int) <= 65535)
       # Stage 0 (plain) carries notional data only; the sender refuses it too.
       - (simple_bn.encryption.stage | default(0) | int) != 0 or (simple_bn.input | default('notional')) == 'notional'
+      # Inbound needs a tunnel (tasks/inbound.yml checks the rest of the inbound declaration).
+      - not (_sbn_in | bool) or (simple_bn.encryption.stage | default(0) | int) in [1, 2]
     fail_msg: >-
-      simple_bn needs node, receiver.label (one DNS label), receiver.dest_env (a relay may leave
-      it out and hold), transport udp|tcp, encryption.stage 0|1|2 (stage 1 names
-      wireguard.interface), input notional|relay|fabric (a relay names relay.from_env; the fabric
-      sender names fabric.context and fabric.relay_dest_env) and feeds;
-      stage 0 carries notional input only (docs/design/simple-boundary-node.md §7).
+      simple_bn needs node, receiver.label (one DNS label), direction outbound|inbound|both (default
+      outbound), transport udp|tcp, encryption.stage 0|1|2 (stage 1 names wireguard.interface); an
+      outbound link also receiver.dest_env (a relay may leave it out and hold), input
+      notional|relay|fabric (a relay names relay.from_env; the fabric sender names fabric.context and
+      fabric.relay_dest_env) and feeds; stage 0 carries notional input only and no inbound direction
+      (docs/design/simple-boundary-node.md §2a, §7).
   when: simple_bn_state == 'present'
 
 # Encryption stage 2 with IPsec to the receiver's gateway (tasks/ipsec.yml). The filter reads the
@@ -55,7 +68,7 @@
 - name: simple-bn | read the feed profiles
   ansible.builtin.set_fact:
     _simple_bn_profiles: "{{ lookup('file', simple_bn_tree_root ~ '/' ~ simple_bn.profiles) | from_json }}"
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | every feed declares its own fixed source port
   ansible.builtin.assert:
@@ -67,7 +80,7 @@
     fail_msg: >-
       every feed in simple_bn.feeds needs a profile in {{ simple_bn.profiles }} with its own
       src_port (1024-65535, unique): the receiver allowlists our address and these ports.
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | the receiver address is in the env (a relay with none declared holds)
   ansible.builtin.set_fact:
@@ -82,7 +95,7 @@
     that: _simple_bn_dest is match('^[A-Za-z0-9.-]+:[0-9]{1,5}$') or ((_simple_bn_relay | bool or _simple_bn_fabric | bool) and _simple_bn_dest == '')
     fail_msg: "export {{ simple_bn.receiver.dest_env | default('the receiver.dest_env variable') }} as HOST:PORT (resolve it from the secret store with with-secrets); the value is never printed."
   no_log: true
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | directories
   ansible.builtin.file:
@@ -97,6 +110,7 @@
     - {path: /etc/systemd/system/simple-bn-sender.service.d, mode: "0755"}
     - {path: /etc/systemd/system/bn-monitor.service.d, mode: "0755"}
     - {path: /etc/systemd/system/bn-monitor-receiver.service.d, mode: "0755"}
+    - {path: /etc/systemd/system/simple-bn-ingress.service.d, mode: "0755"}
     - {path: /etc/systemd/system/strongswan.service.d, mode: "0755"}
   become: true
   when: simple_bn_state == 'present'
@@ -259,7 +273,7 @@
       {{ simple_bn.feeds | map('extract', _doc) | selectattr('reshape', 'defined') | map(attribute='reshape')
          | map('dict2items') | flatten | selectattr('key', 'in', ['position_env', 'reference_env'])
          | map(attribute='value') | unique | list }}
-  when: simple_bn_state == 'present' and simple_bn.profiles is defined
+  when: simple_bn_state == 'present' and simple_bn.profiles is defined and (_sbn_out | bool)
 
 - name: simple-bn | reshape - every named position is set, as lat,lon[,height_m]
   ansible.builtin.assert:
@@ -280,7 +294,7 @@
       {{ simple_bn.feeds | map('extract', _doc) | selectattr('reshape', 'defined') | map(attribute='reshape')
          | map('dict2items') | flatten | selectattr('key', 'equalto', 'geoid_undulation_env')
          | map(attribute='value') | unique | list }}
-  when: simple_bn_state == 'present' and simple_bn.profiles is defined
+  when: simple_bn_state == 'present' and simple_bn.profiles is defined and (_sbn_out | bool)
 
 - name: simple-bn | reshape - every named geoid undulation is set, in metres
   ansible.builtin.assert:
@@ -380,9 +394,22 @@
     enabled: true
     state: started
     daemon_reload: true
-  loop: [simple-bn-sender, bn-monitor]
+  loop: "{{ (['simple-bn-sender'] if (_sbn_out | bool) else []) + ['bn-monitor'] }}"
   become: true
   when: simple_bn_state == 'present'
+
+- name: simple-bn | an inbound-only link runs no sender
+  ansible.builtin.systemd:
+    name: simple-bn-sender
+    enabled: false
+    state: stopped
+  become: true
+  failed_when: false
+  when: simple_bn_state == 'present' and not (_sbn_out | bool)
+
+- name: simple-bn | inbound removed (outbound only, or absent)
+  ansible.builtin.include_tasks: inbound-absent.yml
+  when: simple_bn_state == 'absent' or not (_sbn_in | default(false) | bool)
 
 # The receiver's view of the monitor (monitor.receiver: true): the same read-only API, bound to our
 # tunnel address so only the tunnel's one peer, the receiver, reaches it. Its own handler, so adding it
@@ -448,6 +475,11 @@
 - name: simple-bn | apply any change now, so the checks below see it
   ansible.builtin.meta: flush_handlers
 
+# After the flush above, so the receiver's monitor unit exists before inbound.yml flushes again.
+- name: simple-bn | inbound - goat-ingress on the tunnel address
+  ansible.builtin.include_tasks: inbound.yml
+  when: simple_bn_state == 'present' and (_sbn_in | bool)
+
 - name: simple-bn | the sender writes a fresh status file with every feed sending (a relay - holding or waiting)
   ansible.builtin.command:
     cmd: >-
@@ -467,7 +499,7 @@
   until: _simple_bn_status.rc == 0
   changed_when: false
   become: true
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | the monitor answers on the mesh address
   ansible.builtin.shell:
@@ -509,7 +541,10 @@
 
 - name: simple-bn | summary
   ansible.builtin.debug:
-    msg: "{{ simple_bn.node }}: {{ _simple_bn_status.stdout }}; monitor ok on port {{ simple_bn_monitor_port }}; receiver {{ simple_bn.receiver.label }}"
+    msg: >-
+      {{ simple_bn.node }}: {{ simple_bn.direction | default('outbound') }};
+      {{ ('out ' ~ _simple_bn_status.stdout ~ '; ') if (_sbn_out | bool) else '' }}{{ ('in ' ~ _sbn_in_status.stdout ~ '; ') if (_sbn_in | bool) else '' }}monitor
+      ok on port {{ simple_bn_monitor_port }}; receiver {{ simple_bn.receiver.label }}
   when: simple_bn_state == 'present'
 
 # What the receiver needs for its firewall and its decoder, read from what the sender is
@@ -524,14 +559,14 @@
   register: _simple_bn_running
   changed_when: false
   become: true
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | the running source ports are the declared ones
   ansible.builtin.assert:
     that: (_simple_bn_running.stdout | from_json | map(attribute='src_port') | map('int') | list | sort)
           == (simple_bn.feeds | map('extract', _simple_bn_profiles) | map(attribute='src_port') | map('int') | list | sort)
     fail_msg: "a feed is not sending from its declared src_port: {{ _simple_bn_running.stdout }}"
-  when: simple_bn_state == 'present' and not (_simple_bn_fabric | bool)
+  when: simple_bn_state == 'present' and (_sbn_out | bool) and not (_simple_bn_fabric | bool)
 
 - name: simple-bn | facts for the receiver (firewall and decoder)
   ansible.builtin.debug:
@@ -547,7 +582,7 @@
       {% for f in (_simple_bn_running.stdout | from_json) %}
         {{ f.title }}: SAC {{ f.sac if f.sac is not none else "(the radar's own)" }}, SIC {{ f.sic if f.sic is not none else "(the radar's own)" }}, source port {{ f.src_port }}
       {% endfor %}
-  when: simple_bn_state == 'present'
+  when: simple_bn_state == 'present' and (_sbn_out | bool)
 
 - name: simple-bn | stopped and disabled (absent)
   ansible.builtin.systemd:
