@@ -17,16 +17,21 @@ for n in 1 2 3 4 7; do
 done
 # shard-list.sh, the split partition-harness.yml runs: every scenario exactly
 # once, and shard 0, which also runs the checks that are not scenarios, takes
-# the fewest of CI's three shards.
+# the fewest of CI's four shards, the scenarios it hands on going to the
+# other three in turn (no shard more than one over another).
 names="$(sed 's#^scenarios/##; s#\.sh$##' <<< "$all")"
 for n in 1 2 3 4 7; do
   got="$(for ((i = 0; i < n; i++)); do "$HERE/shard-list.sh" "$i/$n"; done | sort)"
   if [[ "$got" == "$names" ]]; then ok "shard-list.sh, $n shard(s): each of $total scenarios exactly once"; else bad "shard-list.sh, $n shard(s): the union is not every scenario exactly once"; fi
 done
-c0="$("$HERE/shard-list.sh" 0/3 | wc -l | tr -d ' ')"
-c1="$("$HERE/shard-list.sh" 1/3 | wc -l | tr -d ' ')"
-c2="$("$HERE/shard-list.sh" 2/3 | wc -l | tr -d ' ')"
-if (( c0 < c1 && c0 < c2 )); then ok "shard-list.sh, 3 shards: shard 0 takes the fewest ($c0, against $c1 and $c2)"; else bad "shard-list.sh, 3 shards: shard 0 takes $c0, not fewer than $c1 and $c2"; fi
+c=()
+for i in 0 1 2 3; do c+=("$("$HERE/shard-list.sh" "$i/4" | wc -l | tr -d ' ')"); done
+if (( c[0] < c[1] && c[0] < c[2] && c[0] < c[3] )); then ok "shard-list.sh, 4 shards: shard 0 takes the fewest (${c[0]}, against ${c[1]}, ${c[2]} and ${c[3]})"; else bad "shard-list.sh, 4 shards: shard 0 takes ${c[0]}, not fewer than ${c[1]}, ${c[2]} and ${c[3]}"; fi
+base=(); extra=()
+for i in 0 1 2 3; do base+=("$(HARNESS_SHARD="$i/4" HARNESS_LIST=1 "$HERE/run.sh" | wc -l | tr -d ' ')"); extra+=($(( c[i] - base[i] ))); done
+handed=$(( base[0] - c[0] ))
+lo="$(printf '%s\n' "${extra[@]:1}" | sort -n | head -1)"; hi="$(printf '%s\n' "${extra[@]:1}" | sort -n | tail -1)"
+if (( handed > 0 && extra[1] + extra[2] + extra[3] == handed && lo >= 0 && hi - lo <= 1 )); then ok "shard-list.sh, 4 shards: the $handed shard 0 hands on go to shards 1-3 in turn (${extra[1]}, ${extra[2]}, ${extra[3]})"; else bad "shard-list.sh, 4 shards: shard 0 hands on $handed, taken by shards 1-3 as ${extra[1]}, ${extra[2]}, ${extra[3]}"; fi
 for wrong in 3/3 x/2 1 2/0 -1/2 ""; do
   if "$HERE/shard-list.sh" "$wrong" >/dev/null 2>&1; then bad "shard-list.sh '$wrong' accepted"; else ok "shard-list.sh '$wrong' refused"; fi
 done
