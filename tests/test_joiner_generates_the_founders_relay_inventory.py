@@ -21,7 +21,7 @@ class BothDrivers(unittest.TestCase):
                    "generate-relays.sh' $JFS_W $JFS_TF_W")
 
     def test_the_binary(self):
-        self.check((ROOT / "crates/goatbuilder/src/standup.rs").read_text(),
+        self.check("".join(f.read_text() for f in [ROOT / "crates/goatbuilder/src/standup.rs", *sorted((ROOT / "crates/goatbuilder/src/standup").glob("*.rs"))]),
                    "generate-relays.sh' {w} {tf}")
 
     def test_the_scan_reads_that_command_as_a_generated_inventory(self):

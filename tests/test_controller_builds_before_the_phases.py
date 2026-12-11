@@ -95,7 +95,7 @@ class Coverage(unittest.TestCase):
 
     def test_both_drivers_run_it_in_phase_1_before_any_host_changes(self):
         sh = (ROOT / "ops/scripts/goat-standup.sh").read_text()
-        rs = (ROOT / "crates/goatbuilder/src/standup.rs").read_text()
+        rs = "".join(f.read_text() for f in [ROOT / "crates/goatbuilder/src/standup.rs", *sorted((ROOT / "crates/goatbuilder/src/standup").glob("*.rs"))])
         self.assertIn('[ "$LITE" = 1 ] || \\\nstep 1 GATE "controller builds:', sh)
         self.assertRegex(sh, r'step 1 GATE "controller builds:[^\n]*\n\s+"\'\$REPO/ops/scripts/controller-builds\.sh\'"')
         self.assertRegex(rs, r'p\(1, "GATE", "controller builds:[^\n]*controller-builds\.sh')

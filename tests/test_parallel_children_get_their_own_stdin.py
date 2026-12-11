@@ -15,7 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class OwnStdin(unittest.TestCase):
     def test_every_spawn_in_the_binary_sets_a_null_stdin(self):
-        src = (ROOT / "crates/goatbuilder/src/standup.rs").read_text()
+        src = "".join(f.read_text() for f in [ROOT / "crates/goatbuilder/src/standup.rs", *sorted((ROOT / "crates/goatbuilder/src/standup").glob("*.rs"))])
         # One builder chain per statement: rustfmt lays a chain over many lines.
         statements = re.sub(r"\s*\n\s*", " ", src).split(";")
         spawns = [s for s in statements if ".spawn()" in s and "site_phase_command(" in s]

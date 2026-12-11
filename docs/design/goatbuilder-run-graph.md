@@ -196,7 +196,7 @@ drawing out; `draw`, `draw_teardown` (`crates/goatbuilder/src/standup.rs`) and
   running at once. A wave of one step is one node on the spine. The waves are
   numbered as the run's progress lines number them (`wave 2 of 5`), and a step
   pinned to run alone (`serial:`) is one node with its reason under it. The
-  drawing takes the order the run executes (`run_order` in `standup.rs`): the
+  drawing takes the order the run executes (`run_order` in `standup/waves.rs`): the
   run queues phase 12's wave steps and runs the queue when the next event is not
   a phase-12 step, while a `serial:` step runs where it stands, so a serial step
   such as `inputs-after` is drawn before the waves of its block, not between

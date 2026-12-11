@@ -1041,8 +1041,8 @@ phases are the next three levers.
 | The per-phase line of the designed form (`phase 7/14 <name>  <start> → <end>  <duration>  <outcome>`) | designed |
 | A `took` line and a timing-file row per step, for `standup`, `join-node` and `teardown` | built (`record_timing`, `crates/goatbuilder/src/standup.rs:729`; `join-node` at `crates/goatbuilder/src/joinnode.rs:851`; `teardown` at `standup.rs:1823`) |
 | The process summary line, for all three | built (`timing_summary`, `standup.rs:868`; `join-node` at `joinnode.rs:872`; `teardown` at `standup.rs:1831`) |
-| The founder run's numbers across resumes: total since phase 1, phase 11, total without it, the stops and the slowest phases | built for `standup` (`run_evidence`, `standup.rs:777`) |
-| Phase 11 recorded as a row | built (`record_stop`, `standup.rs:736`, and `close_operator_stop`, `standup.rs:759`) |
+| The founder run's numbers across resumes: total since phase 1, phase 11, total without it, the stops and the slowest phases | built for `standup` (`run_evidence`, `standup/timing.rs`) |
+| Phase 11 recorded as a row | built (`record_stop`, `standup/timing.rs`, and `close_operator_stop`, `standup/timing.rs`) |
 | A cause code on every stop | built for a failed step of all three verbs; a refusal before the first step writes no row |
 | The image pull, the observability legs and their joins as rows | designed |
 | A generator for a full goatnet's cloud tree | not built |
