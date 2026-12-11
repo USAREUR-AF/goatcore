@@ -37,6 +37,12 @@ files:
   - path: ops/ansible/roles/id-admin-console-store/tests/shared-database/run.sh
     class: follows-flag
     why: the role with the flag true, on a new host, a refused site and one merge.sh moved; one run with it false
+  - path: ops/ansible/group_vars/_examples/postgres-a-socket-client-id-console.example.yml
+    class: follows-flag
+    why: the console's socket-client entries name its two old databases while the flag is false and goat_admin when it is true; an example, opens nothing
+  - path: ops/ansible/roles/id-admin-console-store/tests/socket-test.yml
+    class: old-layout
+    why: the socket switch's checks against a stand-in, with the console's two old databases as socket-client entries; localhost only, opens no database
   - path: ops/ansible/roles/id-admin-console-store/tests/spock-access/run.sh
     class: schema
     why: names the console's two schemas in goat_admin, where Spock replicates it, in the console's DSNs and its replication set; opens no old database

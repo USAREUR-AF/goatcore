@@ -1,0 +1,57 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# socket-checks.yml: the checks for id_admin_console_db_socket (ADR 1323
+# decision 2), run before anything is changed. Variables only, so
+# tests/socket-test.yml runs this file on localhost.
+#
+# With the switch on: the store is postgres, database TLS is off (the DSNs
+# take the socket or TLS, never both), and postgres_a_socket_clients holds
+# exactly the entries the DSNs need, id_admin_console_socket_clients: one per
+# database, each with this container's name, the console's role and the uid
+# the console runs as. An entry for this container on any other database is
+# refused too: the console's line in pg_hba.conf names only the databases it
+# reads.
+
+- name: id-admin-console-store | id_admin_console_db_socket is true or false
+  ansible.builtin.assert:
+    that: id_admin_console_db_socket is boolean
+    fail_msg: >-
+      {{ inventory_hostname }}: id_admin_console_db_socket must be true or
+      false, not {{ id_admin_console_db_socket | to_json }}. Nothing was changed.
+    quiet: true
+
+- name: id-admin-console-store | the database hop is the socket or TLS, not both
+  ansible.builtin.assert:
+    that: not ((id_admin_console_db_socket | bool) and (id_admin_console_db_tls | bool))
+    fail_msg: >-
+      {{ inventory_hostname }}: id_admin_console_db_socket and
+      id_admin_console_db_tls are both true. The console reaches postgres-a
+      through its Unix socket or over TLS; set one. Nothing was changed.
+    quiet: true
+
+- name: id-admin-console-store | the socket's entries in postgres_a_socket_clients
+  when: id_admin_console_db_socket | bool
+  vars:
+    _want: >-
+      {% set o = [] %}{% for c in id_admin_console_socket_clients %}{%
+      set _ = o.append([c.name, c.database, c.role, c.uid | string] | join(' ')) %}{% endfor %}{{ o }}
+    _have: >-
+      {% set o = [] %}{% for c in postgres_a_socket_clients | default([], true) %}{%
+      set _ = o.append([c.name | default(''), c.database | default(''), c.role | default(''),
+                        c.uid | default('') | string] | join(' ')) %}{% endfor %}{{ o }}
+    _mine: >-
+      {{ _have | select('match', '^' ~ (id_admin_console_socket_client_name | regex_escape) ~ ' ') | list }}
+  ansible.builtin.assert:
+    that:
+      - id_admin_console_store == 'postgres'
+      - _want | difference(_have) | length == 0
+      - _mine | difference(_want) | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: id_admin_console_db_socket needs
+      id_admin_console_store postgres and these entries, and no others for
+      {{ id_admin_console_socket_client_name }}, in postgres_a_socket_clients:
+      {{ id_admin_console_socket_clients | to_json }}. Missing:
+      {{ _want | difference(_have) | to_json }}; not wanted:
+      {{ _mine | difference(_want) | to_json }}. Nothing was changed.
+    quiet: true
