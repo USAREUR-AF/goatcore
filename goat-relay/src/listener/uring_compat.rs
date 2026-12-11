@@ -66,7 +66,11 @@ enum ReadState {
     InFlight(IoBufFuture),
     /// Bytes read; we have data sitting in the buffer waiting to be
     /// drained by the consumer (`poll_read` calls).
-    Buffered { buf: Vec<u8>, consumed: usize, len: usize },
+    Buffered {
+        buf: Vec<u8>,
+        consumed: usize,
+        len: usize,
+    },
     /// EOF — the kernel returned 0 bytes; surface to all subsequent
     /// `poll_read` callers and never re-submit.
     Eof,
@@ -128,7 +132,11 @@ impl AsyncRead for UringTcpStream {
                     self.read_state = ReadState::Eof;
                     return Poll::Ready(Ok(()));
                 }
-                ReadState::Buffered { mut buf, consumed, len } => {
+                ReadState::Buffered {
+                    mut buf,
+                    consumed,
+                    len,
+                } => {
                     let remaining = len - consumed;
                     let to_copy = remaining.min(out.remaining());
                     out.put_slice(&buf[consumed..consumed + to_copy]);
@@ -138,7 +146,11 @@ impl AsyncRead for UringTcpStream {
                         buf.clear();
                         self.read_state = ReadState::Idle(buf);
                     } else {
-                        self.read_state = ReadState::Buffered { buf, consumed: new_consumed, len };
+                        self.read_state = ReadState::Buffered {
+                            buf,
+                            consumed: new_consumed,
+                            len,
+                        };
                     }
                     return Poll::Ready(Ok(()));
                 }
@@ -231,31 +243,26 @@ impl AsyncWrite for UringTcpStream {
                     // committed to the OS buffer before we signal
                     // success.
                 }
-                WriteState::InFlight(mut fut) => {
-                    match fut.as_mut().poll(cx) {
-                        Poll::Pending => {
-                            self.write_state = WriteState::InFlight(fut);
-                            return Poll::Pending;
-                        }
-                        Poll::Ready((Ok(n), buf)) => {
-                            self.write_state = WriteState::Idle(buf);
-                            return Poll::Ready(Ok(n));
-                        }
-                        Poll::Ready((Err(e), buf)) => {
-                            self.write_state = WriteState::Idle(buf);
-                            return Poll::Ready(Err(e));
-                        }
+                WriteState::InFlight(mut fut) => match fut.as_mut().poll(cx) {
+                    Poll::Pending => {
+                        self.write_state = WriteState::InFlight(fut);
+                        return Poll::Pending;
                     }
-                }
+                    Poll::Ready((Ok(n), buf)) => {
+                        self.write_state = WriteState::Idle(buf);
+                        return Poll::Ready(Ok(n));
+                    }
+                    Poll::Ready((Err(e), buf)) => {
+                        self.write_state = WriteState::Idle(buf);
+                        return Poll::Ready(Err(e));
+                    }
+                },
                 WriteState::Transient => unreachable!("write_state should never observe Transient"),
             }
         }
     }
 
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // Drive any in-flight write to completion. tokio-uring writes
         // are direct kernel submissions; once the future completes,
         // the bytes are in the kernel's send buffer. No additional
@@ -286,10 +293,7 @@ impl AsyncWrite for UringTcpStream {
         }
     }
 
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // Drain any in-flight write, then we're done. tokio-uring
         // TcpStream's Drop closes the underlying fd; explicit
         // shutdown could call `inner.shutdown(...)` but tokio's

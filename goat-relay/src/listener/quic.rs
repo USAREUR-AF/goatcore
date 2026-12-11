@@ -161,18 +161,18 @@ pub async fn serve<C>(
 where
     C: std::future::Future<Output = ()>,
 {
-    let quic_crypto = match quinn::crypto::rustls::QuicServerConfig::try_from(
-        config.tls_config.as_ref().clone(),
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = bound_addr_tx.send(None);
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("rustls ServerConfig is not QUIC-compatible: {e}"),
-            ));
-        }
-    };
+    let quic_crypto =
+        match quinn::crypto::rustls::QuicServerConfig::try_from(config.tls_config.as_ref().clone())
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = bound_addr_tx.send(None);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("rustls ServerConfig is not QUIC-compatible: {e}"),
+                ));
+            }
+        };
     let mut quic_server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
     // F-217 fix — without an explicit TransportConfig, quinn advertises its
     // own (short) default `max_idle_timeout`, and since the negotiated idle
@@ -371,9 +371,7 @@ async fn handle_connection(
     let _ = keepalive_task.await;
     let _ = writer_task.await;
 
-    eprintln!(
-        "quic: connection from {peer} (peer_id={auth_peer_id:?}) closed: {reader_outcome:?}"
-    );
+    eprintln!("quic: connection from {peer} (peer_id={auth_peer_id:?}) closed: {reader_outcome:?}");
 }
 
 /// Drive the auth-handshake-FSM over the first datagram exchange.
@@ -506,9 +504,7 @@ async fn run_reader(
                 }
             }
             other => {
-                eprintln!(
-                    "quic: peer_id={auth_peer_id:?} sent {other:?} (mid-conn); ignoring"
-                );
+                eprintln!("quic: peer_id={auth_peer_id:?} sent {other:?} (mid-conn); ignoring");
             }
         }
     }
@@ -544,12 +540,10 @@ fn dispatch_transport(
         ));
     }
     let mut dest_id_bytes = [0u8; PEER_ID_SIZE];
-    dest_id_bytes
-        .copy_from_slice(&buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET]);
+    dest_id_bytes.copy_from_slice(&buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET]);
     let dest_id = PeerId::from_bytes(dest_id_bytes);
 
-    rewrite_peer_id(&mut buf, &source_peer_id)
-        .map_err(|e| format!("rewrite_peer_id: {e}"))?;
+    rewrite_peer_id(&mut buf, &source_peer_id).map_err(|e| format!("rewrite_peer_id: {e}"))?;
 
     let frame = Bytes::from(buf);
     // All drop reasons are silent per spec §3.3 and now COUNTED in
@@ -558,7 +552,10 @@ fn dispatch_transport(
     // `RoutingTable::drop_stats`. `forward_data` also attributes the bytes
     // to the source + destination per-peer counters (ADR 1055 §2b).
     match routing_table.forward_data(&source_peer_id, &dest_id, frame) {
-        Ok(()) | Err(ForwardError::PeerNotFound | ForwardError::WriterClosed | ForwardError::WriterFull) => Ok(()),
+        Ok(())
+        | Err(ForwardError::PeerNotFound | ForwardError::WriterClosed | ForwardError::WriterFull) => {
+            Ok(())
+        }
     }
 }
 
@@ -720,15 +717,17 @@ mod tests {
                 );
 
                 let routing = RoutingTable::new();
-                let (tx, rx) =
-                    mpsc::channel::<Bytes>(crate::routing::WRITER_QUEUE_CAPACITY);
-                let writer =
-                    tokio::task::spawn_local(run_writer(server_conn, rx, routing.clone()));
+                let (tx, rx) = mpsc::channel::<Bytes>(crate::routing::WRITER_QUEUE_CAPACITY);
+                let writer = tokio::task::spawn_local(run_writer(server_conn, rx, routing.clone()));
 
                 // Oversized (dropped, counted, writer survives) …
-                tx.send(Bytes::from(vec![0u8; 2000])).await.expect("queue big");
+                tx.send(Bytes::from(vec![0u8; 2000]))
+                    .await
+                    .expect("queue big");
                 // … then a small frame that must still arrive.
-                tx.send(Bytes::from_static(b"still-alive")).await.expect("queue small");
+                tx.send(Bytes::from_static(b"still-alive"))
+                    .await
+                    .expect("queue small");
 
                 let received = tokio::time::timeout(
                     std::time::Duration::from_secs(5),
@@ -757,12 +756,11 @@ mod tests {
         key: PrivateKeyDer<'static>,
     ) -> Arc<rustls::ServerConfig> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut config = rustls::ServerConfig::builder_with_protocol_versions(&[
-            &rustls::version::TLS13,
-        ])
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .expect("server config");
+        let mut config =
+            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .expect("server config");
         config.max_early_data_size = u32::MAX;
         // F-022: harmless on QUIC (quinn doesn't extract via this
         // mechanism), but parallel to test_server_config in
@@ -771,17 +769,14 @@ mod tests {
         Arc::new(config)
     }
 
-    fn quic_client_config(
-        server_cert: CertificateDer<'static>,
-    ) -> quinn::ClientConfig {
+    fn quic_client_config(server_cert: CertificateDer<'static>) -> quinn::ClientConfig {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(server_cert).expect("add cert to root store");
-        let client_crypto = rustls::ClientConfig::builder_with_protocol_versions(&[
-            &rustls::version::TLS13,
-        ])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let client_crypto =
+            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let quic_client = quinn::crypto::rustls::QuicClientConfig::try_from(client_crypto)
             .expect("QuicClientConfig");
         quinn::ClientConfig::new(Arc::new(quic_client))
@@ -811,11 +806,7 @@ mod tests {
             + 3600;
         let peer = peer_id(peer_id_byte);
         let token = crate::auth::generate_test_token_bound(TEST_AUTH_SECRET, &peer, expiry);
-        Bytes::from(
-            Auth::new(peer, Bytes::from(token))
-                .expect("auth")
-                .marshal(),
-        )
+        Bytes::from(Auth::new(peer, Bytes::from(token)).expect("auth").marshal())
     }
 
     /// Build an Auth frame whose peer-bound token carries an explicit
@@ -824,11 +815,7 @@ mod tests {
     fn auth_bytes_with_expiry(peer_id_byte: u8, expiry: i64) -> Bytes {
         let peer = peer_id(peer_id_byte);
         let token = crate::auth::generate_test_token_bound(TEST_AUTH_SECRET, &peer, expiry);
-        Bytes::from(
-            Auth::new(peer, Bytes::from(token))
-                .expect("auth")
-                .marshal(),
-        )
+        Bytes::from(Auth::new(peer, Bytes::from(token)).expect("auth").marshal())
     }
 
     /// Connect a QUIC client, perform the auth handshake (datagram-based),
@@ -932,10 +919,7 @@ mod tests {
                     .send_datagram(transport_bytes)
                     .expect("A → B send_datagram");
 
-                let received = conn_b
-                    .read_datagram()
-                    .await
-                    .expect("B receives Transport");
+                let received = conn_b.read_datagram().await.expect("B receives Transport");
                 let parsed = Transport::parse(&received).expect("parse forwarded Transport");
                 assert_eq!(parsed.peer_id, peer_a_id, "peer_id rewritten to source");
                 assert_eq!(parsed.payload, payload, "payload preserved");
@@ -1040,7 +1024,10 @@ mod tests {
                 .expect("fresh session must still receive after reconnect")
                 .expect("datagram");
                 let parsed = Transport::parse(&received).expect("parse forwarded Transport");
-                assert_eq!(parsed.payload, payload, "payload delivered to reconnected session");
+                assert_eq!(
+                    parsed.payload, payload,
+                    "payload delivered to reconnected session"
+                );
 
                 conn_new.close(0u32.into(), b"done");
                 conn_c.close(0u32.into(), b"done");
@@ -1122,11 +1109,11 @@ mod tests {
                 // Barrage of malformed datagrams — each must be dropped and
                 // the reader must keep going.
                 let junk: Vec<Bytes> = vec![
-                    Bytes::from_static(b""),                         // empty (< HEADER_SIZE)
-                    Bytes::from_static(b"x"),                        // 1 byte (< HEADER_SIZE)
+                    Bytes::from_static(b""),  // empty (< HEADER_SIZE)
+                    Bytes::from_static(b"x"), // 1 byte (< HEADER_SIZE)
                     Bytes::from_static(&[0xFF, MsgType::Transport as u8]), // bad version
-                    Bytes::from_static(&[PROTOCOL_VERSION, 0x7E]),   // unknown msg_type
-                    truncated_transport,                             // valid header, too-short body
+                    Bytes::from_static(&[PROTOCOL_VERSION, 0x7E]), // unknown msg_type
+                    truncated_transport,      // valid header, too-short body
                 ];
                 for frame in junk {
                     conn_a.send_datagram(frame).expect("send junk datagram");
@@ -1140,13 +1127,11 @@ mod tests {
                     .send_datagram(Bytes::from(transport.marshal()))
                     .expect("A → B valid send");
 
-                let received = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    conn_b.read_datagram(),
-                )
-                .await
-                .expect("B must still receive after the malformed barrage")
-                .expect("datagram");
+                let received =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), conn_b.read_datagram())
+                        .await
+                        .expect("B must still receive after the malformed barrage")
+                        .expect("datagram");
                 let parsed = Transport::parse(&received).expect("parse forwarded Transport");
                 assert_eq!(parsed.peer_id, peer_a_id, "peer_id rewritten to source");
                 assert_eq!(parsed.payload, payload, "payload preserved");
@@ -1221,13 +1206,11 @@ mod tests {
                     .expect("handshake");
                 conn.send_datagram(auth_bytes_with_expiry(0xAA, now - 30))
                     .expect("send near-expiry Auth");
-                let response = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    conn.read_datagram(),
-                )
-                .await
-                .expect("near-expiry token within grace must auth")
-                .expect("AuthResponse datagram");
+                let response =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), conn.read_datagram())
+                        .await
+                        .expect("near-expiry token within grace must auth")
+                        .expect("AuthResponse datagram");
                 AuthResponse::parse(&response).expect("parse AuthResponse");
                 for _ in 0..50 {
                     if routing.len() == 1 {
@@ -1235,7 +1218,11 @@ mod tests {
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-                assert_eq!(routing.len(), 1, "near-expiry peer registered (within grace)");
+                assert_eq!(
+                    routing.len(),
+                    1,
+                    "near-expiry peer registered (within grace)"
+                );
 
                 // --- past grace: expired 120 s ago, must be REJECTED ---
                 let mut ep2 = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap())
@@ -1257,11 +1244,14 @@ mod tests {
                 )
                 .await
                 {
-                    Err(_elapsed) => true,             // no AuthResponse arrived
-                    Ok(Err(_conn_err)) => true,        // server closed the connection
-                    Ok(Ok(_)) => false,                // got a datagram → wrongly accepted
+                    Err(_elapsed) => true,      // no AuthResponse arrived
+                    Ok(Err(_conn_err)) => true, // server closed the connection
+                    Ok(Ok(_)) => false,         // got a datagram → wrongly accepted
                 };
-                assert!(rejected, "token expired past the skew grace must be rejected");
+                assert!(
+                    rejected,
+                    "token expired past the skew grace must be rejected"
+                );
                 // The rejected peer must never have registered.
                 assert_eq!(routing.len(), 1, "past-grace peer did not register");
 
@@ -1461,8 +1451,9 @@ mod tests {
                     provider,
                 )))
                 .with_no_client_auth();
-        crypto.alpn_protocols =
-            vec![goat_relay_protocol::transport::quic::ALPN.as_bytes().to_vec()];
+        crypto.alpn_protocols = vec![goat_relay_protocol::transport::quic::ALPN
+            .as_bytes()
+            .to_vec()];
         let quic_client =
             quinn::crypto::rustls::QuicClientConfig::try_from(crypto).expect("QuicClientConfig");
         quinn::ClientConfig::new(std::sync::Arc::new(quic_client))
@@ -1702,10 +1693,9 @@ mod tests {
 
         for i in 0..pair_count {
             for f in 0..frames_per_pair {
-                let datagram = b_conns[i]
-                    .read_datagram()
-                    .await
-                    .unwrap_or_else(|e| panic!("B[{i}] expected datagram {f}/{frames_per_pair}: {e}"));
+                let datagram = b_conns[i].read_datagram().await.unwrap_or_else(|e| {
+                    panic!("B[{i}] expected datagram {f}/{frames_per_pair}: {e}")
+                });
                 let parsed = Transport::parse(&datagram).expect("parse forwarded Transport");
                 assert_eq!(
                     parsed.peer_id, a_ids[i],

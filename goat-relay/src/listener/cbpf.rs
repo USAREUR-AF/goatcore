@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn end_to_end_steering_pins_same_src_to_same_socket() {
         use socket2::{Domain, Socket, Type};
-        use std::net::{TcpStream, SocketAddr};
+        use std::net::{SocketAddr, TcpStream};
 
         const N: u32 = 4;
 

@@ -38,8 +38,8 @@ use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
 use goat_relay_protocol::keepalive::{
-    Sender, SenderAction, ATTEMPT_THRESHOLD_ENV, DEFAULT_ATTEMPT_THRESHOLD,
-    HEALTH_CHECK_INTERVAL, SENDER_TIMEOUT_WINDOW,
+    Sender, SenderAction, ATTEMPT_THRESHOLD_ENV, DEFAULT_ATTEMPT_THRESHOLD, HEALTH_CHECK_INTERVAL,
+    SENDER_TIMEOUT_WINDOW,
 };
 use goat_relay_protocol::messages::close::HEALTH_CHECK_BYTES;
 
