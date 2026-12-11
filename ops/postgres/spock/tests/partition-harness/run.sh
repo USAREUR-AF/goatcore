@@ -507,10 +507,11 @@ sync_all() {
 # without provider_dsn (it holds the password); log lines that could carry a
 # credential are left out whole, and connection lines (log_connections, many
 # of them this function's own queries) are left out so the tail shows Spock.
-sync_diag() {
-  local s db
+sync_diag() { # sync_diag <site> <db> [what failed; default: sync_all's wait]
+  local s db what="${3:-}"
+  [[ -n "$what" ]] || what="sync_all: the wait for $1's slots to confirm in database $2 failed"
   {
-    echo "::error::sync_all: the wait for $1's slots to confirm in database $2 failed; replication state follows"
+    echo "::error::$what; replication state follows"
     for s in a b; do
       echo "---- $s: pg_replication_slots (slot|database|active|active_pid|restart_lsn|confirmed_flush_lsn|behind_bytes|wal_status)"
       q "$s" postgres "SELECT slot_name, database, active, active_pid, restart_lsn, confirmed_flush_lsn,
@@ -858,7 +859,7 @@ run_scenario() { # run_scenario <file>
   if nbc_active; then nbc_down; sync_all; fi
   if [[ "$rc" != 0 ]]; then
     fail "harness error: the scenario's steps exited $rc"
-    if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
+    if [[ "$MODE" == delay ]]; then RD_SETTLE_QUIET=1 rd_clear "${DBS[@]}" 2>/dev/null || true; fi
     ts_heal "${DBS[@]}" 2>/dev/null || true
     ts_wait_replicating "${DBS[@]}" || true
     sync_all --all || true
