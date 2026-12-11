@@ -76,7 +76,7 @@ components:
     image_workflow: null
     deploy_playbook: hub-authority-deploy.yml
     ledger_component: hub-authority
-    fleet: hub-authority@sha256:b36a55000dcce623b7305e1dc03661f556c74ed80964245af619a49cbf792dc8
+    fleet: hub-authority@sha256:b32aa7cb69b34d96e26bf2110b895debee497c1352d6df8d26c322b4c377963c
   # The WAL retention governor (roles/pgbackrest, files/wal-retention-governor.sh),
   # installed alone by wal-retention-governor-deploy.yml, which records each run
   # in its own ledger. The pin is the sha256 of that script; the play installs
