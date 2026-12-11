@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** `goatbuilder extract` (`crates/goatbuilder/src/extract.rs`, `ops/ansible/site-extract.yml`, `ops/ansible/files/site-extract/*.sql`) is built for people (§2.1), machines, both slots and mesh peers (§2.2), processes (§2.3), the exclusions (§3), the file (§4) with the rebuild's mode signed into it (ADR 1319 decision 1; GB-672) and each passkey's `is_passwordless`, the signature (§6), with `--at-site`, and the drift report beside it (§4.1, ADR 1319 decision 5), which compares policies by name: comparing their rules is designed, not built. It refuses (GB-651) while any live mesh peer has no provenance row ([`phoenix-provenance.md`](phoenix-provenance.md) §3). **Not built:** the `created_site` and last-activity records of §5 for people, slots and processes. It designs decisions D1 and D2 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. |
+| Status | **Built in part.** `goatbuilder extract` (`crates/goatbuilder/src/extract.rs`, `ops/ansible/site-extract.yml`, `ops/ansible/files/site-extract/*.sql`) is built for people (§2.1), machines, both slots and mesh peers (§2.2), processes (§2.3), the exclusions (§3), the file (§4) with the rebuild's mode signed into it (ADR 1319 decision 1; GB-672) and each passkey's `is_passwordless`, the signature (§6), with `--at-site`, and the drift report beside it (§4.1, ADR 1319 decision 5), which compares policies by name: comparing their rules is designed, not built. It refuses (GB-651) while any live mesh peer has no provenance row ([`phoenix-provenance.md`](phoenix-provenance.md) §3). **Not built:** the `created_site` and last-activity records of §5 for people and processes; a slot's `created_site` is built (`slots.claimed_site`, §2.2). It designs decisions D1 and D2 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | [`phoenix-architecture.md`](phoenix-architecture.md) (the phoenix-native discipline, ADR 0208); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (every write to the admin stores, and which tables replicate) |
 | Audience | Whoever builds `goatbuilder extract`, whoever designs `goatbuilder import` and its checks (ADR 1237 D4), and the reviewer of the sever-and-restore drill |
@@ -68,6 +68,7 @@ A machine has up to two records: its mesh peer and, if it publishes on the fabri
 | Owner site | for a slot, the site of the `slot_ranges` row whose `lo`..`hi` holds `slots.idx`, else the hub (`ops/goat-zenoh-portal/internal/registry/migrations/0005_multi_writer.sql:486`); for a peer, the site its `goat_peer_provenance` row names ([`phoenix-provenance.md`](phoenix-provenance.md) §3) | present |
 | Sponsor | `slots.enrolled_by`, the custodian (`schema.sql:317`); `peers.user_id`, the person whose device it is | present where set; `enrolled_by` is empty on a developer self-slot |
 | Created at | `slots.assigned_at`; `peers.created_at` | present |
+| Created site | `slots.claimed_site`, the Spock node of the site that claimed the slot (portal registry version 30, [`phoenix-provenance.md`](phoenix-provenance.md) §5); for a peer, the site its `goat_peer_provenance` row names | present; unrecorded for a slot claimed before version 30, at a portal with no site, or read from a registry below 30 |
 | Last seen | `peers.peer_status_last_seen` where NetBird has no `peer_connections` table; with it, last seen is local to the site a peer connects to and the field is **unrecorded**. `peers.last_login` | present, except as said |
 | Mesh public key, by reference | `peers.key` (the WireGuard public key) | present |
 | Fabric certificate, by reference | the slot's current `slot_leaves` row (`superseded_at` empty): `serial`, `generation`, `not_after` (`ops/goat-zenoh-portal/internal/registry/leaves.go:46`), written at each mint by `mintSlotLeaf`. A serial is unique under the issuing CA, so no fingerprint is needed to name the certificate | present |
@@ -157,7 +158,12 @@ Built. The keys under `fields`: a person has `handle`, `name`, `roles` (`groups`
 `netbird_role`), `affiliation` (`aff`, `org`), `owner_site`, `sponsor`, `created_at`, `created_site`,
 `last_active`, `last_credential_change` and `passkeys`; a slot has `kind`, `class`, `owner_site`, `sponsor`,
 `created_at`, `created_site`, `fabric_certificate` and `workloads`; an `oauth_client` has `scope` and
-`redirect_uris`, a `netbird_service_user` its `service_user_name`. A person onboarded by more than one
+`redirect_uris`, a `netbird_service_user` its `service_user_name`. Every `owner_site` and `created_site` is a
+site id, so the two compare: a store that records a site by its Spock node name (a person's `owner_site`, a
+slot's `claimed_site`) is reported as the site id whose group_vars name that node
+(`site_field` in `crates/goatbuilder/src/extract.rs`); a node no site names, or more than one site names, is
+unrecorded, with the node under `node`. `goatbuilder import` gives a person whose `owner_site` names such a
+node the `owner_site` indicator with that reason, since an owner that is no single site is not this site. A person onboarded by more than one
 console proposal lists every sponsor. A store the read host does not carry (no ID console) leaves its
 fields unrecorded; no portal registry means no slots. `tests/test_site_extract_reads.py` runs the reads
 and the play against a Postgres holding a value in every column of §3 and fails if one appears.
@@ -219,7 +225,7 @@ design slice; until then the extract marks them unrecorded.
 
 | Gap | Why it matters (ADR 1237 D4 indicator) | Where it would be recorded (designed in slice 2) |
 |---|---|---|
-| The site that created a person, machine or process (`created_site`) | "Created at a severed site, or at a site that is not its owner" | a goat-owned column or side table written at creation, replicated with its store |
+| The site that created a person, machine or process (`created_site`) | "Created at a severed site, or at a site that is not its owner" | a goat-owned column or side table written at creation, replicated with its store; for a slot, built: `slots.claimed_site` (§2.2) |
 | The site a mesh peer belongs to | the extract cannot select a site's peers at all (§2.2) | `goat_peer_provenance` in the `netbird` database ([`phoenix-provenance.md`](phoenix-provenance.md) §3); the extract reads it (§2.2) |
 | A person's last activity at another site | "Unused for longer than its class's dormancy threshold" | a per-identity last-seen value replicated to the hub; `sessions` stays local |
 

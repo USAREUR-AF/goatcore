@@ -3,7 +3,9 @@
 -- site whose slot range alone holds its idx, else by the hub: the rule of
 -- portal_slot_owner, written out here because that function takes the caller's
 -- search_path and this read runs with pg_catalog only. Each slot with its
--- current fabric leaf by reference.
+-- current fabric leaf by reference, and claimed_site, the Spock node of the
+-- site that claimed it (registry version 30; to_jsonb so that a registry
+-- below 30, with no such column, reads null; phoenix-provenance.md §5).
 -- Named columns only: never a bundle token or path.
 -- psql variables: schema (the registry's schema), site and hub (Spock node names).
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -13,6 +15,7 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
          'enrolled_by', s.enrolled_by,
          'assigned_at', s.assigned_at,
          'workloads', s.workloads,
+         'claimed_site', to_jsonb(s)->>'claimed_site',
          'leaf', (SELECT jsonb_build_object('serial', l.serial, 'generation', l.generation, 'not_after', l.not_after)
                     FROM :"schema".slot_leaves l
                    WHERE l.slot_id = s.slot_id AND l.superseded_at IS NULL
