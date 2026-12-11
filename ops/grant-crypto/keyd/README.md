@@ -203,7 +203,7 @@ a host directly. Under `--once` no listener starts (the container exits).
 | `grant_keyd_last_rotation_timestamp_seconds` | gauge | Last generation published, any set (0 = none since start). |
 | `grant_keyd_sweeps_total` | counter | Completed sweeps. |
 | `grant_keyd_rotations_total` | counter | Generations published. |
-| `grant_keyd_errors_total{stage="resolve"\|"rotate"\|"enumerate"}` | counter | `resolve` = audience unbuildable (fail-closed, nothing published); `rotate` = mint/wrap/sign/publish failed, or storage already holds the next generation (nothing published); `enumerate` = the portal sweep list was unreachable and only pinned keys were swept. |
+| `grant_keyd_errors_total{stage="resolve"\|"rotate"\|"enumerate"}` | counter | `resolve` = audience unbuildable (fail-closed, nothing published); `rotate` = mint/wrap/sign/publish failed, storage already holds the next generation, or storage could not be asked whether it does (each: nothing published); `enumerate` = the portal sweep list was unreachable and only pinned keys were swept. |
 | `grant_keyd_release_sets_swept` | gauge | Size of the last sweep list — a drop in grant-row mode means the enumeration fell back to pinned. |
 | `grant_keyd_release_set_generation{release_set}` | gauge | Latest generation **this process** published (a restart resets to 0; the fabric keeps the bundles). |
 | `grant_keyd_release_set_members{release_set}` | gauge | Audience size at that generation. |
