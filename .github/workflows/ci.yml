@@ -706,8 +706,9 @@ jobs:
         shard: [1, 2, 3]
     name: python-tests (shard ${{ matrix.shard }} of 3)
     if: needs.changes.outputs.code == 'true'
-    # ephemeral pool for every event but a pull request, else GitHub-hosted: ops/ci/check-self-hosted-jobs.py
-    runs-on: ${{ vars.GOAT_CI_POOL != '' && github.event_name != 'pull_request' && fromJSON(format('["self-hosted","{0}"]', vars.GOAT_CI_POOL)) || 'ubuntu-24.04' }}
+    # GitHub-hosted: the pool takes one python-tests job per merge group, not four
+    # (docs/design/ci-discipline.md, "Ephemeral self-hosted runners").
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
