@@ -10,6 +10,9 @@ The intended differences, all in per-uuid-slot-pool mode:
     link_protocols, never a slot CN);
   - one added policy binds the universal read to the slot subjects;
   - comments.
+It also sets aside, on both sides, the `<write rule>-interest` companions
+(declare_subscriber at egress on exactly a write rule's keys, bound beside it;
+writer-interest-check.py), so a render compares equal with or without them.
 equivalent() normalizes exactly those and requires everything else to match;
 intended() checks the rr3p side carries them.
 """
@@ -45,8 +48,26 @@ def _is_migration(main_render, rr3p_render):
     )
 
 
+_INTEREST_RULE = re.compile(
+    r'\n\s*\{\n\s*id: "(?P<w>[^"]+)-interest",\n\s*messages: \["declare_subscriber"\],\n'
+    r'\s*flows: \["egress"\],\n\s*permission: "allow",\n\s*key_exprs: \[[^\]]*\],\n\s*\},')
+
+
+def _drop_writer_interest(t):
+    """Remove each exact-shape <w>-interest rule and its policy references."""
+    ids = set()
+
+    def _rule(m):
+        ids.add(m.group("w"))
+        return ""
+    t = _INTEREST_RULE.sub(_rule, t)
+    for w in ids:
+        t = t.replace(f'"{w}", "{w}-interest"', f'"{w}"')
+    return t
+
+
 def _normalize(text, migration, rr3p):
-    t = _strip_comments(text)
+    t = _drop_writer_interest(_strip_comments(text))
     if migration:
         t = _SLOT_SUBJECT.sub(r"\1[SLOT-CN]", t)
         t = _TPR.sub('{ id: "trial-peer-read", TPR },', t)
@@ -84,7 +105,7 @@ def comparison_self_test(current_render):
             problems.append("removing the slot-read policy from the right render compares equal")
         if equivalent(without_policy, current_render):
             problems.append("removing the slot-read policy from the left render compares equal")
-        policy_line = policy.group(0).strip()
+        policy_line = re.sub(r'"([^"]+)", "\1-interest"', r'"\1"', policy.group(0).strip())
         if policy_line not in "\n".join(first_difference(current_render, without_policy)):
             problems.append("removing the slot-read policy from the right render produces no useful diff")
         if policy_line not in "\n".join(first_difference(without_policy, current_render)):

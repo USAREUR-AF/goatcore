@@ -88,9 +88,9 @@
 {% endif %}
 {% endif %}
 {% if zenoh_peer_read_scoped | default(false) | bool %}
-{% set _universal_read_rules = ["peer-r-scoped", "peer-deliver-scoped", "peer-w-name-claim", "audit-operator-read-deny", "trial-peer-r-admin-census"] %}
+{% set _universal_read_rules = ["peer-r-scoped", "peer-deliver-scoped", "peer-w-name-claim", "peer-w-name-claim-interest", "audit-operator-read-deny", "trial-peer-r-admin-census"] %}
 {% else %}
-{% set _universal_read_rules = ["trial-peer-r-all", "trial-peer-deliver-all", "peer-w-name-claim", "audit-operator-read-deny", "trial-peer-r-admin-census"] %}
+{% set _universal_read_rules = ["trial-peer-r-all", "trial-peer-deliver-all", "peer-w-name-claim", "peer-w-name-claim-interest", "audit-operator-read-deny", "trial-peer-r-admin-census"] %}
 {% endif %}
 {
   mode: "router",
@@ -1137,6 +1137,15 @@
         permission: "allow",
         key_exprs: ["attest/schema/**"],
       },
+      // trial-peer-w-attest-schema-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "trial-peer-w-attest-schema-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["attest/schema/**"],
+      },
 
       // Operator writes the operator/control namespace: announcements,
       // audit-stream, fabric health, and per-service control planes.
@@ -1152,6 +1161,15 @@
         id: "operator-w-ops",
         messages: ["put", "delete", "liveliness_token"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/**"{% if goat_zenoh_legacy_system_namespace | default(false) | bool %}, "system/**"{% endif %}],
+      },
+      // operator-w-ops-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "operator-w-ops-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/**"{% if goat_zenoh_legacy_system_namespace | default(false) | bool %}, "system/**"{% endif %}],
       },
@@ -1230,6 +1248,15 @@
         permission: "allow",
         key_exprs: ["ops/names/claim/**"],
       },
+      // peer-w-name-claim-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "peer-w-name-claim-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/names/claim/**"],
+      },
 
       // Fabric-health meter (ADR 1034) writes ONLY the fabric-observability
       // sub-namespace (ops/fabric/health/** + ops/fabric/footprint/**) — scoped
@@ -1246,6 +1273,15 @@
         permission: "allow",
         key_exprs: ["ops/fabric/**"],
       },
+      // infra-w-fabric-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-fabric-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/fabric/**"],
+      },
 
       // Topology surface (ADR 1160): the per-router publisher writes ONLY its
       // own node's snapshot under ops/fabric/topology/. Narrower than
@@ -1257,6 +1293,15 @@
         id: "infra-w-topology",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/fabric/topology/**"],
+      },
+      // infra-w-topology-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-topology-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/fabric/topology/**"],
       },
@@ -1278,6 +1323,15 @@
         permission: "allow",
         key_exprs: ["ops/fabric/cardinality/**", "ops/fabric/census/**"],
       },
+      // infra-w-fabric-crawler-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-fabric-crawler-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/fabric/cardinality/**", "ops/fabric/census/**"],
+      },
 
       // grant-keyd — the E1 key-distribution daemon writes ONLY the key-bundle
       // namespace keys/** (data-access M2.1, docs/design/grant-keyed-encryption.md
@@ -1288,6 +1342,15 @@
         id: "infra-w-keys",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["keys/**"],
+      },
+      // infra-w-keys-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-keys-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["keys/**"],
       },
@@ -1306,6 +1369,15 @@
         permission: "allow",
         key_exprs: ["ops/time/attest/**"],
       },
+      // infra-w-time-attest-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-time-attest-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/time/attest/**"],
+      },
 
       // goat-time-health roll-up (ADR 1036/1037, F-184) writes ONLY the per-site
       // time-health viewing sub-namespace ops/time/health/** (the rolled-up
@@ -1317,6 +1389,15 @@
         id: "infra-w-time-health",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/time/health/**"],
+      },
+      // infra-w-time-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-time-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/time/health/**"],
       },
@@ -1332,6 +1413,15 @@
         id: "infra-w-peer-health",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/peer/health/**", "ops/peer/verdict/**"],
+      },
+      // infra-w-peer-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-peer-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/peer/health/**", "ops/peer/verdict/**"],
       },
@@ -1360,11 +1450,29 @@
         permission: "allow",
         key_exprs: ["ops/audit/surface/**"],
       },
+      // infra-w-surface-visit-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-surface-visit-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/audit/surface/**"],
+      },
 
       {
         id: "infra-w-mesh-health",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/mesh/health/**"],
+      },
+      // infra-w-mesh-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-mesh-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/mesh/health/**"],
       },
@@ -1384,6 +1492,15 @@
         permission: "allow",
         key_exprs: ["hello/assay-probe", "volatile/goat-assay/**"],
       },
+      // infra-w-assay-probe-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-assay-probe-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["hello/assay-probe", "volatile/goat-assay/**"],
+      },
 {% if zenoh_founder_cn | default('') %}
 
       // A goatlite's founder (goatlite.md §8, F-610): the one person on a
@@ -1396,6 +1513,15 @@
         id: "founder-w",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["founder/**", "hello/{{ site_id }}"],
+      },
+      // founder-w-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "founder-w-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["founder/**", "hello/{{ site_id }}"],
       },
@@ -1412,6 +1538,15 @@
         id: "infra-w-net-health",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/net/health/**"],
+      },
+      // infra-w-net-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-net-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/net/health/**"],
       },
@@ -1442,6 +1577,15 @@
         permission: "allow",
         key_exprs: ["ops/consistency/report/**", "ops/consistency/health/**"],
       },
+      // infra-w-consistency-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-consistency-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["ops/consistency/report/**", "ops/consistency/health/**"],
+      },
 
       // goat-presence-health roll-up (ADR 1040 gap 3 / ADR 1036) writes ONLY
       // the per-site presence viewing sub-namespace ops/presence/health/**
@@ -1455,6 +1599,15 @@
         id: "infra-w-presence-health",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["ops/presence/health/**"],
+      },
+      // infra-w-presence-health-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "infra-w-presence-health-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["ops/presence/health/**"],
       },
@@ -1502,6 +1655,23 @@
         key_exprs: ["{{ _anchor }}/**", "volatile/{{ _anchor }}/**", "{{ _anchor }}/**/@adv/**"],
 {% endif %}
       },
+      // slot-w-{{ _anchor }}-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "slot-w-{{ _anchor }}-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+{% if _prefixes | length > 0 %}
+        key_exprs: [
+{% for _p in _prefixes %}
+          "{{ _anchor }}/{{ _p }}/**", "volatile/{{ _anchor }}/{{ _p }}/**", "{{ _anchor }}/{{ _p }}/**/@adv/**",
+{% endfor %}
+        ],
+{% else %}
+        key_exprs: ["{{ _anchor }}/**", "volatile/{{ _anchor }}/**", "{{ _anchor }}/**/@adv/**"],
+{% endif %}
+      },
 {% endfor %}
 {% if zenoh_copublish_enabled | default(false) %}
       // ADR 1105 co-publish WRITE grants (PUBSUB-ORG-ADMIN). Each granted
@@ -1523,6 +1693,15 @@
         id: "copub-w-{{ _writer }}-{{ loop.index0 }}",
         messages: ["put", "delete", "liveliness_token"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["{{ _base }}/**", "volatile/{{ _base }}/**", "{{ _base }}/**/@adv/**"],
+      },
+      // copub-w-{{ _writer }}-{{ loop.index0 }}-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "copub-w-{{ _writer }}-{{ loop.index0 }}-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["{{ _base }}/**", "volatile/{{ _base }}/**", "{{ _base }}/**/@adv/**"],
       },
@@ -1556,6 +1735,19 @@
 {% endfor %}
         ],
       },
+      // release-w-{{ _anchor }}-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "release-w-{{ _anchor }}-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: [
+{% for _set in _sets %}
+          "release/{{ _set }}/**", "release/{{ _set }}/**/@adv/**",
+{% endfor %}
+        ],
+      },
 {% endfor %}
 {% endif %}
       // F-517: seeded vendor-CN publishers under the slot pool. A goatnet in
@@ -1572,6 +1764,15 @@
         id: "trial-peer-w-{{ vendor }}",
         messages: ["put", "delete", "liveliness_token"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["{{ vendor }}/**", "volatile/{{ vendor }}/**", "{{ vendor }}/**/@adv/**"],
+      },
+      // trial-peer-w-{{ vendor }}-interest: subscriber declarations reach this writer on
+      // exactly the keys it may write, so a declared publisher keeps routing (#3413).
+      {
+        id: "trial-peer-w-{{ vendor }}-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["{{ vendor }}/**", "volatile/{{ vendor }}/**", "{{ vendor }}/**/@adv/**"],
       },
@@ -2001,7 +2202,7 @@
       // namespace set, not `**`. Same reach, no single fan-in declaration.
       // Everything else on this binding is unchanged — the self-claim write, the
       // operator-audit deny, the admin census round-trip.
-      { rules: ["peer-r-scoped", "peer-deliver-scoped", "peer-w-name-claim", "audit-operator-read-deny", "trial-peer-r-admin-census"], subjects: ["trial-peer-read"] },
+      { rules: ["peer-r-scoped", "peer-deliver-scoped", "peer-w-name-claim", "peer-w-name-claim-interest", "audit-operator-read-deny", "trial-peer-r-admin-census"], subjects: ["trial-peer-read"] },
 
       // The named fabric-wide readers. They get `**` for the read half and the
       // universal delivery rule, PLUS the scoped rules — which is what carries
@@ -2018,7 +2219,7 @@
       { rules: ["fabric-wide-r", "trial-peer-deliver-all", "peer-r-scoped", "audit-operator-read-deny", "trial-peer-r-admin-census"], subjects: [{% for _a in _fw_slot_anchors | unique %}"slot-{{ _a }}"{% if not loop.last %}, {% endif %}{% endfor %}] },
 {% endif %}
 {% else %}
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "peer-w-name-claim", "audit-operator-read-deny", "trial-peer-r-admin-census"], subjects: ["trial-peer-read"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "peer-w-name-claim", "peer-w-name-claim-interest", "audit-operator-read-deny", "trial-peer-r-admin-census"], subjects: ["trial-peer-read"] },
 {% endif %}
 
       // Operator can read everything, receive deliveries, + write the
@@ -2026,7 +2227,7 @@
       // The trial-peer-r-all/deliver-all here (on the `operator` subject, not
       // trial-peer-read) is what rescues the operator's read of
       // ops/audit/operator/** past the deny above (allow-from-any).
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "operator-w-ops"], subjects: ["operator"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "operator-w-ops", "operator-w-ops-interest"], subjects: ["operator"] },
 {% if goat_zenoh_connect_endpoints | default([]) | length > 0 %}
       // Federation peer router: read + query (trial-peer-r-all), delivery
       // (trial-peer-deliver-all), and the scoped federation ingress. Read is
@@ -2053,11 +2254,11 @@
 
       // Fabric-health meter: reads + receives deliveries (it subscribes ** to
       // meter load) + writes its own ops/fabric/** surface only (ADR 1034).
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-fabric-health"], subjects: ["infra-fabric-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-fabric-health", "infra-w-fabric-health-interest"], subjects: ["infra-fabric-health"] },
       // Topology publisher: reads + receives deliveries (it needs neither, but
       // the baseline pair is how every meter is granted) + writes only its own
       // ops/fabric/topology/** surface (ADR 1160).
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-topology"], subjects: ["infra-topology"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-topology", "infra-w-topology-interest"], subjects: ["infra-topology"] },
       // grant-keyd: baseline read/deliver + writes its own keys/** bundle surface,
       // only at the site whose key service is the goatnet's one writer. A site
       // whose key service is a standby (grant_keyd_standby, ADR 1164) admits it
@@ -2065,28 +2266,28 @@
 {% if grant_keyd_standby | default(false) | bool %}
       { rules: ["trial-peer-r-all", "trial-peer-deliver-all"], subjects: ["infra-keyd"] },
 {% else %}
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-keys"], subjects: ["infra-keyd"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-keys", "infra-w-keys-interest"], subjects: ["infra-keyd"] },
 {% endif %}
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-attest"], subjects: ["infra-ntp-health-pub"] },
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-health"], subjects: ["infra-time-health"] },
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-peer-health"], subjects: ["infra-peer-health"] },
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-mesh-health"], subjects: ["infra-mesh-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-attest", "infra-w-time-attest-interest"], subjects: ["infra-ntp-health-pub"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-health", "infra-w-time-health-interest"], subjects: ["infra-time-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-peer-health", "infra-w-peer-health-interest"], subjects: ["infra-peer-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-mesh-health", "infra-w-mesh-health-interest"], subjects: ["infra-mesh-health"] },
       // The assay probe: its own round-trip writes and nothing else. No read
       // rule here on purpose — it reads through the universal subject, so the
       // operator-audit deny there holds for it (no allow-from-any rescue).
-      { rules: ["infra-w-assay-probe"], subjects: ["infra-assay-probe"] },
+      { rules: ["infra-w-assay-probe", "infra-w-assay-probe-interest"], subjects: ["infra-assay-probe"] },
 {% if zenoh_founder_cn | default('') %}
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "founder-w"], subjects: ["founder"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "founder-w", "founder-w-interest"], subjects: ["founder"] },
 {% endif %}
       // No trial-peer-r-all and no deliver rule on purpose: the visit emitter
       // is write-only. Granting it read would let a peer that lives inside the
       // door's log directory also read every other surface's visit stream.
-      { rules: ["infra-w-surface-visit"], subjects: ["infra-surface-visit"] },
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-presence-health"], subjects: ["infra-presence-health"] },
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-net-health"], subjects: ["infra-node-net-health"] },
+      { rules: ["infra-w-surface-visit", "infra-w-surface-visit-interest"], subjects: ["infra-surface-visit"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-presence-health", "infra-w-presence-health-interest"], subjects: ["infra-presence-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-net-health", "infra-w-net-health-interest"], subjects: ["infra-node-net-health"] },
       // The rollup must READ ops/consistency/report/** as well as write, which
       // trial-peer-r-all already grants; the write half is the added rule.
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-consistency"], subjects: ["infra-consistency-health"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-consistency", "infra-w-consistency-interest"], subjects: ["infra-consistency-health"] },
       // Consistency console (CF-6): read + receive deliveries ONLY — the
       // audit-subscriber shape. It subscribes ops/consistency/health/** +
       // report/**; trial-peer-r-all covers the declare, trial-peer-deliver-all
@@ -2101,7 +2302,7 @@
       // CNs — an infra cert without this explicit grant gets ZERO census
       // replies, silently, F-177) + writes its own cardinality + census
       // rollup keys.
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "trial-peer-r-admin-census", "infra-w-fabric-crawler"], subjects: ["infra-fabric-crawler"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "trial-peer-r-admin-census", "infra-w-fabric-crawler", "infra-w-fabric-crawler-interest"], subjects: ["infra-fabric-crawler"] },
 
 {% if zenoh_identity_model == 'per-uuid-slot-pool' %}
       // Pre-cut slot-pool policies (ADR 1025): bind each slot subject to its
@@ -2110,7 +2311,7 @@
 {% for k in range(zenoh_slot_pool_size | int) %}
 {% set _anchor = ((zenoh_slot_pool_salt ~ ':' ~ k) | hash('sha256'))[:32] %}
       {
-        rules: ["slot-w-{{ _anchor }}", "trial-peer-w-attest-schema"],
+        rules: ["slot-w-{{ _anchor }}", "slot-w-{{ _anchor }}-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest"],
         subjects: ["slot-{{ _anchor }}"],
       },
 {% endfor %}
@@ -2125,7 +2326,7 @@
 {% for k in range(zenoh_slot_pool_size | int) %}
 {% set _anchor = ((zenoh_slot_pool_salt ~ ':' ~ k) | hash('sha256'))[:32] %}
       {
-        rules: ["slot-w-{{ _anchor }}"],
+        rules: ["slot-w-{{ _anchor }}", "slot-w-{{ _anchor }}-interest"],
         subjects: ["carry-{{ _anchor }}{{ '' if (_slot_fragment | length == 0 or ('id: "carry-' ~ _anchor ~ '",') in _slot_fragment) else '-none' }}"],
       },
 {% endfor %}
@@ -2145,7 +2346,7 @@
 {% for _base in _targets %}
 {% set _ck = 'copub-' ~ _writer ~ '-' ~ ((_base | hash('sha256'))[:16]) %}
       {
-        rules: ["copub-w-{{ _writer }}-{{ loop.index0 }}"],
+        rules: ["copub-w-{{ _writer }}-{{ loop.index0 }}", "copub-w-{{ _writer }}-{{ loop.index0 }}-interest"],
         subjects: ["{{ _ck if ('id: "' ~ _ck ~ '",') in _slot_fragment else _ck ~ '-none' }}"],
       },
 {% endfor %}
@@ -2178,7 +2379,7 @@
       // or not the producer is itself a partitioned reader.
 {% for _anchor in (zenoh_release_writers | default({})).keys() %}
       {
-        rules: ["release-w-{{ _anchor }}"],
+        rules: ["release-w-{{ _anchor }}", "release-w-{{ _anchor }}-interest"],
         subjects: ["slot-{{ _anchor }}"],
       },
 {% endfor %}
@@ -2190,7 +2391,7 @@
       // must never watch the operator trail even inside a granted lane).
 {% for _anchor in _partner_lane_map.keys() %}
       {
-        rules: ["slot-w-{{ _anchor }}", "trial-peer-w-attest-schema", "partner-r-{{ _anchor }}", "partner-deliver-{{ _anchor }}", "audit-operator-read-deny"],
+        rules: ["slot-w-{{ _anchor }}", "slot-w-{{ _anchor }}-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest", "partner-r-{{ _anchor }}", "partner-deliver-{{ _anchor }}", "audit-operator-read-deny"],
         subjects: ["slot-{{ _anchor }}"],
       },
 {% endfor %}
@@ -2200,7 +2401,7 @@
       // above is defined but reaches nobody — default-deny, silent.
 {% for vendor in zenoh_seed_vendors %}
       {
-        rules: ["trial-peer-w-{{ vendor }}", "trial-peer-w-attest-schema"],
+        rules: ["trial-peer-w-{{ vendor }}", "trial-peer-w-{{ vendor }}-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest"],
         subjects: ["vendor-{{ vendor }}"],
       },
 {% endfor %}

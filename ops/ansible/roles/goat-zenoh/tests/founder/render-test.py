@@ -46,7 +46,7 @@ on = render(str(TPL), {"zenoh_founder_cn": "goat-founder-trial-peer", "site_id":
 if on.count('id: "founder-w"') != 1: problems.append("set: expected one founder-w rule")
 if '"founder/**", "hello/pasture"' not in on: problems.append("set: founder-w must write founder/** and hello/<site_id> only")
 if on.count('cert_common_names: ["goat-founder-trial-peer"]') != 1: problems.append("set: expected one founder subject with the CN")
-if '{ rules: ["trial-peer-r-all", "trial-peer-deliver-all", "founder-w"], subjects: ["founder"] }' not in on:
+if '{ rules: ["trial-peer-r-all", "trial-peer-deliver-all", "founder-w", "founder-w-interest"], subjects: ["founder"] }' not in on:
     problems.append("set: expected the founder policy with the ordinary peer read")
 if on.count('key_expr: "founder/**"') != 1: problems.append("set: expected one storage on founder/**")
 if on.count('/founder",') != 1: problems.append("set: expected the founder storage in its own rocksdb dir")
