@@ -239,8 +239,13 @@ class Wiring(unittest.TestCase):
         self.assertIn("RuntimeDirectoryPreserve=yes", unit)
         with open(os.path.join(UNITS, "bn-monitor-receiver.service")) as f:
             self.assertIn("--receiver-view", f.read(), "the outside system never sees a slot or a Zenoh key")
+        self.assertIn("ExecStartPre=-+/bin/rm -f /run/simple-bn/ingress.json", unit)
         with open(os.path.join(UNITS, "simple-bn-sender.service")) as f:
-            self.assertIn("RuntimeDirectoryPreserve=yes", f.read(), "a sender restart must not remove ingress.json")
+            sender = f.read()
+        self.assertIn("RuntimeDirectoryPreserve=yes", sender, "a sender restart must not remove ingress.json")
+        # With the directory kept, a restart still starts from no status document, so the role's
+        # check after a restart reads only the new run's.
+        self.assertIn("ExecStartPre=-+/bin/rm -f /run/simple-bn/status.json", sender)
 
 
 class IpsecReader(unittest.TestCase):

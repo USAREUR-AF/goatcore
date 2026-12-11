@@ -19,6 +19,8 @@ User=simple-bn
 RuntimeDirectory=simple-bn
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
+# The last run's status goes first: a check after a restart must never read it as fresh.
+ExecStartPre=-+/bin/rm -f /run/simple-bn/ingress.json
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
