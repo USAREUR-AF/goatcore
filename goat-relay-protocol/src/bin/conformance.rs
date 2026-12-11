@@ -99,10 +99,7 @@ fn build_fixtures() -> BTreeMap<String, Vec<u8>> {
     let p3 = peer(0x33);
 
     // ---- §3.4 Close (header-only) ----
-    out.insert(
-        "010-close.bin".into(),
-        Frame::Close.marshal().unwrap(),
-    );
+    out.insert("010-close.bin".into(), Frame::Close.marshal().unwrap());
 
     // ---- §3.5 HealthCheck (header-only) ----
     out.insert(
@@ -275,10 +272,7 @@ fn cmd_check(dir: &Path) -> i32 {
     }
     let _ = stdout.flush();
 
-    eprintln!(
-        "{} fixtures: {passes} pass, {failures} fail",
-        entries.len()
-    );
+    eprintln!("{} fixtures: {passes} pass, {failures} fail", entries.len());
     if failures == 0 {
         0
     } else {
@@ -385,7 +379,9 @@ impl CheckResult {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 fn check_one(path: &Path) -> CheckResult {

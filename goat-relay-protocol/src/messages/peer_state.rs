@@ -96,10 +96,7 @@ pub fn marshal_peer_list(kind: PeerListKind, ids: &[PeerId]) -> Result<Vec<u8>> 
 ///
 /// Each returned `Vec<u8>` is one complete wire message. Empty lists return
 /// an error (matches upstream).
-pub fn marshal_peer_list_chunked(
-    kind: PeerListKind,
-    ids: &[PeerId],
-) -> Result<Vec<Vec<u8>>> {
+pub fn marshal_peer_list_chunked(kind: PeerListKind, ids: &[PeerId]) -> Result<Vec<Vec<u8>>> {
     if ids.is_empty() {
         return Err(ProtocolError::EmptyPeerList);
     }

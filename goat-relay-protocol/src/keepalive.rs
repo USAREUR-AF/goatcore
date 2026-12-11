@@ -51,8 +51,7 @@ pub const SENDER_TIMEOUT_WINDOW: Duration =
 /// Client-side heartbeat timeout. Slightly longer than the server's
 /// interval (25s + 10s slack). Mirrors upstream `defaultHeartbeatTimeout`
 /// (`shared/relay/healthcheck/receiver.go:11`).
-pub const HEARTBEAT_TIMEOUT: Duration =
-    Duration::from_secs(HEALTH_CHECK_INTERVAL.as_secs() + 10);
+pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(HEALTH_CHECK_INTERVAL.as_secs() + 10);
 
 /// Default consecutive-failure threshold before either side declares
 /// the peer dead. Mirrors upstream `defaultAttemptThreshold`

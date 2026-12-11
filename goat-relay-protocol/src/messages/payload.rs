@@ -116,8 +116,7 @@ pub fn rewrite_peer_id(buf: &mut [u8], new_peer_id: &PeerId) -> Result<()> {
             got: buf.len(),
         });
     }
-    buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET]
-        .copy_from_slice(new_peer_id.as_bytes());
+    buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET].copy_from_slice(new_peer_id.as_bytes());
     Ok(())
 }
 
