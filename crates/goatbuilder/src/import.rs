@@ -8,16 +8,22 @@
 //! revoked, a sponsor's ceiling) are `not_run` until the hub read is built, so
 //! no element is released by this record; holds and releases are not written.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::extract::{self, coded, row};
+use crate::standup::{sh_quote, sh_word};
 use crate::{Report, EXIT_REFUSED};
 
 pub const SCHEMA: &str = "goat-rebuild-validation/v1";
 pub const NAMESPACE: &str = "goat-rebuild-validation";
+pub const REVIEW_SCHEMA: &str = "goat-rebuild-review/v1";
+pub const APPROVAL_SCHEMA: &str = "goat-rebuild-approval/v1";
+/// The namespace an approver signs a review page's approval in (ADR 1319 d10).
+pub const REVIEW_NAMESPACE: &str = "goat-rebuild-review";
 
 /// Groups whose holder is privileged (phoenix-import.md §4), matched as the
 /// whole name or as the `-<NAME>` ending of a site-prefixed group.
@@ -37,6 +43,16 @@ pub struct Options<'a> {
     pub recent_change_days: i64,
     pub dormancy_days: i64,
     pub dry_run: bool,
+    /// Read nothing at the hub (the everything-down case, design §9): the
+    /// checks that need it are recorded not run.
+    pub offline: bool,
+    /// How this machine reaches the hub: mesh, or door.
+    pub via: &'a str,
+    /// Sign the approval of this review page (ADR 1319 decision 10) instead of
+    /// combing; the extract must be the one the page names.
+    pub approve: Option<&'a Path>,
+    /// With --approve: privileged element ids the approver strikes; they stay held.
+    pub strike: &'a [String],
 }
 
 fn refuse(what: String) -> anyhow::Error {
@@ -182,13 +198,145 @@ pub struct Comb<'a> {
     pub now: chrono::DateTime<chrono::Utc>,
     pub recent_change_days: i64,
     pub dormancy_days: i64,
+    /// The hub's copy of the elements; None with --offline.
+    pub hub: Option<&'a HubRows>,
 }
 
-const HUB_NOT_READ: &str = "reads the hub's stores, which this report-only import does not read yet (phoenix-import.md §5)";
+const HUB_NOT_READ: &str =
+    "needs a read of the hub this import does not make yet (phoenix-import.md §5)";
+const OFFLINE: &str = "--offline: the hub was not read (phoenix-import.md §9)";
 
-fn hub_checks(out: &mut Vec<Value>) {
-    out.push(check("still_enrolled", "not_run", HUB_NOT_READ));
-    out.push(check("not_revoked", "not_run", HUB_NOT_READ));
+/// The hub's copy of the extract's elements, as import-read.yml wrote it; a
+/// store the hub does not carry is null.
+#[derive(Debug, Default)]
+pub struct HubRows {
+    pub kratos: Value,
+    pub netbird: Value,
+    pub portal: Value,
+}
+
+impl HubRows {
+    pub fn read(dir: &Path) -> Result<HubRows> {
+        let f = |name: &str| -> Result<Value> {
+            let p = dir.join(format!("{name}.json"));
+            let t = std::fs::read_to_string(&p)
+                .map_err(|e| refuse(format!("import-read.yml wrote no {}: {e}", p.display())))?;
+            serde_json::from_str(t.trim())
+                .map_err(|e| refuse(format!("{} is not JSON: {e}", p.display())))
+        };
+        Ok(HubRows {
+            kratos: f("kratos")?,
+            netbird: f("netbird")?,
+            portal: f("portal")?,
+        })
+    }
+}
+
+/// still_enrolled and not_revoked from the hub's row of the element in
+/// `store`; `same` names a field the hub's row must hold as the extract does.
+fn hub_checks(
+    c: &Comb,
+    store: &str,
+    id: &Value,
+    same: Option<(&str, &Value)>,
+    out: &mut Vec<Value>,
+) {
+    let Some(h) = c.hub else {
+        out.push(check("still_enrolled", "not_run", OFFLINE));
+        out.push(check("not_revoked", "not_run", OFFLINE));
+        return;
+    };
+    let rows = match store {
+        "kratos" => &h.kratos,
+        "netbird" => &h.netbird,
+        _ => &h.portal,
+    };
+    if rows.is_null() {
+        let why = format!("the hub carries no {store} store");
+        out.push(check("still_enrolled", "unrecorded", why.clone()));
+        out.push(check("not_revoked", "unrecorded", why));
+        return;
+    }
+    let Some(r) = rows
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == *id))
+    else {
+        out.push(check(
+            "still_enrolled",
+            "fail",
+            format!("the hub's read of {store} has no row for {id}"),
+        ));
+        out.push(check(
+            "not_revoked",
+            "unrecorded",
+            "no row was read".to_string(),
+        ));
+        return;
+    };
+    let present = r["present"].as_bool() == Some(true);
+    match same {
+        _ if !present => out.push(check(
+            "still_enrolled",
+            "fail",
+            format!("the hub's {store} no longer holds {id}"),
+        )),
+        Some((k, want)) if r[k] != *want => out.push(check(
+            "still_enrolled",
+            "fail",
+            format!(
+                "the hub's {store} holds {id} with another {k} than the extract: {} there, {} here",
+                r[k], want
+            ),
+        )),
+        _ => out.push(check(
+            "still_enrolled",
+            "pass",
+            format!(
+                "the hub's {store} holds {id}{}",
+                same.map(|(k, _)| format!(" with the same {k}"))
+                    .unwrap_or_default()
+            ),
+        )),
+    }
+    if store == "portal" {
+        match r["revoked"].as_bool() {
+            Some(false) => out.push(check("not_revoked", "pass", "the slot is not revoked")),
+            Some(true) => out.push(check(
+                "not_revoked",
+                "fail",
+                "the slot is revoked at the hub",
+            )),
+            None => out.push(check(
+                "not_revoked",
+                "unrecorded",
+                "the slot's revocation was not read",
+            )),
+        }
+        return;
+    }
+    match r["standing"].as_array() {
+        None => out.push(check(
+            "not_revoked",
+            "unrecorded",
+            format!("the hub's {store} has no revocation ledger"),
+        )),
+        Some(k) if k.is_empty() => out.push(check(
+            "not_revoked",
+            "pass",
+            "no revocation stands but the import's own hold",
+        )),
+        Some(k) => out.push(check(
+            "not_revoked",
+            "fail",
+            format!(
+                "standing at the hub: {}",
+                k.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
 }
 
 fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
@@ -236,7 +384,7 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
             ),
         ));
     }
-    hub_checks(&mut checks);
+    hub_checks(c, "kratos", &p["id"], None, &mut checks);
     checks.push(check(
         "within_ceiling",
         "not_run",
@@ -367,7 +515,23 @@ fn machine(c: &Comb, p: &Value) -> Value {
             ),
         ));
     }
-    hub_checks(&mut checks);
+    if kind == "slot" {
+        hub_checks(
+            c,
+            "portal",
+            &p["id"],
+            Some(("serial", &f["fabric_certificate"]["serial"])),
+            &mut checks,
+        );
+    } else {
+        hub_checks(
+            c,
+            "netbird",
+            &p["id"],
+            Some(("key", &f["mesh_key"])),
+            &mut checks,
+        );
+    }
     checks.push(check(
         "within_ceiling",
         "unrecorded",
@@ -425,6 +589,231 @@ pub fn comb(c: &Comb, doc: &Value) -> Vec<Value> {
 }
 
 /// The validation record (phoenix-import.md §8).
+/// The one-page privileged review (ADR 1319 decision 10): every privileged
+/// element with its tier reason, checks and indicators, the drift count, and,
+/// for an eviction, the sections later phases fill. It names the extract and the
+/// validation record by SHA-256, so an approval of it cannot be moved.
+pub fn review_page(
+    record: &Value,
+    extract: &Value,
+    validation: &str,
+    validation_sha256: &str,
+) -> Value {
+    let handle_of = |id: &Value| {
+        extract["people"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == *id))
+            .map(|p| p["fields"]["handle"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let privileged: Vec<Value> = record["elements"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["tier"] == "privileged")
+                .map(|e| {
+                    let mut e = e.clone();
+                    if e["kind"] == "person" {
+                        e["handle"] = handle_of(&e["id"]);
+                    }
+                    e
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut page = json!({
+        "schema": REVIEW_SCHEMA,
+        "goatnet": record["goatnet"],
+        "site": record["site"],
+        "extract": record["extract"],
+        "extract_sha256": record["extract_sha256"],
+        "extract_signer": record["extract_signer"],
+        "mode": record["mode"],
+        "drift_count": record["drift_count"],
+        "validation": validation,
+        "validation_sha256": validation_sha256,
+        "taken_at": record["taken_at"],
+        "privileged": privileged,
+    });
+    if record["mode"] == "eviction" {
+        page["eviction"] = json!({"passkey_ceremonies": [], "endpoints": [], "accepted_risks": [], "root_of_trust": []});
+    }
+    page
+}
+
+/// Whether `approver` may sign `page` (ADR 1319 decision 10): on the
+/// approvers list, not the extract's signer, and not a person listed on the
+/// page (by handle, or by an email handle's part before '@').
+pub fn approver_problem(
+    page: &Value,
+    approvers: &[(String, String)],
+    approver: &str,
+) -> Option<String> {
+    if !approvers.iter().any(|(h, _)| h == approver) {
+        return Some(format!("{approver} is not on goatnet_rebuild_approvers"));
+    }
+    if page["extract_signer"].as_str() == Some(approver) {
+        return Some(format!(
+            "{approver} signed the extract, and no one approves their own extract (ADR 1237 D4)"
+        ));
+    }
+    let listed = page["privileged"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            e["handle"]
+                .as_str()
+                .is_some_and(|h| h == approver || h.split('@').next() == Some(approver))
+        });
+    if listed {
+        return Some(format!("{approver} is a privileged element on this page; another approver signs it (a second page for an approver on the page is designed, not built)"));
+    }
+    None
+}
+
+/// `goatbuilder import --approve <review page>`: check the page against the
+/// verified extract and the approver, then write and sign the approval.
+fn approve(
+    o: &Options,
+    v: &Verified,
+    page_path: &Path,
+    approvers: &[(String, String)],
+    mut checks: Vec<crate::Check>,
+) -> Result<Report> {
+    let r = |what: String| coded("GB-681", what);
+    let bytes = std::fs::read(page_path).map_err(|e| {
+        r(format!(
+            "cannot read the review page {}: {e}",
+            page_path.display()
+        ))
+    })?;
+    let page: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| r(format!("{} is not JSON: {e}", page_path.display())))?;
+    if extract::canonical(&page)?.as_bytes() != bytes.as_slice() {
+        return Err(r(format!("{} is not in canonical form (RFC 8785), so it is not the page goatbuilder import wrote", page_path.display())));
+    }
+    if page["schema"] != REVIEW_SCHEMA || page["goatnet"] != o.env || page["site"] != o.site {
+        return Err(r(format!(
+            "{} is not a {REVIEW_SCHEMA} page of goatnet {} site {}",
+            page_path.display(),
+            o.env,
+            o.site
+        )));
+    }
+    if page["extract_sha256"].as_str() != Some(v.sha256.as_str()) {
+        return Err(r(format!(
+            "the page names extract sha256 {}, and --extract is {}",
+            page["extract_sha256"], v.sha256
+        )));
+    }
+    // The page is not signed; the validation record it names is. Verify that
+    // record and rebuild the page from it, so the approver signs exactly what
+    // the signed comb found (ADR 1237 D4).
+    let vname = page["validation"].as_str().unwrap_or("");
+    if vname.is_empty() || vname.contains('/') {
+        return Err(r(format!(
+            "{} names no validation record beside it",
+            page_path.display()
+        )));
+    }
+    let vpath = page_path.parent().unwrap_or(Path::new(".")).join(vname);
+    let vbytes = std::fs::read(&vpath).map_err(|e| {
+        r(format!(
+            "cannot read the validation record {} the page names: {e}",
+            vpath.display()
+        ))
+    })?;
+    let vsha = sha256_hex(&vbytes);
+    if page["validation_sha256"].as_str() != Some(vsha.as_str()) {
+        return Err(r(format!(
+            "{} has sha256 {vsha}, and the page names {}",
+            vpath.display(),
+            page["validation_sha256"]
+        )));
+    }
+    let vrec: Value = serde_json::from_slice(&vbytes)
+        .map_err(|e| r(format!("{} is not JSON: {e}", vpath.display())))?;
+    let vsigner = vrec["signer"].as_str().unwrap_or("");
+    let vsig = PathBuf::from(format!("{}.sig", vpath.display()));
+    extract::verify_in(&vpath, &vsig, vsigner, &extract::allowed_signers(approvers, NAMESPACE), NAMESPACE).map_err(|e| {
+        r(format!("the validation record {} does not verify as signed by {vsigner} on goatnet_rebuild_approvers: {e:#}", vpath.display()))
+    })?;
+    if extract::canonical(&review_page(&vrec, &v.doc, vname, &vsha))?.as_bytes() != bytes.as_slice()
+    {
+        return Err(r(format!(
+            "{} differs from the page its signed validation record {} gives: it was edited",
+            page_path.display(),
+            vpath.display()
+        )));
+    }
+    let approver = o.signer.trim();
+    if let Some(p) = approver_problem(&page, approvers, approver) {
+        return Err(r(p));
+    }
+    let ids: BTreeSet<&str> = page["privileged"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["id"].as_str())
+        .collect();
+    let mut struck: Vec<String> = o
+        .strike
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    struck.sort();
+    struck.dedup();
+    if let Some(x) = struck.iter().find(|x| !ids.contains(x.as_str())) {
+        return Err(r(format!(
+            "--strike {x}: not a privileged element on this page"
+        )));
+    }
+    let name = page_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let approval = json!({
+        "schema": APPROVAL_SCHEMA,
+        "goatnet": o.env,
+        "site": o.site,
+        "review": name,
+        "review_sha256": sha256_hex(&bytes),
+        "extract_sha256": v.sha256,
+        "approver": approver,
+        "approved": ids.iter().filter(|i| !struck.iter().any(|s| s == *i)).collect::<Vec<_>>(),
+        "struck": struck,
+        "approved_at": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    });
+    let out = PathBuf::from(format!(
+        "{}.approval.json",
+        page_path.display().to_string().trim_end_matches(".json")
+    ));
+    if out.exists() {
+        return Err(r(format!(
+            "{} exists: this page is approved already; an approval is never overwritten",
+            out.display()
+        )));
+    }
+    std::fs::write(&out, extract::canonical(&approval)?.as_bytes())
+        .map_err(|e| r(format!("could not write {}: {e}", out.display())))?;
+    let allowed = extract::allowed_signers(approvers, REVIEW_NAMESPACE);
+    let sig = match extract::sign_in(&out, o.key, approver, &allowed, REVIEW_NAMESPACE) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out);
+            return Err(e);
+        }
+    };
+    checks.push(row(
+        "approved",
+        true,
+        format!("{} and {}: {} privileged element(s) approved, {} struck (they stay held), by {approver}", out.display(), sig.display(), approval["approved"].as_array().map(Vec::len).unwrap_or(0), approval["struck"].as_array().map(Vec::len).unwrap_or(0)),
+    ));
+    Ok(Report::new("import", checks, EXIT_REFUSED))
+}
+
 pub fn record(o: &Options, v: &Verified, elements: Vec<Value>, taken_at: &str) -> Value {
     let count = |verdict: &str| elements.iter().filter(|e| e["verdict"] == verdict).count();
     json!({
@@ -444,6 +833,55 @@ pub fn record(o: &Options, v: &Verified, elements: Vec<Value>, taken_at: &str) -
     })
 }
 
+/// The hub's copy of the extract's elements, read by import-read.yml at the
+/// hub's inventory group; returns the rows and the group read.
+fn read_hub(repo: &Path, o: &Options, doc: &Value) -> Result<(HubRows, String)> {
+    let site_group = format!("{}_hosts", o.site.replace('-', "_"));
+    let plain = |g: &str| {
+        crate::joinnode::group_value(repo, g, "goatnet_hub_site")
+            .and_then(|v| v.as_str().map(|t| t.trim().to_string()))
+            .filter(|v| !v.is_empty() && !v.contains("{{"))
+    };
+    let Some(hub) = plain(&site_group).or_else(|| plain("all")) else {
+        return Err(refuse(format!("{} names no hub (goatnet_hub_site in group_vars/{site_group}/ or group_vars/all): the import reads the hub's copy of each element. Name the hub there, or pass --offline when no hub runs (phoenix-import.md §9)", o.site)));
+    };
+    let Some(group) = crate::joinnode::hub_group(repo, &hub) else {
+        return Err(refuse(format!("no inventory group <site_id>_hosts is the hub {hub}, so the hub cannot be read. Correct goatnet_hub_site, or pass --offline")));
+    };
+    let ids = |key: &str, kind: Option<&str>| -> Vec<Value> {
+        doc[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|e| kind.is_none_or(|k| e["fields"]["kind"] == k))
+                    .map(|e| e["id"].clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let dir = extract::RowsDir::new()?;
+    let vars = json!({
+        "import_read_group": group,
+        "import_read_people": ids("people", None),
+        "import_read_peers": ids("machines", Some("mesh_peer")),
+        "import_read_slots": ids("machines", Some("slot")),
+        "import_read_dest": dir.0.display().to_string(),
+    });
+    let r = repo.display().to_string();
+    let cmd = format!(
+        "cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh {} import-read.yml --limit {} -e {}",
+        sh_word(&crate::settings::aws_profile(repo)),
+        crate::joinnode::inventories_of(o.via),
+        sh_word(&group),
+        sh_quote(&vars.to_string()),
+    );
+    let status = extract::bash(repo, &cmd)?;
+    if !status.success() {
+        return Err(refuse(format!("import-read.yml exited {} at {group}: the play's message says why. Nothing was written", status.code().unwrap_or(1))));
+    }
+    Ok((HubRows::read(&dir.0)?, group))
+}
+
 pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let site_group = format!("{}_hosts", o.site.replace('-', "_"));
     let approvers = extract::approvers(repo, &site_group)?;
@@ -461,6 +899,14 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         )));
     }
     let v = verify_extract(o, &approvers)?;
+    if let Some(page) = o.approve {
+        let checks = vec![row(
+            "extract",
+            true,
+            format!("{} verifies (sha256 {})", o.extract.display(), v.sha256),
+        )];
+        return approve(o, &v, page, &approvers, checks);
+    }
     let mut checks = vec![row(
         "extract",
         true,
@@ -475,6 +921,14 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     if v.doc["signer"].as_str() == Some(o.signer.trim()) {
         checks.push(row("note", true, "the import's signer also signed the extract: they may run the comb, never approve its elements (ADR 1237 D4)".into()));
     }
+    let hub = if o.offline {
+        checks.push(row("hub", true, OFFLINE.into()));
+        None
+    } else {
+        let (h, at) = read_hub(repo, o, &v.doc)?;
+        checks.push(row("hub", true, format!("read at {at} (import-read.yml)")));
+        Some(h)
+    };
     let now = chrono::Utc::now();
     let elements = comb(
         &Comb {
@@ -482,6 +936,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
             now,
             recent_change_days: o.recent_change_days,
             dormancy_days: o.dormancy_days,
+            hub: hub.as_ref(),
         },
         &v.doc,
     );
@@ -521,14 +976,32 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
             return Err(e);
         }
     };
+    let vsha = sha256_hex(bytes.as_bytes());
     checks.push(row(
         "written",
         true,
+        format!("{} and {} (sha256 {vsha})", file.display(), sig.display()),
+    ));
+    let vname = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let page = review_page(&doc, &v.doc, &vname, &vsha);
+    let page_file = dir.join(format!(
+        "{}-{}.review.json",
+        o.site,
+        now.format("%Y%m%dT%H%M%SZ")
+    ));
+    std::fs::write(&page_file, extract::canonical(&page)?.as_bytes())
+        .map_err(|e| refuse(format!("could not write {}: {e}", page_file.display())))?;
+    checks.push(row(
+        "review",
+        true,
         format!(
-            "{} and {} (sha256 {})",
-            file.display(),
-            sig.display(),
-            sha256_hex(bytes.as_bytes())
+            "{}: {} privileged element(s) for one approver who is not the extract's signer nor on the page: goatbuilder import ... --approve {}",
+            page_file.display(),
+            page["privileged"].as_array().map(Vec::len).unwrap_or(0),
+            page_file.display()
         ),
     ));
     Ok(Report::new("import", checks, EXIT_REFUSED))
@@ -577,8 +1050,340 @@ mod tests {
                 .into(),
             recent_change_days: 7,
             dormancy_days: 14,
+            hub: None,
         };
         comb(&c, d)
+    }
+
+    fn comb_with(d: &Value, hub: &HubRows) -> Vec<Value> {
+        let approvers = vec![(
+            "ana".to_string(),
+            "sk-ssh-ed25519@openssh.com AAAA".to_string(),
+        )];
+        let c = Comb {
+            approvers: &approvers,
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                .unwrap()
+                .into(),
+            recent_change_days: 7,
+            dormancy_days: 14,
+            hub: Some(hub),
+        };
+        comb(&c, d)
+    }
+
+    #[test]
+    fn the_hub_read_decides_still_enrolled_and_not_revoked() {
+        let mut d = doc();
+        d["machines"][0]["fields"]["fabric_certificate"]["serial"] = json!("0a");
+        d["machines"][2]["fields"]["mesh_key"] = json!("wg1=");
+        d["machines"][3]["fields"]["mesh_key"] = json!("wg2=");
+        let hub = HubRows {
+            kratos: json!([
+                {"id": "a1", "present": true, "state": "active", "standing": []},
+                {"id": "b2", "present": true, "state": "inactive", "standing": ["kratos.identity"]},
+                {"id": "c3", "present": false, "state": null, "standing": []}
+            ]),
+            netbird: json!([
+                {"id": "pb1", "present": true, "key": "wg1=", "standing": null},
+                {"id": "pb2", "present": true, "key": "other=", "standing": ["netbird.hold"]}
+            ]),
+            portal: json!([
+                {"id": "f00", "present": true, "revoked": false, "serial": "0a"},
+                {"id": "f01", "present": true, "revoked": true, "serial": "0b"}
+            ]),
+        };
+        let es = comb_with(&d, &hub);
+        let r = |id: &str, name: &str| check_result(find(&es, id), name).to_string();
+        assert_eq!(
+            (r("a1", "still_enrolled"), r("a1", "not_revoked")),
+            ("pass".into(), "pass".into())
+        );
+        assert_eq!(r("b2", "not_revoked"), "fail");
+        assert_eq!(r("c3", "still_enrolled"), "fail");
+        assert_eq!(
+            (r("pb1", "still_enrolled"), r("pb1", "not_revoked")),
+            ("pass".into(), "unrecorded".into())
+        );
+        assert_eq!(
+            (r("pb2", "still_enrolled"), r("pb2", "not_revoked")),
+            ("fail".into(), "fail".into())
+        );
+        assert_eq!(
+            (r("f00", "still_enrolled"), r("f00", "not_revoked")),
+            ("pass".into(), "pass".into())
+        );
+        assert_eq!(
+            (r("f01", "still_enrolled"), r("f01", "not_revoked")),
+            ("fail".into(), "fail".into())
+        );
+        let mut no_portal = HubRows {
+            portal: Value::Null,
+            ..hub
+        };
+        no_portal.kratos = json!([]);
+        let es = comb_with(&d, &no_portal);
+        assert_eq!(
+            check_result(find(&es, "f00"), "still_enrolled"),
+            "unrecorded"
+        );
+        assert_eq!(check_result(find(&es, "a1"), "still_enrolled"), "fail");
+    }
+
+    fn page() -> Value {
+        let es = comb_of(&doc());
+        let o = Options {
+            env: "zagros",
+            site: "zagros-b",
+            extract: Path::new("/x/zagros-b-1.extract.json"),
+            signer: "bo",
+            key: Path::new("/k"),
+            out: None,
+            recent_change_days: 7,
+            dormancy_days: 14,
+            dry_run: true,
+            offline: true,
+            via: "mesh",
+            approve: None,
+            strike: &[],
+        };
+        let v = Verified {
+            doc: doc(),
+            sha256: "ab".into(),
+            drift_count: json!(3),
+        };
+        let r = record(&o, &v, es, "2026-12-10T00:00:00Z");
+        review_page(&r, &doc(), "zagros-b-1.validation.json", "cd")
+    }
+
+    #[test]
+    fn the_review_page_lists_the_privileged_elements_with_their_handles() {
+        let p = page();
+        assert_eq!(p["schema"], REVIEW_SCHEMA);
+        let ids: Vec<&str> = p["privileged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["pb1", "a1", "c3", "f01"]);
+        assert_eq!(p["privileged"][1]["handle"], "al@example.org");
+        assert_eq!(
+            (
+                p["extract_sha256"].as_str(),
+                p["validation_sha256"].as_str(),
+                p["drift_count"].as_i64()
+            ),
+            (Some("ab"), Some("cd"), Some(3))
+        );
+        assert!(
+            p.get("eviction").is_none(),
+            "a hygiene page carries no eviction sections"
+        );
+        extract::canonical(&p).unwrap();
+    }
+
+    #[test]
+    fn an_approver_off_the_list_the_extract_signer_or_on_the_page_is_refused() {
+        let p = page();
+        let list: Vec<(String, String)> = ["ana", "al", "dee"]
+            .iter()
+            .map(|h| (h.to_string(), "sk-ssh-ed25519@openssh.com AAAA".to_string()))
+            .collect();
+        assert!(approver_problem(&p, &list, "zed")
+            .unwrap()
+            .contains("not on"));
+        assert!(approver_problem(&p, &list, "ana")
+            .unwrap()
+            .contains("signed the extract"));
+        assert!(approver_problem(&p, &list, "al")
+            .unwrap()
+            .contains("privileged element on this page"));
+        assert_eq!(approver_problem(&p, &list, "dee"), None);
+    }
+
+    #[test]
+    fn an_approval_is_signed_names_the_page_and_its_strikes_and_refuses_an_edited_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let keygen = |name: &str| -> (PathBuf, String) {
+            let key = dir.path().join(name);
+            assert!(std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+                .arg(&key)
+                .status()
+                .unwrap()
+                .success());
+            let pubkey = std::fs::read_to_string(dir.path().join(format!("{name}.pub"))).unwrap();
+            (
+                key,
+                pubkey
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+        let (bo_key, bo_pub) = keygen("bo");
+        let (dee_key, dee_pub) = keygen("dee");
+        let list = vec![("bo".to_string(), bo_pub), ("dee".to_string(), dee_pub)];
+        // The import, run by bo: the signed validation record and the page beside it.
+        let o = Options {
+            env: "zagros",
+            site: "zagros-b",
+            extract: Path::new("/x/zagros-b-1.extract.json"),
+            signer: "bo",
+            key: &bo_key,
+            out: None,
+            recent_change_days: 7,
+            dormancy_days: 14,
+            dry_run: false,
+            offline: true,
+            via: "mesh",
+            approve: None,
+            strike: &[],
+        };
+        let v = Verified {
+            doc: doc(),
+            sha256: "ab".into(),
+            drift_count: json!(3),
+        };
+        let rec = record(&o, &v, comb_of(&doc()), "2026-12-10T00:00:00Z");
+        let vfile = dir.path().join("zagros-b-1.validation.json");
+        let vbytes = extract::canonical(&rec).unwrap();
+        std::fs::write(&vfile, &vbytes).unwrap();
+        extract::sign_in(
+            &vfile,
+            &bo_key,
+            "bo",
+            &extract::allowed_signers(&list, NAMESPACE),
+            NAMESPACE,
+        )
+        .unwrap();
+        let page_file = dir.path().join("zagros-b-1.review.json");
+        let page = review_page(
+            &rec,
+            &doc(),
+            "zagros-b-1.validation.json",
+            &sha256_hex(vbytes.as_bytes()),
+        );
+        let bytes = extract::canonical(&page).unwrap();
+        std::fs::write(&page_file, &bytes).unwrap();
+        // The approval, by dee, striking c3.
+        let strike = vec!["c3".to_string()];
+        let a_o = Options {
+            signer: "dee",
+            key: &dee_key,
+            approve: Some(&page_file),
+            strike: &strike,
+            ..o
+        };
+        approve(&a_o, &v, &page_file, &list, Vec::new()).unwrap();
+        let out = dir.path().join("zagros-b-1.review.approval.json");
+        let a: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(
+            (a["approver"].as_str(), a["review_sha256"].as_str()),
+            (Some("dee"), Some(sha256_hex(bytes.as_bytes()).as_str()))
+        );
+        assert_eq!(a["struck"], json!(["c3"]));
+        assert_eq!(a["approved"], json!(["a1", "f01", "pb1"]));
+        extract::verify_in(
+            &out,
+            &PathBuf::from(format!("{}.sig", out.display())),
+            "dee",
+            &extract::allowed_signers(&list, REVIEW_NAMESPACE),
+            REVIEW_NAMESPACE,
+        )
+        .unwrap();
+        let bad = vec!["zz".to_string()];
+        let e = approve(
+            &Options {
+                strike: &bad,
+                ..a_o
+            },
+            &v,
+            &page_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(code(e), "GB-681");
+        let again = approve(&a_o, &v, &page_file, &list, Vec::new())
+            .err()
+            .unwrap();
+        assert!(
+            format!("{again:#}").contains("approved already"),
+            "{again:#}"
+        );
+        // A page edited and saved back in canonical form is refused: it is not
+        // the page the signed validation record gives.
+        let mut edited = page.clone();
+        edited["privileged"][0]["tier_reason"] = json!("nothing to see");
+        let edited_file = dir.path().join("zagros-b-2.review.json");
+        std::fs::write(&edited_file, extract::canonical(&edited).unwrap()).unwrap();
+        let e = approve(
+            &Options {
+                approve: Some(&edited_file),
+                ..a_o
+            },
+            &v,
+            &edited_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:#}").contains("differs"), "{e:#}");
+        // A page whose validation record was changed after it was signed is refused.
+        let mut forged = rec.clone();
+        forged["counts"]["held"] = json!(0);
+        let fbytes = extract::canonical(&forged).unwrap();
+        let ffile = dir.path().join("zagros-b-3.validation.json");
+        std::fs::write(&ffile, &fbytes).unwrap();
+        std::fs::copy(
+            format!("{}.sig", vfile.display()),
+            format!("{}.sig", ffile.display()),
+        )
+        .unwrap();
+        let fpage_file = dir.path().join("zagros-b-3.review.json");
+        std::fs::write(
+            &fpage_file,
+            extract::canonical(&review_page(
+                &forged,
+                &doc(),
+                "zagros-b-3.validation.json",
+                &sha256_hex(fbytes.as_bytes()),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let e = approve(
+            &Options {
+                approve: Some(&fpage_file),
+                ..a_o
+            },
+            &v,
+            &fpage_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:#}").contains("does not verify"), "{e:#}");
+    }
+
+    #[test]
+    fn offline_records_the_hub_checks_not_run() {
+        let es = comb_of(&doc());
+        let c = find(&es, "a1")["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "not_revoked")
+            .unwrap()
+            .clone();
+        assert_eq!(c["result"], "not_run");
+        assert!(c["detail"].as_str().unwrap().contains("--offline"));
     }
 
     fn find<'a>(es: &'a [Value], id: &str) -> &'a Value {
@@ -633,6 +1438,10 @@ mod tests {
             recent_change_days: 7,
             dormancy_days: 14,
             dry_run: true,
+            offline: true,
+            via: "mesh",
+            approve: None,
+            strike: &[],
         };
         let v = verify_extract(&o, &approvers).unwrap();
         assert_eq!(v.drift_count, json!(2));
@@ -734,6 +1543,10 @@ mod tests {
             recent_change_days: 7,
             dormancy_days: 14,
             dry_run: true,
+            offline: true,
+            via: "mesh",
+            approve: None,
+            strike: &[],
         };
         let v = Verified {
             doc: doc(),

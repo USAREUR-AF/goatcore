@@ -745,10 +745,10 @@ pub fn canonical(v: &Value) -> Result<String> {
 }
 
 /// A private directory for the rows, removed when dropped.
-struct RowsDir(PathBuf);
+pub(crate) struct RowsDir(pub(crate) PathBuf);
 
 impl RowsDir {
-    fn new() -> Result<RowsDir> {
+    pub(crate) fn new() -> Result<RowsDir> {
         use std::os::unix::fs::DirBuilderExt;
         let n = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
         let p =
@@ -767,7 +767,7 @@ impl Drop for RowsDir {
     }
 }
 
-fn bash(repo: &Path, cmd: &str) -> Result<std::process::ExitStatus> {
+pub(crate) fn bash(repo: &Path, cmd: &str) -> Result<std::process::ExitStatus> {
     crate::runner::Cmd::new("bash")
         .args(["-euo", "pipefail", "-c", cmd])
         .current_dir(repo)

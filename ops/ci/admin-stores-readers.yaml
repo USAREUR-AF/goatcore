@@ -209,3 +209,9 @@ files:
   - path: tests/test_site_extract_reads.py
     class: old-layout
     why: runs the extract's reads against stand-in databases named as in the old layout, in a throwaway postgres container; opens nothing on a goatnet
+  - path: ops/ansible/import-read.yml
+    class: follows-flag
+    why: goatbuilder import's read-only play at the hub; reads the portal registry in its old database only while admin_stores_shared_database is false, in goat_admin (its schema) otherwise
+  - path: tests/test_import_reads.py
+    class: old-layout
+    why: runs the import's hub reads against stand-in databases named as in the old layout, in a throwaway postgres container; opens nothing on a goatnet
