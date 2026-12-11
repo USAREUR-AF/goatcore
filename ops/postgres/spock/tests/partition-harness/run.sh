@@ -859,7 +859,7 @@ run_scenario() { # run_scenario <file>
   if nbc_active; then nbc_down; sync_all; fi
   if [[ "$rc" != 0 ]]; then
     fail "harness error: the scenario's steps exited $rc"
-    if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
+    if [[ "$MODE" == delay ]]; then RD_SETTLE_QUIET=1 rd_clear "${DBS[@]}" 2>/dev/null || true; fi
     ts_heal "${DBS[@]}" 2>/dev/null || true
     ts_wait_replicating "${DBS[@]}" || true
     sync_all --all || true

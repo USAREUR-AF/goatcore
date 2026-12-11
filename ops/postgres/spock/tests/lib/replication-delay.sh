@@ -30,7 +30,10 @@
 #                                site; past that it names the site and the
 #                                database, runs the caller's sync_diag
 #                                <site> <db> <what failed> if there is one,
-#                                and returns 1
+#                                and returns 1. RD_SETTLE_QUIET=1 (a
+#                                cleanup's mode): no report, every site and
+#                                database is still settled, then returns 1
+#                                if any wait timed out
 #   rd_clear <db>...             settle, then no delay, as the sites were created
 #   rd_get <site a|b> <db>       the apply delay the site's subscription holds now
 
@@ -61,7 +64,7 @@ rd_delay() { # rd_delay <seconds> <db>...
 }
 
 rd_settle() { # rd_settle <db>...
-  local db s secs t limit what margin="${RD_SETTLE_MARGIN:-90}"
+  local db s secs t limit what margin="${RD_SETTLE_MARGIN:-90}" rc=0
   for db in "$@"; do
     secs=0
     for s in a b; do
@@ -70,11 +73,13 @@ rd_settle() { # rd_settle <db>...
     limit=$((secs + margin))
     for s in a b; do
       q "$s" "$db" "SET statement_timeout = '${limit}s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null && continue
+      if [[ "${RD_SETTLE_QUIET:-}" == 1 ]]; then rc=1; continue; fi
       what="rd_settle: the wait for site $s's slots to confirm in database $db did not finish in ${limit}s (the ${secs}s delay + ${margin}s)"
       if declare -F sync_diag >/dev/null; then sync_diag "$s" "$db" "$what"; else echo "::error::$what" >&2; fi
       return 1
     done
   done
+  return "$rc"
 }
 
 rd_clear() { # rd_clear <db>...

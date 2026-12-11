@@ -5,7 +5,8 @@
 #
 # Part 1 needs no Docker: a delay that is not a whole number of seconds, or
 # with no database named, is refused before anything is changed; and a settle
-# wait that times out names the site and the database.
+# wait that times out names the site and the database; in quiet mode (a
+# cleanup's) it still settles every other site and database.
 # Part 2 needs Linux Docker and IMAGE (CI passes the postgres-spock image it
 # builds): two sites, one replicated table, both subscriptions as two-site.sh
 # creates them. With no delay a row crosses at once. With a delay of
@@ -67,6 +68,41 @@ rc=0; out="$(RD_SETTLE_MARGIN=7 rd_settle kratos 2>&1)" || rc=$?
 if [[ $rc -eq 1 && "$out" == *"::error::$want"* ]]; then ok "without sync_diag the timeout line is printed itself (exit 1)"; else fail "settle timeout without sync_diag: exit $rc, output: $out"; fi
 rc=0; out="$(rd_settle kratos 2>&1)" || rc=$?
 if [[ $rc -eq 1 && "$out" == *"did not finish in 105s (the 15s delay + 90s)"* ]]; then ok "the margin is 90s unless RD_SETTLE_MARGIN is set"; else fail "default margin: exit $rc, output: $out"; fi
+# A cleanup settles in quiet mode: a wait that times out at the first site
+# (a) is not reported and does not stop the rest, so b and every later
+# database are still settled, rd_clear still clears the delay, and the
+# settle returns 1. Without quiet mode the first timeout stops it.
+waits=""; diags=0
+q() {
+  case "$3" in
+    *sub_apply_delay\ =*) waits+=" clear:$1/$2" ;;
+    *sub_apply_delay*) echo 15 ;;
+    *wait_slot_confirm_lsn*) waits+=" $1/$2"; [[ "$1" != a ]] || { echo "ERROR:  canceling statement due to statement timeout" >&2; return 1; } ;;
+  esac
+}
+sync_diag() { diags=$((diags + 1)); }
+ts_wait_replicating() { :; }
+rc=0; RD_SETTLE_QUIET=1 rd_settle kratos postgres 2>/dev/null || rc=$?
+if [[ $rc -eq 1 && "$waits" == " a/kratos b/kratos a/postgres b/postgres" && $diags -eq 0 ]]; then
+  ok "quiet: a timed-out first site still settles the second and every database, unreported (exit 1)"
+else
+  fail "quiet settle: exit $rc, waits:$waits, sync_diag calls $diags"
+fi
+waits=""
+RD_SETTLE_QUIET=1 rd_clear kratos 2>/dev/null || true
+if [[ "$waits" == " a/kratos b/kratos clear:a/kratos clear:b/kratos" && $diags -eq 0 ]]; then
+  ok "quiet rd_clear, as the harness cleanup calls it: settles both sites, then clears the delay"
+else
+  fail "quiet rd_clear: calls:$waits, sync_diag calls $diags"
+fi
+waits=""; diags=0; rc=0
+rd_settle kratos postgres 2>/dev/null || rc=$?
+if [[ $rc -eq 1 && "$waits" == " a/kratos" && $diags -eq 1 ]]; then
+  ok "not quiet: the first timeout stops the settle and is reported"
+else
+  fail "settle not quiet: exit $rc, waits:$waits, sync_diag calls $diags"
+fi
+unset -f sync_diag
 # shellcheck source=two-site.sh
 source "$HERE/two-site.sh"
 
