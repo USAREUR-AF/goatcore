@@ -48,6 +48,15 @@
   no_log: true
   when: goat_get_goatbuilder_enabled | bool
 
+- name: goat-get | goatbuilder | the files served, the attestations included from the first release that publishes them
+  ansible.builtin.set_fact:
+    goat_get_goatbuilder_served: >-
+      {{ goat_get_goatbuilder_assets
+         + (goat_get_goatbuilder_attestations
+            if goat_get_goatbuilder_version is version(goat_get_goatbuilder_attested_from, '>=')
+            else []) }}
+  when: goat_get_goatbuilder_enabled | bool
+
 - name: goat-get | goatbuilder | create www/goatbuilder dir
   ansible.builtin.file:
     path: "{{ goat_get_www_dir }}/{{ goat_get_goatbuilder_www_subdir }}"
@@ -71,17 +80,17 @@
   ansible.builtin.set_fact:
     goat_get_goatbuilder_asset_urls: >-
       {{ goat_get_goatbuilder_release.json.assets
-         | selectattr('name', 'in', goat_get_goatbuilder_assets)
+         | selectattr('name', 'in', goat_get_goatbuilder_served)
          | items2dict(key_name='name', value_name='url') }}
   when: goat_get_goatbuilder_enabled | bool
 
 - name: goat-get | goatbuilder | every requested goatbuilder asset is present in the release
   ansible.builtin.assert:
     that:
-      - goat_get_goatbuilder_asset_urls.keys() | list | sort == goat_get_goatbuilder_assets | sort
+      - goat_get_goatbuilder_asset_urls.keys() | list | sort == goat_get_goatbuilder_served | sort
     fail_msg: >-
       Release {{ goat_get_goatbuilder_release_tag }} is missing expected goatbuilder assets.
-      Wanted {{ goat_get_goatbuilder_assets }}, found
+      Wanted {{ goat_get_goatbuilder_served }}, found
       {{ goat_get_goatbuilder_asset_urls.keys() | list }}. Re-run goatbuilder-release.yml
       on the tag; a release that looks published and serves part of its set is not served.
   when: goat_get_goatbuilder_enabled | bool
@@ -112,7 +121,7 @@
         mode: "0644"
         force: true
         timeout: 300
-      loop: "{{ goat_get_goatbuilder_assets }}"
+      loop: "{{ goat_get_goatbuilder_served }}"
       become: true
       no_log: true
       register: goat_get_goatbuilder_download
@@ -212,7 +221,9 @@
 
     # Every other staged file against the verified SHA256SUMS, as verify-release
     # checks a release's files: a binary hashes to the digest SHA256SUMS lists
-    # for it, and a .sha256 names that digest and that file.
+    # for it, and a .sha256 names that digest and that file. The attestations
+    # are not listed there: each is signed, and `goatbuilder update` is to
+    # verify it before it installs (designed, ADR 1318 decision 6).
     - name: goat-get | goatbuilder | every staged file agrees with the verified SHA256SUMS
       ansible.builtin.shell:
         cmd: |
@@ -221,6 +232,7 @@
           for f in *; do
             case "$f" in
               SHA256SUMS|SHA256SUMS.cosign-bundle) continue ;;
+              {{ goat_get_goatbuilder_attestations | map('quote') | join('|') }}) continue ;;
               *.sha256)
                 base=${f%.sha256}
                 want=$(awk -v n="$base" '$2 == n { print $1 }' SHA256SUMS)
