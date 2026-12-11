@@ -933,19 +933,19 @@ export CYCLE_LEN_S=""
 # ops/federation/standup/acceptance.sh
 export CZID=""
 
-# ops/compose/mgmt-host/docker-compose.dashboard-admin.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.dashboard-admin.yml
 export DASHBOARD_ADMIN_HOST_PORT=""
 
 # ops/compose/mgmt-host/docker-compose.dashboard-admin.yml
 export DASHBOARD_ADMIN_MEMORY=""
 
-# ops/compose/mgmt-host/docker-compose.oauth2-proxy-dashboard-admin.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.oauth2-proxy-dashboard-admin.yml
 export DASHBOARD_ADMIN_OAUTH2_PROXY_HOST_PORT=""
 
-# ops/ansible/roles/netbird-dashboard/tasks/main.yml, ops/compose/mgmt-host/docker-compose.dashboard.yml
+# ops/ansible/roles/netbird-dashboard/tasks/main.yml, ops/ci/frontdoor-networks.yaml …
 export DASHBOARD_HOST_PORT=""
 
-# ops/compose/mgmt-host/docker-compose.oauth2-proxy-dashboard.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.oauth2-proxy-dashboard.yml
 export DASHBOARD_OAUTH2_PROXY_HOST_PORT=""
 
 # ops/netbird/netbird-boot-selfheal.sh
@@ -2256,7 +2256,7 @@ export HUB_DIRECTIVES_TEXTFILE=""
 # ops/identity/aal2-oidc-repro/repro.sh, ops/scripts/revoke-stale-consent.sh
 export HYDRA_ADMIN=""
 
-# ops/compose/mgmt-host/docker-compose.ory.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.ory.yml
 export HYDRA_ADMIN_HOST_PORT=""
 
 # ops/compose/mgmt-host/docker-compose.ory.yml
@@ -2265,7 +2265,7 @@ export HYDRA_MEMORY=""
 # ops/compose/mgmt-host/docker-compose.ory.yml
 export HYDRA_MEMORY_RESERVATION=""
 
-# ops/compose/mgmt-host/docker-compose.ory.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.ory.yml
 export HYDRA_PUBLIC_HOST_PORT=""
 
 # ops/ansible/roles/ory/tasks/main.yml
@@ -2289,7 +2289,7 @@ export ID_ADMIN_CONSOLE_HOST_PORT=""
 # ops/ansible/roles/id-admin-console/templates/docker-compose.id-admin-console.yml.j2
 export ID_ADMIN_CONSOLE_IMAGE=""
 
-# ops/compose/mgmt-host/docker-compose.oauth2-proxy-id-console.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.oauth2-proxy-id-console.yml
 export ID_ADMIN_CONSOLE_OAUTH2_PROXY_HOST_PORT=""
 
 # ops/ansible/roles/id-admin-console/templates/docker-compose.id-admin-console.yml.j2
@@ -2373,7 +2373,7 @@ export KRATOS_ADMIN=""
 # ops/scripts/operator-idp-enroll.sh
 export KRATOS_ADMIN_HOST=""
 
-# ops/compose/mgmt-host/docker-compose.ory.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.ory.yml
 export KRATOS_ADMIN_HOST_PORT=""
 
 # ops/scripts/operator-idp-enroll.sh
@@ -2400,7 +2400,7 @@ export KRATOS_MEMORY_RESERVATION=""
 # ops/identity/cac-live-test/catcher.py
 export KRATOS_PUBLIC=""
 
-# ops/compose/mgmt-host/docker-compose.ory.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.ory.yml
 export KRATOS_PUBLIC_HOST_PORT=""
 
 # ops/goat-id-console/test/integration/totp_test.go
@@ -3231,7 +3231,7 @@ export RELAY_HEALTH_LISTEN_PORT=""
 # ops/compose/mgmt-host/docker-compose.relay-health.yml, ops/compose/relay-health-standalone/docker-compose.public.yml …
 export RELAY_HEALTH_NGINX_IMAGE=""
 
-# ops/compose/mgmt-host/docker-compose.relay-health.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.relay-health.yml
 export RELAY_HEALTH_OAUTH2_PROXY_HOST_PORT=""
 
 # ops/compose/relay-health-standalone/docker-compose.public.yml
@@ -3456,7 +3456,7 @@ export SEED_FILE=""
 # ops/e2e/vm/founder.sh
 export SELF11=""
 
-# ops/compose/mgmt-host/docker-compose.ory.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.ory.yml
 export SELFSERVICE_UI_HOST_PORT=""
 
 # ops/compose/mgmt-host/docker-compose.ory.yml
@@ -3615,10 +3615,10 @@ export SPIRE_DATASTORE_SOCKET_VOLUME=""
 # ops/federation-e2e/render-spire.py
 export SPIRE_DB_ADDR=""
 
-# ops/compose/mgmt-host/docker-compose.spire.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.spire.yml
 export SPIRE_SERVER_BIND=""
 
-# ops/compose/mgmt-host/docker-compose.spire.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.spire.yml
 export SPIRE_SERVER_HOST_PORT=""
 
 # ops/compose/mgmt-host/docker-compose.spire.yml
@@ -3828,7 +3828,7 @@ export TRAEFIK_MEMORY=""
 # ops/compose/mgmt-host/docker-compose.yml
 export TRAEFIK_MEMORY_RESERVATION=""
 
-# ops/compose/mgmt-host/docker-compose.yml
+# ops/ci/frontdoor-networks.yaml, ops/compose/mgmt-host/docker-compose.yml
 export TRAEFIK_METRICS_BIND=""
 
 # ops/serve/docker-compose.yml, ops/smoketest/docker-compose.yml …

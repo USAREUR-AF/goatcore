@@ -1,0 +1,38 @@
+# Each management-host service joins only its own networks and publishes only
+# the ports ops/ci/frontdoor-networks.yaml lists (hop 2 of
+# docs/design/validated-encryption-every-hop.md, ADR 1323 decision 5). The
+# check is ops/ci/check-frontdoor-networks.py. It runs on every pull request,
+# because a compose file anywhere can join a network.
+#
+# Rollback: rm this file, the check, its test and the list.
+
+name: frontdoor-networks
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  frontdoor-networks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install --quiet pyyaml pytest
+      - name: Every service joins only its own networks and publishes only listed ports
+        run: python3 ops/ci/check-frontdoor-networks.py
+      - name: The check refuses a shared network and an unlisted port
+        run: python3 -m pytest -q ops/ci/test_check_frontdoor_networks.py
