@@ -443,6 +443,23 @@ Panoscope derives a `ViewerScope` from the JWT groups
   (`ops/goat-zenoh-portal/internal/acl/acl.go:365-385`;
   `config.json5.j2:1286-1291`). No per-vendor read rule is rendered unless the partner
   read partition is on (next bullet).
+- **Every write rule has a subscriber-interest companion** (built). For each
+  write rule `<rule>` (`put` at ingress) the template renders `<rule>-interest`:
+  `declare_subscriber` at egress on exactly `<rule>`'s key expressions, bound in
+  every policy that binds `<rule>`. A peer router's federation write rule is
+  the exception: what it sees is the federation read scope (ADR 1020). A client that declares a publisher asks its
+  router which subscribers match and keeps sending only while one is visible to
+  it; the companion makes a writer see the subscribers inside its own write
+  keys, and nothing else. A declared publisher therefore keeps sending while a
+  subscriber on its keys (`<prefix>/**` or narrower) exists; a subscriber on a
+  wider expression (`**`) receives what the router routes but is not visible to
+  a write-only identity on its own. Read identities see every subscription
+  through the universal read. Checks:
+  `ops/ansible/roles/goat-zenoh/tests/writer-interest-check.py` (every render
+  shape) and `ops/ansible/roles/goat-zenoh/tests/writer-interest-proof.sh` (a
+  write-only identity's declared publisher against a real router). The per-vendor stanzas
+  the portal adds at runtime (`acl.go`, `acl-org-fragment.json5.j2`) do not carry
+  the companion: designed, not built.
 - **Reads are flat by default** (ADR 1025): a universal read rule admits any mTLS peer with a
   goatnet-CA cert to subscribe/query any non-carved key
   (`config.json5.j2:694-700,1311-1352`; `data-access-roles.yaml:80-96`). The one wire

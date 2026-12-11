@@ -309,6 +309,12 @@ jobs:
       - name: goat-zenoh router template render contract
         run: python3 ops/ansible/roles/goat-zenoh/tests/render-check.py
 
+      # Every write rule carries its -interest companion: declare_subscriber at
+      # egress on exactly the rule's keys, bound wherever the rule is, so a
+      # declared publisher of a write-only identity keeps routing (#3413).
+      - name: every writer sees the subscribers of its own keys
+        run: python3 ops/ansible/roles/goat-zenoh/tests/writer-interest-check.py
+
       # ADR 1251 phase 4: a pod's connection writes exactly the slots its
       # carriage rules cover and an ingress adapter exactly its keyless
       # sources, decided by the evaluator above, through the transition and

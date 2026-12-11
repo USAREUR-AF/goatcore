@@ -51,7 +51,7 @@ class TheAclCarriesOps(unittest.TestCase):
         carried = rule_keys(t, "router-peer-w-federated")
         self.assertIn("ops/**", carried)
         self.assertFalse(any(k.startswith("hello") for k in carried), carried)
-        self.assertRegex(t, r'\{ rules: \["trial-peer-r-all", "trial-peer-deliver-all", "operator-w-ops"\], subjects: \["operator"\] \}')
+        self.assertRegex(t, r'\{ rules: \["trial-peer-r-all", "trial-peer-deliver-all", "operator-w-ops", "operator-w-ops-interest"\], subjects: \["operator"\] \}')
 
 
 class TheRowUsesOperatorContexts(unittest.TestCase):

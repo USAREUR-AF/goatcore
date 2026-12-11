@@ -102,9 +102,20 @@ def check(repo: Path) -> list[str]:
                 errs.append(f"goat-zenoh config.json5.j2: infra-w-assay-probe writes {got}, want exactly {sorted(WRITE_KEYS)}")
         if not re.search(rf'id: "infra-assay-probe",\s*cert_common_names: \["{CN}"\]', tpl):
             errs.append(f"goat-zenoh config.json5.j2: no subject infra-assay-probe for CN {CN}")
-        if '{ rules: ["infra-w-assay-probe"], subjects: ["infra-assay-probe"] }' not in tpl:
-            errs.append("goat-zenoh config.json5.j2: infra-assay-probe must be bound to infra-w-assay-probe alone "
-                        "(its read is the universal read, which keeps the operator-audit deny)")
+        interest = re.search(r'id: "infra-w-assay-probe-interest",(.*?)\}', tpl, re.S)
+        if not interest or not re.search(r'messages: \["declare_subscriber"\],\s*flows: \["egress"\]', interest.group(1)):
+            errs.append("goat-zenoh config.json5.j2: no rule infra-w-assay-probe-interest "
+                        "(declare_subscriber at egress on the probe's write keys, goatcore#3413)")
+        else:
+            ikeys = re.search(r"key_exprs:\s*\[(.*?)\]", interest.group(1), re.S)
+            igot = sorted(k.strip() for k in (ikeys.group(1).split(",") if ikeys else []) if k.strip())
+            if igot != sorted(WRITE_KEYS):
+                errs.append(f"goat-zenoh config.json5.j2: infra-w-assay-probe-interest covers {igot}, "
+                            f"want exactly {sorted(WRITE_KEYS)}")
+        if ('{ rules: ["infra-w-assay-probe", "infra-w-assay-probe-interest"], subjects: ["infra-assay-probe"] }'
+                not in tpl):
+            errs.append("goat-zenoh config.json5.j2: infra-assay-probe must be bound to infra-w-assay-probe and its "
+                        "-interest companion alone (its read is the universal read, which keeps the operator-audit deny)")
     return errs
 
 
@@ -131,8 +142,10 @@ def _fixture(root: Path, *, listed: bool, values_ok: bool, manifest_ok: bool, wi
     keys = '"hello/assay-probe", "volatile/goat-assay/**"' + (', "ops/**"' if wide_rule else "")
     (tpl / "config.json5.j2").write_text(
         f'      {{\n        id: "infra-w-assay-probe",\n        key_exprs: [{keys}],\n      }},\n'
+        f'      {{\n        id: "infra-w-assay-probe-interest",\n        messages: ["declare_subscriber"],\n'
+        f'        flows: ["egress"],\n        permission: "allow",\n        key_exprs: [{keys}],\n      }},\n'
         f'      {{\n        id: "infra-assay-probe",\n        cert_common_names: ["{CN}"],\n      }},\n'
-        '      { rules: ["infra-w-assay-probe"], subjects: ["infra-assay-probe"] },\n')
+        '      { rules: ["infra-w-assay-probe", "infra-w-assay-probe-interest"], subjects: ["infra-assay-probe"] },\n')
 
 
 def self_test() -> int:

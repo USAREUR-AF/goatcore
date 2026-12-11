@@ -116,7 +116,7 @@ for k, a in enumerate(anchors):
     check(f'"slot-{a}": {{' in sp and f'key_expr: "{a}/**"' in sp, f"slot {k}: storage anchor {a[:8]}…/**")
     check(f'id: "slot-w-{a}"' in sp and f'key_exprs: ["{a}/**", "volatile/{a}/**", "{a}/**/@adv/**"]' in sp, f"slot {k}: write rule grants {a[:8]}…/** only")
     check(f'id: "slot-{a}",\n        cert_common_names: ["{a}.unassigned"],' in sp, f"slot {k}: with no slot fragment the subject names NO leaf CN {a[:8]}… (GHSA-rr3p)")
-    check(f'rules: ["slot-w-{a}", "trial-peer-w-attest-schema"]' in sp and f'subjects: ["slot-{a}"]' in sp, f"slot {k}: policy binds subject→its own rule")
+    check(f'rules: ["slot-w-{a}", "slot-w-{a}-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest"]' in sp and f'subjects: ["slot-{a}"]' in sp, f"slot {k}: policy binds subject→its own rule")
 # isolation property: slot 0's rule must NOT grant slot 1's anchor
 check(f'"slot-w-{anchors[0]}"' in sp and anchors[1] not in sp.split(f'slot-w-{anchors[0]}')[1].split("}")[0],
       "slot 0's write rule does not mention any other anchor (isolation)")
@@ -131,7 +131,7 @@ for v in ("community", "caracal"):
           f"seeded vendor {v}: write rule grants {v}/** only")
     check(f'id: "vendor-{v}"' in sp and f'cert_common_names: ["{v}-trial-peer"]' in sp,
           f"seeded vendor {v}: subject CN = {v}-trial-peer")
-    check(f'rules: ["trial-peer-w-{v}", "trial-peer-w-attest-schema"]' in sp and f'subjects: ["vendor-{v}"]' in sp,
+    check(f'rules: ["trial-peer-w-{v}", "trial-peer-w-{v}-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest"]' in sp and f'subjects: ["vendor-{v}"]' in sp,
           f"seeded vendor {v}: policy binds subject→its own rule")
 sp_noseed = render(zenoh_identity_model="per-uuid-slot-pool", zenoh_slot_pool_salt=SALT, zenoh_slot_pool_size=N, zenoh_seed_vendors=[])
 check("trial-peer-w-community" not in sp_noseed and "vendor-community" not in sp_noseed,
@@ -230,8 +230,8 @@ check(len(copub_bodies) > 0 and no_root_target,
       "NO single-owner <uuid>/** root is ever a co-publish target (roots inviolable)")
 import hashlib as _h
 _k1, _k2 = _h.sha256(st1.encode()).hexdigest()[:16], _h.sha256(st2.encode()).hexdigest()[:16]
-check(f'rules: ["copub-w-{w}-0"],\n        subjects: ["copub-{w}-{_k1}-none"],' in cp
-      and f'rules: ["copub-w-{w}-1"],\n        subjects: ["copub-{w}-{_k2}-none"],' in cp,
+check(f'rules: ["copub-w-{w}-0", "copub-w-{w}-0-interest"],\n        subjects: ["copub-{w}-{_k1}-none"],' in cp
+      and f'rules: ["copub-w-{w}-1", "copub-w-{w}-1-interest"],\n        subjects: ["copub-{w}-{_k2}-none"],' in cp,
       "each co-publish rule binds to its own per-topic subject; with no fragment, to an inert -none subject (GHSA-rr3p)")
 check(f'id: "copub-{w}-{_k1}-none",\n        cert_common_names: ["{w}.unassigned"],' in cp,
       "the -none subject names no leaf CN (fail closed)")
@@ -250,7 +250,7 @@ check(f'"st-multipub-{pool}-aaaa1111"' in cp and f'key_expr: "{st1}/**"' in cp,
       "multi-publisher topic st1 gets its own rocksdb store on multipub/<pool>/<topic>/**")
 check(f'"st-multipub-{pool}-bbbb2222"' in cp and f'key_expr: "{st2}/**"' in cp,
       "multi-publisher topic st2 gets its own rocksdb store")
-check(cp.count('id: "copub-w-') == 2, "exactly one copub rule per granted multi-publisher topic (no over-generation)")
+check(len(re.findall(r'id: "copub-w-[^"]*-[0-9]+"', cp)) == 2, "exactly one copub rule per granted multi-publisher topic (no over-generation)")
 check(brace_balanced(cp), "brace/bracket balanced with multi-publisher topics + co-publish grants")
 
 # Release-lane WRITE grants — the producer half of partner sharing
@@ -268,14 +268,14 @@ check(f'"release/ZAGROS/**"' in rw and f'"release/COALITION/**"' in rw,
       "release-w rule grants put/delete on release/<set>/** for each granted set")
 # The GUARDRAIL, asserted structurally: every release-w target is a release/ key,
 # and NO single-owner <uuid>/** root ever appears as a release-w key-expr target.
-rw_bodies = rw.split('id: "release-w-')[1:]
+rw_bodies = [b for b in rw.split('id: "release-w-')[1:] if not b.split('"')[0].endswith("-interest")]
 rw_body = rw_bodies[0].split("},")[0] if rw_bodies else ""
 check(len(rw_bodies) == 1, "exactly one release-w rule per producer (no over-generation)")
 check(all(f'"{a}/**"' not in rw_body for a in anchors),
       "NO single-owner <uuid>/** root is ever a release-write target (roots inviolable)")
 check(all(seg.startswith("release/") for seg in re.findall(r'"([^"]+)/\*\*"', rw_body)),
       "every release-w key-expr is under the release/ prefix — nothing else")
-check(f'rules: ["release-w-{prod}"]' in rw and rw.count(f'subjects: ["slot-{prod}"]') >= 2,
+check(f'rules: ["release-w-{prod}", "release-w-{prod}-interest"]' in rw and rw.count(f'subjects: ["slot-{prod}"]') >= 2,
       "release-writer policy binds onto the producer's EXISTING slot subject (2nd policy entry)")
 check(f'id: "slot-w-{prod}"' in rw and f'key_exprs: ["{prod}/**", "volatile/{prod}/**", "{prod}/**/@adv/**"]' in rw,
       "producer's own slot-w rule is preserved unchanged (additive)")
