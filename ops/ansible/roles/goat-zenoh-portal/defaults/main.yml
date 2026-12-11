@@ -264,6 +264,11 @@ portal_cert_sign_site_id: "{{ site_id }}"   # a shared role must not name a goat
 # stamps the goatnet's organisation rather than its built-in default. Empty
 # omits the flag and leaves cert-sign's default.
 portal_cert_sign_org: "{{ goat_cert_organization | default('') }}"
+# How long a vendor or slot client leaf is valid from its mint (cert-sign
+# --validity), a Go duration. Renewal is an operator rotation before the leaf's
+# not_after; GET /api/slots/lifecycle lists each assigned slot's current leaf
+# expiry (docs/design/fabric-credential-collection.md).
+portal_leaf_validity: "8760h"
 # Per-goatnet cert identity + onboarding-filename strings. Each goatnet MUST
 # override these in its group_vars so its minted certs + tarballs carry its own
 # names. The URI-SAN prefix in particular is frozen

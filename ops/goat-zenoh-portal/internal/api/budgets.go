@@ -264,12 +264,19 @@ func (s *Server) handlePutSlotIdentity(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListSlotLifecycles returns anchor -> class for every classified slot
-// (the ADR 1104 render input; absent = real).
+// (the ADR 1104 render input; absent = real), and anchor -> current leaf
+// (generation, serial, not_after in Unix seconds) for every assigned slot: the
+// leaves an operator rotates before they expire.
 func (s *Server) handleListSlotLifecycles(w http.ResponseWriter, r *http.Request) {
 	classes, err := s.reg.SlotLifecycleClasses(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"classes": classes})
+	leaves, err := s.reg.CurrentSlotLeaves(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"classes": classes, "leaves": leaves})
 }

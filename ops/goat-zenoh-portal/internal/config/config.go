@@ -192,6 +192,12 @@ type Config struct {
 	// router restart to take effect on the live router. Best-effort.
 	ACLAdminRESTURL string
 
+	// LeafValidity is cert-sign --validity for every vendor and slot client
+	// leaf the portal mints; 0 = certmint's default, 8760h. A leaf is renewed
+	// by an operator rotation; GET /api/slots/lifecycle lists each assigned
+	// slot's current leaf expiry.
+	LeafValidity time.Duration
+
 	// cert-sign shell-out for vendor mint.
 	CertSignBin            string // path to cert-sign binary; "" means look up in $PATH
 	BundleCreateBin        string // path to bundle-create binary; mints the goat-cli .cbor into the tarball; "" omits the .cbor
@@ -601,6 +607,8 @@ func LoadFromFlags(args []string) (*Config, error) {
 		}
 		fs.DurationVar(dst, name, dflt, usage)
 	}
+	durationFlag(&cfg.LeafValidity, "leaf-validity", "PORTAL_LEAF_VALIDITY",
+		"How long a vendor or slot client leaf is valid from its mint, cert-sign --validity (0 = 8760h); renewal is an operator rotation")
 	durationFlag(&cfg.PeerProbationClosePeriod, "peer-probation-close-period", "PORTAL_PEER_PROBATION_CLOSE_PERIOD",
 		"How long a peer must read clean before its probation entry closes (0 = 10m)")
 	durationFlag(&cfg.PeerProbationCureWindow, "peer-probation-cure-window", "PORTAL_PEER_PROBATION_CURE_WINDOW",
