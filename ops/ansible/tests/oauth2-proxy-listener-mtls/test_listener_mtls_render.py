@@ -255,5 +255,59 @@ class ProbeRouteFile(unittest.TestCase):
             self.render.read_route_off(self.DIR / "example-route-on.yml", "dataflows")
 
 
+class ProbeDoorEnv(unittest.TestCase):
+    """listener-mtls/render.py takes a surface role's own door env (DOOR_ENV) for the probe."""
+
+    TD = "zagros-b.zagros.example.org"
+    ENV = {
+        "OAUTH2_PROXY_CLIENT_ID": "netvis",
+        "OAUTH2_PROXY_CLIENT_SECRET": "probe-client-secret",
+        "OAUTH2_PROXY_COOKIE_SECRET": "0123456789abcdef0123456789abcdef",
+        "OAUTH2_PROXY_ALLOWED_GROUPS": "PLATFORM-ADMIN,IAM-ADMIN",
+        "OAUTH2_PROXY_HTTP_ADDRESS": "0.0.0.0:4180",
+        "OAUTH2_PROXY_HTTPS_ADDRESS": "0.0.0.0:4443",
+        "OAUTH2_PROXY_TLS_CERT_FILE": "/svid/svid.pem",
+        "OAUTH2_PROXY_TLS_KEY_FILE": "/svid/svid-key.pem",
+        "OAUTH2_PROXY_TLS_CLIENT_CA_FILE": "/svid/bundle.pem",
+        "OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS": "spiffe://zagros-b.zagros.example.org/traefik",
+        "OAUTH2_PROXY_UPSTREAMS": "http://netvis:9760",
+    }
+
+    def setUp(self):
+        self.render = load("probe_render", ProbeRouteFile.DIR / "render.py")
+
+    def write(self, env, **changes):
+        env = dict(env, **changes)
+        f = tempfile.NamedTemporaryFile("w", suffix=".env", delete=False)
+        self.addCleanup(Path(f.name).unlink)
+        f.write("# a role's door env\n\n" + "".join("%s=%s\n" % kv for kv in env.items() if kv[1] is not None))
+        f.close()
+        return f.name
+
+    def test_keeps_the_file_and_reads_its_upstream_and_first_group(self):
+        path = self.write(self.ENV)
+        text, host, port, group = self.render.read_door_env(path, self.TD)
+        self.assertEqual(text, Path(path).read_text())
+        self.assertEqual((host, port, group), ("netvis", "9760", "PLATFORM-ADMIN"))
+
+    def test_no_allowed_groups_gives_no_group(self):
+        self.assertEqual(self.render.read_door_env(
+            self.write(self.ENV, OAUTH2_PROXY_ALLOWED_GROUPS=None), self.TD)[3], "")
+
+    def test_refuses_what_the_probe_cannot_run(self):
+        for change in (
+            {"OAUTH2_PROXY_HTTPS_ADDRESS": None},
+            {"OAUTH2_PROXY_TLS_CERT_FILE": "/opt/svid/svid.pem"},
+            {"OAUTH2_PROXY_TLS_CLIENT_CA_FILE": None},
+            {"OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS": "spiffe://zagros-b.zagros.example.org/other"},
+            {"OAUTH2_PROXY_UPSTREAMS": "https://netvis:9760"},
+            {"OAUTH2_PROXY_UPSTREAMS": "http://netvis:9760,http://other:80"},
+            {"OAUTH2_PROXY_COOKIE_SECRET": ""},
+            {"OAUTH2_PROXY_CLIENT_SECRET": None},
+        ):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.render.read_door_env(self.write(self.ENV, **change), self.TD)
+
+
 if __name__ == "__main__":
     unittest.main()

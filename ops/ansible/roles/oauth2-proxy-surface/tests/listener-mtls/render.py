@@ -22,6 +22,16 @@ entry passes them. A second route file, rendered with the switch off, is
 written as <out>/dynamic-off.yml the same way and must address the door's 4180
 with no serversTransport.
 
+With DOOR_ENV as well (a surface role's own door env file, rendered by that
+role with its listener switch on), that file is <out>/door.env unchanged in
+place of oauth2-proxy-surface's render: it must serve 4443 with the SVID files
+the probe mounts at /svid, admit spiffe://<td>/traefik, name one plain-HTTP
+upstream and carry the client and cookie secrets. route.vars then also gives
+UP_HOST and UP_PORT (the upstream the stand-in service answers as) and GROUPS
+(the first of OAUTH2_PROXY_ALLOWED_GROUPS, empty when it has none, for the
+issuer to put in the identity's groups claim). The upstream arguments are
+then not used.
+
 Usage: render.py <out dir> <host> <upstream host> <upstream port> [<route on> [<route off>]]
        (with a route file, <host> is "-": it comes from the route's rule)
 Needs: ansible-playbook on PATH, jinja2, pyyaml.
@@ -39,6 +49,12 @@ ANSIBLE = HERE.parents[3]
 DOOR_URL = re.compile(r"^https://oauth2-proxy-([a-z0-9-]+):4443$")
 SPIFFE_ID = re.compile(r"^spiffe://([^/]+)/oauth2-proxy-([a-z0-9-]+)$")
 HOST_RULE = re.compile(r"^Host\(`([^`]+)`\)$")
+UPSTREAM = re.compile(r"^http://([a-z0-9][a-z0-9.-]*):([0-9]{1,5})/?$")
+SVID_FILES = {
+    "OAUTH2_PROXY_TLS_CERT_FILE": "/svid/svid.pem",
+    "OAUTH2_PROXY_TLS_KEY_FILE": "/svid/svid-key.pem",
+    "OAUTH2_PROXY_TLS_CLIENT_CA_FILE": "/svid/bundle.pem",
+}
 
 
 def load(name, path):
@@ -92,6 +108,30 @@ def read_route_off(path, name):
     return {"http": {"routers": plain_routers(http), "services": http["services"]}}
 
 
+def read_door_env(path, td):
+    """(env text, upstream host, upstream port, first allowed group) of a role's door env with the listener on."""
+    text = Path(path).read_text()
+    env = {}
+    for line in text.splitlines():
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            env[k] = v
+    def need(ok, what):
+        if not ok:
+            sys.exit("render.py: %s: %s" % (path, what))
+    need(env.get("OAUTH2_PROXY_HTTPS_ADDRESS") == "0.0.0.0:4443", "OAUTH2_PROXY_HTTPS_ADDRESS is not 0.0.0.0:4443")
+    for k, v in SVID_FILES.items():
+        need(env.get(k) == v, "%s is not %s, the file the probe mounts" % (k, v))
+    ids = [i.strip() for i in env.get("OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS", "").split(",")]
+    need("spiffe://%s/traefik" % td in ids, "OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS does not admit spiffe://%s/traefik" % td)
+    m = UPSTREAM.match(env.get("OAUTH2_PROXY_UPSTREAMS", ""))
+    need(m, "OAUTH2_PROXY_UPSTREAMS is not one http://<host>:<port>: %r" % env.get("OAUTH2_PROXY_UPSTREAMS"))
+    for k in ("OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET", "OAUTH2_PROXY_COOKIE_SECRET"):
+        need(env.get(k), "%s is empty" % k)
+    groups = [g.strip() for g in env.get("OAUTH2_PROXY_ALLOWED_GROUPS", "").split(",") if g.strip()]
+    return text, m.group(1), m.group(2), (groups[0] if groups else "")
+
+
 def main():
     if len(sys.argv) not in (5, 6, 7):
         sys.exit("usage: render.py <out dir> <host> <upstream host> <upstream port> [<route on> [<route off>]]")
@@ -134,9 +174,15 @@ def main():
         oauth2_proxy_surface_upstream_mtls=False,
         oauth2_proxy_surface_listener_mtls=True,
     ))
+    group = ""
+    if os.environ.get("DOOR_ENV"):
+        if len(sys.argv) < 6:
+            sys.exit("render.py: DOOR_ENV needs a route file")
+        env, up_host, up_port, group = read_door_env(os.environ["DOOR_ENV"], td)
     (out / "door.env").write_text(env)
     (out / "dynamic.yml").write_text(yaml.safe_dump(dynamic, sort_keys=False))
-    (out / "route.vars").write_text("HOST=%s\nNAME=%s\nTD=%s\n" % (host, name, td))
+    (out / "route.vars").write_text("HOST=%s\nNAME=%s\nTD=%s\nUP_HOST=%s\nUP_PORT=%s\nGROUPS=%s\n"
+                                    % (host, name, td, up_host, up_port, group))
     for p in written:
         os.chmod(out / p, 0o644)
 
