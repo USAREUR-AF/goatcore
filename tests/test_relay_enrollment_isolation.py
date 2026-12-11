@@ -21,6 +21,12 @@ PARAMS = {'host': '192.0.2.10', 'public_name': 'netbird.example.test',
 def response(code, rc=0):
     return subprocess.CompletedProcess([], rc, str(code), 'private diagnostic')
 
+def grpc(code=200, content_type='application/grpc'):
+    """The enrollment control's reply: status and content type."""
+    return response(f'{code} {content_type}'.strip())
+
+GRPC_OK = grpc()
+
 class RelayIsolation(unittest.TestCase):
     def probe(self, replies, params=None):
         with patch.object(probes.shutil, 'which', return_value='/usr/bin/curl'), patch.object(probes.subprocess, 'run', side_effect=replies) as run:
@@ -29,7 +35,7 @@ class RelayIsolation(unittest.TestCase):
         return result, run
 
     def test_live_enrollment_and_all_protected_routes_refused(self):
-        result, run = self.probe([response(401), response(404), response(404)])
+        result, run = self.probe([GRPC_OK, response(404), response(404)])
         self.assertEqual(result.status, probes.PASS)
         for call in run.call_args_list:
             cmd = call.args[0]
@@ -44,18 +50,30 @@ class RelayIsolation(unittest.TestCase):
 
     def test_unreachable_or_tls_failure_never_passes(self):
         for error in (response('000', 7), response('000', 60), subprocess.TimeoutExpired('curl', 8), OSError('no tool')):
-            for responses in ([error], [response(401), error]):
+            for responses in ([error], [GRPC_OK, error]):
                 self.assertEqual(self.probe(responses)[0].status, probes.UNKNOWN)
 
+    def test_enrollment_control_is_the_management_grpc_service(self):
+        _, run = self.probe([GRPC_OK, response(404), response(404)])
+        cmd = run.call_args_list[0].args[0]
+        self.assertEqual(cmd[-1], 'https://netbird.example.test/management.ManagementService/GetServerKey')
+        self.assertIn('--http2', cmd)
+        self.assertNotIn('--http1.1', cmd)
+        self.assertIn('content-type: application/grpc', cmd)
+        self.assertEqual(cmd[cmd.index('--request') + 1], 'POST')
+
     def test_broken_enrollment_control_fails_before_negative(self):
-        for code in (200, 301, 403, 404, 500, 502):
-            result, run = self.probe([response(code)])
-            self.assertEqual(result.status, probes.FAIL)
+        # A 401 from the REST API, a Traefik 404 and a catch-all page are not
+        # the gRPC service: each fails, and nothing else is asked.
+        for reply in (grpc(200, 'text/plain'), grpc(200, ''), grpc(401, 'application/json'), grpc(404, 'text/plain'),
+                      grpc(301, 'text/html'), grpc(403), grpc(500), grpc(502, 'text/plain')):
+            result, run = self.probe([reply])
+            self.assertEqual(result.status, probes.FAIL, reply.stdout)
             self.assertEqual(run.call_count, 1)
 
     def test_protected_surface_response_fails_even_when_auth_required(self):
         for code in (200, 302, 401, 403, 421, 500, 502):
-            self.assertEqual(self.probe([response(401), response(code)])[0].status, probes.FAIL)
+            self.assertEqual(self.probe([GRPC_OK, response(code)])[0].status, probes.FAIL)
 
     def test_empty_targets_and_non_ip_relay_are_unknown(self):
         for params in (dict(PARAMS, protected_targets=[]), dict(PARAMS, host='relay.example.test'), dict(PARAMS, public_name='bad name')):
@@ -64,7 +82,7 @@ class RelayIsolation(unittest.TestCase):
             run.assert_not_called()
 
     def test_ipv6_relay_is_pinned(self):
-        _, run = self.probe([response(401), response(404), response(404)], dict(PARAMS, host='2001:db8::1'))
+        _, run = self.probe([GRPC_OK, response(404), response(404)], dict(PARAMS, host='2001:db8::1'))
         self.assertIn('netbird.example.test:443:[2001:db8::1]', run.call_args.args[0])
 
     def test_batch_requires_each_relay_and_propagates_unknown(self):
@@ -74,7 +92,7 @@ class RelayIsolation(unittest.TestCase):
         params = dict(PARAMS, hosts_from='relay_public_ips')
         values = {'relay_public_ips': ['192.0.2.10', '192.0.2.11']}
         for last, want in ((404, probes.PASS), (200, probes.FAIL)):
-            replies = [response(401), response(404), response(404), response(401), response(last), response(404)]
+            replies = [GRPC_OK, response(404), response(404), GRPC_OK, response(last), response(404)]
             with patch.object(probes.shutil, 'which', return_value='/usr/bin/curl'), patch.object(probes.subprocess, 'run', side_effect=replies) as run:
                 result = runner['run_one'](probes.relay_mesh_isolation, 'relay-mesh-isolation', params, {}, values)
             self.assertEqual(result.status, want)

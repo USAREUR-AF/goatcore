@@ -12,7 +12,9 @@ The rule it serves: every connection between the goatnet's machines travels
 inside a NetBird tunnel. The one exception is enrollment, before a device has
 joined the mesh. NetBird's management and signal gRPC services are both the
 enrollment endpoint and, after it, the peer's control channel; they stay off the
-mesh because a control plane cannot ride the mesh it manages.
+mesh because a control plane cannot ride the mesh it manages. A goatnet whose
+front door is on the internet (`traefik-acme.yml`) serves the same rule with
+`acme_front_door_enrollment_only` ([relay-enrollment-isolation.md](relay-enrollment-isolation.md)).
 
 Status: **built** (the routers, the switch, the refusal, a goatlite's render of
 both and their tests); **not measured** on a running goatnet. A goatlite carries

@@ -86,7 +86,9 @@
 #                                ANCHOR FOR MESH-ONLY CERT (tls.domains =
 #                                *.<site>.<zone> + the names it does not cover;
 #                                see the dashboard router below).
-#   mgmt-public  — pri 10  — Host(netbird.<zone>)
+#   mgmt-public  — pri 10  — Host(netbird.<zone>), and with
+#                                acme_front_door_enrollment_only only
+#                                PathPrefix(/management.ManagementService/)
 #                                → h2c://management-a:80
 #                                (public enrollment surface; SNI = public cert)
 #   mgmt-mesh    — pri 10  — Host(mgmt.<site>.<zone>) catch-all
@@ -765,7 +767,15 @@ http:
     # to any off-mesh TLS client.
     mgmt-public:
       priority: 10
+{% if acme_front_door_enrollment_only | default(false) | bool %}
+      # The enrollment-only front door: off the mesh, the apex serves NetBird's
+      # management gRPC service (GetServerKey, Login, Sync,
+      # GetPKCEAuthorizationFlow) and nothing else. Management's REST API is
+      # reached through the mesh, at mgmt-mesh-apex and mgmt-mesh.
+      rule: "Host(`{{ public_mgmt_fqdn }}`) && PathPrefix(`/management.ManagementService/`)"
+{% else %}
       rule: "Host(`{{ public_mgmt_fqdn }}`)"
+{% endif %}
       # F-153: pinned to the enrollment entrypoint EXCLUSIVELY (the
       # rathole-tunneled forwarding target on the mgmt host, host-bound to
       # 127.0.0.1:8443). This is the public-internet-reachable mgmt-API
