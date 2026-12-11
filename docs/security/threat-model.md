@@ -218,5 +218,6 @@ Metrics, alerts, logs and the audit archive leave each service for collectors in
 | Services to object storage | `obs` | — |
 | SPIRE agent to server | `fabric` | — |
 | Monitoring inside the goatnet | `obs` | — |
+| Site machines' logs to the monitoring hosts, on the site LAN | `obs` | — |
 | Monitoring to outside paging, mail and log services | `obs` | — |
 | Boundary host to its receiver and to the data router | `fed` | — |

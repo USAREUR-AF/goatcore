@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: obs_log_receiver
+  description: The monitoring host's log receiver on the site LAN, mutual TLS on SPIFFE certificates (ADR 1331).
+  author: goat
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions: [jammy, noble]
+dependencies:
+  - role: rollback-ledger
+    when: obs_log_receiver_enabled | default(false) | bool
+    vars:
+      rollback_component: obs-log-receiver
+      rollback_artifact_type: image
+      rollback_ref: "{{ obs_log_receiver_vector_image }}"

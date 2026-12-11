@@ -1,0 +1,135 @@
+---
+# obs-log-receiver: the monitoring host's log receiver on the site LAN
+# (ADR 1326 decision 2, ADR 1331). With obs_log_receiver_enabled:
+#   1. refuses, changing nothing, without a LAN address, a digest-pinned
+#      spiffe-helper image, OpenObserve credentials or the SPIRE agent socket;
+#   2. registers the receiver's SPIRE entry under this host's agent, on the
+#      site's SPIRE server (roles/spire/tasks/entry.yml);
+#   3. renders Vector's configuration, the helper's, the 0600 .env and the
+#      compose file, waits for the helper's three files, and brings both up;
+#   4. checks that the port answers on the LAN address.
+# Off: stops and removes both containers and their files where they are.
+
+- name: obs-log-receiver | off
+  when: not (obs_log_receiver_enabled | bool)
+  block:
+    - name: obs-log-receiver | look for an earlier install
+      ansible.builtin.stat:
+        path: "{{ obs_log_receiver_compose_dir }}/docker-compose.yml"
+      register: _olr_installed
+
+    - name: obs-log-receiver | stop and remove
+      ansible.builtin.command:
+        cmd: docker compose down
+        chdir: "{{ obs_log_receiver_compose_dir }}"
+      changed_when: true
+      when: _olr_installed.stat.exists
+
+    - name: obs-log-receiver | remove its files
+      ansible.builtin.file:
+        path: "{{ obs_log_receiver_compose_dir }}"
+        state: absent
+
+- name: obs-log-receiver | on
+  when: obs_log_receiver_enabled | bool
+  block:
+    - name: obs-log-receiver | refuse incomplete inputs
+      ansible.builtin.assert:
+        that:
+          - (obs_log_receiver_listen_addr | string) is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+          - (obs_log_receiver_listen_addr | string) not in ['0.0.0.0', '127.0.0.1']
+          - obs_log_receiver_spiffe_helper_image is search('@sha256:[0-9a-f]{64}$')
+          - obs_log_receiver_vector_image is search('@sha256:[0-9a-f]{64}$')
+          - obs_log_receiver_openobserve_user | length > 0
+          - obs_log_receiver_openobserve_password | length > 0
+        fail_msg: >-
+          obs-log-receiver on {{ inventory_hostname }} needs obs_log_receiver_listen_addr
+          (this host's site LAN IPv4 address; now '{{ obs_log_receiver_listen_addr }}'),
+          both images pinned by digest (spiffe-helper: '{{ obs_log_receiver_spiffe_helper_image }}'),
+          and the OpenObserve account (OPENOBSERVE_ROOT_EMAIL and
+          OPENOBSERVE_ROOT_PASSWORD in the environment). Nothing was changed.
+        quiet: true
+
+    - name: obs-log-receiver | the SPIRE agent's socket is on this host
+      ansible.builtin.stat:
+        path: "{{ obs_log_receiver_spire_socket_dir }}/agent.sock"
+      register: _olr_sock
+      failed_when: not _olr_sock.stat.exists
+      check_mode: false
+
+    - name: obs-log-receiver | the receiver's SPIRE entry under this host's agent
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/roles/spire/tasks/entry.yml"
+      args:
+        apply:
+          delegate_to: "{{ obs_log_receiver_spire_server_host }}"
+      vars:
+        spire_entry_spiffe_id: "{{ obs_log_receiver_spiffe_id }}"
+        spire_entry_selector: "docker:label:com.docker.compose.service:obs-log-receiver-spiffe-helper"
+        spire_entry_dns_name: "{{ obs_log_receiver_dns_name }}"
+        spire_entry_parent_path: "{{ spire_agent_node_path | default('agent/' ~ inventory_hostname) }}"
+
+    - name: obs-log-receiver | directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ obs_log_receiver_compose_dir }}", owner: root, mode: "0755"}
+        - {path: "{{ obs_log_receiver_svid_dir }}", owner: "{{ obs_log_receiver_uid }}", mode: "0700"}
+        - {path: "{{ obs_log_receiver_data_dir }}", owner: "{{ obs_log_receiver_uid }}", mode: "0700"}
+
+    - name: obs-log-receiver | configuration files
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ obs_log_receiver_compose_dir }}/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: vector.yaml.j2, dest: vector.yaml, mode: "0644"}
+        - {src: spiffe-helper.conf.j2, dest: spiffe-helper.conf, mode: "0644"}
+        - {src: docker-compose.yml.j2, dest: docker-compose.yml, mode: "0644"}
+      register: _olr_conf
+
+    - name: obs-log-receiver | the OpenObserve account (.env, 0600)
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ obs_log_receiver_compose_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      register: _olr_env
+      no_log: true
+      diff: false
+
+    - name: obs-log-receiver | the helper first
+      ansible.builtin.command:
+        cmd: docker compose up -d obs-log-receiver-spiffe-helper
+        chdir: "{{ obs_log_receiver_compose_dir }}"
+      changed_when: true
+
+    - name: obs-log-receiver | wait for the SVID, its key and the bundle
+      ansible.builtin.stat:
+        path: "{{ obs_log_receiver_svid_dir }}/{{ item }}"
+      loop: [receiver.crt, receiver.key, bundle.crt]
+      register: _olr_svid
+      until: _olr_svid.stat.exists
+      retries: 24
+      delay: 5
+
+    - name: obs-log-receiver | the receiver
+      ansible.builtin.command:
+        cmd: >-
+          docker compose up -d
+          {{ '--force-recreate' if (_olr_conf is changed or _olr_env is changed) else '' }}
+          obs-log-receiver
+        chdir: "{{ obs_log_receiver_compose_dir }}"
+      changed_when: true
+
+    - name: obs-log-receiver | the port answers on the LAN address
+      ansible.builtin.wait_for:
+        host: "{{ obs_log_receiver_listen_addr }}"
+        port: "{{ obs_log_receiver_port }}"
+        timeout: 60

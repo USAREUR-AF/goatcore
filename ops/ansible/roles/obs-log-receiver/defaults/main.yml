@@ -1,0 +1,52 @@
+---
+# defaults for ops/ansible/roles/obs-log-receiver
+#
+# The monitoring host's log receiver on the site LAN (ADR 1326 decision 2,
+# ADR 1331). A Vector instance on Obs A and Obs B listens on the host's site
+# LAN address, takes the site machines' log streams over mutual TLS (each
+# sender shows its SVID from the site's SPIRE, and the receiver shows its own),
+# and writes them to the OpenObserve instance on the same host.
+
+# Off by default: a site turns the receiver on once its obs hosts run a SPIRE
+# agent and the spiffe-helper image is pinned.
+obs_log_receiver_enabled: false
+
+# The host's site LAN address. The port is published on it alone.
+obs_log_receiver_listen_addr: ""
+obs_log_receiver_port: 6000
+
+# Vector, pinned by digest: the image goat-logship sends with.
+obs_log_receiver_vector_image: "{{ logship_vector_image | default('timberio/vector:0.44.0-debian@sha256:f8933ff1a3ec08df45abc6130947938d98dc85792a25592ec1aa6fe83a7f562c') }}"
+# The spiffe-helper image, pinned by digest, as the site pins it for its other
+# helpers.
+obs_log_receiver_spiffe_helper_image: "{{ fabric_health_spiffe_helper_image | default('') }}"
+
+# The receiver's SVID: the SPIRE entry's path and first DNS name. Senders check
+# the receiver's certificate against this name.
+obs_log_receiver_spiffe_id: obs-log-receiver
+obs_log_receiver_dns_name: "obs-log-receiver.{{ inventory_hostname }}"
+# SPIRE: where the agent's Workload API socket is on the host, the server the
+# entry is made on, and the UID both containers run as, so the helper's 0600
+# key is readable by Vector.
+obs_log_receiver_spire_socket_dir: /run/spire/sockets
+obs_log_receiver_spire_server_host: "{{ spire_ca_holder | default(inventory_hostname) }}"
+obs_log_receiver_uid: 65532
+
+# OpenObserve on this host: the multi-line JSON ingest endpoint, organisation
+# and stream, and the account Vector posts as (from the environment, as the
+# otel-collector role takes it).
+obs_log_receiver_openobserve_url: "http://host.docker.internal:5080"
+obs_log_receiver_openobserve_org: default
+obs_log_receiver_openobserve_stream: site_logs
+obs_log_receiver_openobserve_user: "{{ lookup('env', 'OPENOBSERVE_ROOT_EMAIL') | default('', true) }}"
+obs_log_receiver_openobserve_password: "{{ lookup('env', 'OPENOBSERVE_ROOT_PASSWORD') | default('', true) }}"
+
+# Layout on the host.
+obs_log_receiver_compose_dir: /opt/obs-log-receiver
+obs_log_receiver_svid_dir: /opt/obs-log-receiver/svid
+obs_log_receiver_data_dir: /opt/docker-data/obs-log-receiver
+# Disk buffer before OpenObserve, so an OpenObserve restart backpressures the
+# senders instead of dropping.
+obs_log_receiver_buffer_max_bytes: 1073741824
+obs_log_receiver_memory_limit: 512M
+obs_log_receiver_spiffe_helper_memory_limit: 512M

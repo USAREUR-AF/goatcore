@@ -344,7 +344,7 @@ Read from goatcore `main` at `c1963824` (the rows for the data router, Kratos an
 | Monitoring: Prometheus, Alertmanager, Grafana, node-exporter, blackbox-exporter, postgres-exporter, process-exporter, cAdvisor, OpenTelemetry Collector | upstream images | Go standard crypto | no | designed: row 10 |
 | Object storage: MinIO and its clients | upstream `minio/minio`, `cgr.dev/chainguard/minio` | Go standard crypto | no | designed: row 10 |
 | Mesh and LAN DNS (CoreDNS) | upstream `coredns/coredns` | none on the hop (§4 exception) | no | none: §4 |
-| Log shipping (Vector) | upstream `timberio/vector` | Rust, upstream build | no | no row names it |
+| Log shipping (Vector): goat-logship, and the obs hosts' log receiver (`roles/obs-log-receiver`, [ADR 1331](../adr/1331-logs-reach-the-monitoring-hosts-over-the-site-lan-vector-to-vector-with-mutual-tls-on-spiffe-certificates.md)) | upstream `timberio/vector` | Rust, upstream build: Vector's own TLS, not a validated module | no | the logs hop's mutual TLS on SPIFFE certificates: `tests/test_obs_log_receiver.py` (built, off by default); the module: no row names it |
 | nginx: `icam-mtls-proxy`, `onboard-intake-collector` | upstream `nginx` alpine images | OpenSSL default provider | no | no row names them; the OpenSSL FIPS provider probe of row 2 is the pattern |
 | `door-admit` | `ops/door-admit/`, published by `door-admit-image.yml`; the `door-admit` role's default (`door_admit_image`) names it (row 14) | Go Cryptographic Module v1.0.0, `fips140=only` | no: built, not deployed | `ops/door-admit/tests/fips-probe.sh` on amd64 and arm64 (row 14) |
 | Keycloak (`icam-keycloak-cac`) | upstream `quay.io/keycloak/keycloak` | the JDK's providers; no FIPS provider configured | no | no row names it |
@@ -376,5 +376,6 @@ The groups are ADR 1302's inventory. A group is validated when the probes for bo
 | Services to object storage | MinIO clients; MinIO | row 10 |
 | SPIRE agent to server | SPIRE | row 8 (built, measured in CI) |
 | Monitoring inside the goatnet | Prometheus and its targets, Grafana's data sources, the collector | row 10 |
+| Site machines' logs to the monitoring hosts, on the site LAN | goat-logship; the obs hosts' log receiver | mutual TLS on SPIFFE certificates ([ADR 1331](../adr/1331-logs-reach-the-monitoring-hosts-over-the-site-lan-vector-to-vector-with-mutual-tls-on-spiffe-certificates.md)): `tests/test_obs_log_receiver.py`; neither end is on a validated module (Vector row above) |
 | Monitoring to outside paging, mail and log services | Alertmanager, Vector; the outside service | none; the outside end is not goat's |
 | Boundary host to its receiver and to the data router | strongSwan, the monitors; the router | rows 2 and 13; the ESP data path is the kernel's (row 2) |

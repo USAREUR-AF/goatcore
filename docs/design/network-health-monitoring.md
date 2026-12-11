@@ -54,6 +54,15 @@ measured as a thing under test: each target also gets a probe of its mesh addres
 which is the comparison `lan_reachable` and `overlay_only_down` make. Per-link
 configuration: [node-topologies-and-replication-mechanisms.md](node-topologies-and-replication-mechanisms.md#links-between-a-sites-machines).
 
+**Logs on that path (ADR 1331).** Each machine's goat-logship sends its OCSF
+records to a Vector receiver on Obs A and on Obs B, Vector to Vector with mutual
+TLS on SPIFFE certificates from the site's SPIRE; the receiver listens on the obs
+host's site LAN address alone and writes to OpenObserve there
+(`roles/obs-log-receiver`, goat-logship's `templates/vector-obs-sink.yaml.j2`).
+Receiver and sink: built, off by default, measured by
+`tests/test_obs_log_receiver.py`. goat-logship reading the sink file with its own
+spiffe-helper: designed.
+
 ## Signals (all proven in F-263, not invented)
 
 **Active reachability (ground truth)** — per (vantage → node):

@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# goat-logship's sinks to the site's monitoring hosts over the site LAN
+# (ADR 1326 decision 2, ADR 1331): one per receiver in logship_obs_receivers,
+# each a Vector-to-Vector stream with mutual TLS. goat-logship shows its SVID
+# from the site's SPIRE, and checks the receiver's certificate against the
+# site bundle and the receiver's DNS name. Vector checks the name it dials, so
+# each sink dials the receiver's DNS name, which the container resolves to the
+# receiver's LAN address (an extra_hosts entry from addr). Read beside
+# vector.yaml as a second configuration file, so it names the same normalized
+# inputs.
+sinks:
+{% for r in logship_obs_receivers %}
+  obs_lan_{{ loop.index }}:
+    type: vector
+    inputs: [{{ logship_normalized_inputs | join(', ') }}]
+    address: "{{ r.dns_name }}:{{ r.port | default(6000) }}"
+    tls:
+      enabled: true
+      crt_file: {{ logship_obs_svid_mount }}/logship.crt
+      key_file: {{ logship_obs_svid_mount }}/logship.key
+      ca_file: {{ logship_obs_svid_mount }}/bundle.crt
+      verify_certificate: true
+      verify_hostname: true
+    buffer:
+      type: disk
+      max_size: {{ logship_obs_buffer_max_bytes }}
+      when_full: block
+{% endfor %}

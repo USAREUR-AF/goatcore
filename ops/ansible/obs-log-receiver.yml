@@ -1,0 +1,13 @@
+---
+# The monitoring hosts' log receiver on the site LAN (ADR 1326 decision 2,
+# ADR 1331), on a site's obs hosts. Off unless the site sets
+# obs_log_receiver_enabled and obs_log_receiver_listen_addr per host.
+#
+#   cd ops/ansible
+#   ../scripts/ansible-preflight.sh -i <inventory> obs-log-receiver.yml -e target=<site>_obs_hosts
+- name: obs log receiver
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: false
+  roles:
+    - role: obs-log-receiver
