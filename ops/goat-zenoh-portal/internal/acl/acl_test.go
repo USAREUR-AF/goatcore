@@ -76,7 +76,7 @@ func TestRender_InsertsAllFourStanzas(t *testing.T) {
 		`key_exprs: ["acme/**"]`,
 		`"vendor-acme"`,
 		`cert_common_names: ["acme-trial-peer"]`,
-		`rules: ["trial-peer-w-acme", "trial-peer-w-attest-schema"]`,
+		`rules: ["trial-peer-w-acme", "trial-peer-w-acme-interest", "trial-peer-w-attest-schema"]`,
 		`subjects: ["vendor-acme"]`,
 		`"acme": {`,
 		`key_expr: "acme/**"`,
@@ -386,6 +386,86 @@ func TestRemoveVendor_RequiresFields(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if err := c.r.RemoveVendor(context.Background(), c.v); err == nil {
 				t.Errorf("expected error from RemoveVendor for %q, got nil", c.name)
+			}
+		})
+	}
+}
+
+// A runtime-added vendor gets the subscriber-interest companion of its write
+// rule: declare_subscriber at egress on exactly the vendor's keys, and nothing
+// wider. Without it a write-only vendor's declared publisher drops every put
+// after the first (goatcore#3413).
+func TestRender_WriteRuleCarriesItsInterestCompanion(t *testing.T) {
+	configPath, storageDir := setupFixture(t)
+	r := &acl.Renderer{ConfigPath: configPath, StorageDirPrefix: storageDir, ReloadFake: true}
+	if err := r.Render(context.Background(), []string{"acme"}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body, _ := os.ReadFile(configPath)
+	want := `      {
+        id: "trial-peer-w-acme-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["acme/**"],
+      },
+      // END: per-vendor write rules`
+	if !strings.Contains(string(body), want) {
+		t.Errorf("no exact interest companion for acme in:\n%s", body)
+	}
+	if strings.Count(string(body), "declare_subscriber") != 1 {
+		t.Errorf("expected exactly one declare_subscriber grant, the companion:\n%s", body)
+	}
+}
+
+// TestAddVendorToConfigFile is the hook the live proof
+// (ops/ansible/roles/goat-zenoh/tests/writer-interest-proof.sh, RUNTIME_VENDOR)
+// uses to add a vendor to a rendered router config exactly as the portal does.
+// It runs only when ACL_ADD_VENDOR_CONFIG names that config.
+func TestAddVendorToConfigFile(t *testing.T) {
+	path := os.Getenv("ACL_ADD_VENDOR_CONFIG")
+	if path == "" {
+		t.Skip("ACL_ADD_VENDOR_CONFIG not set: run by writer-interest-proof.sh")
+	}
+	vendor := os.Getenv("ACL_ADD_VENDOR_NAME")
+	if vendor == "" {
+		vendor = "acme"
+	}
+	r := &acl.Renderer{ConfigPath: path, StorageDirPrefix: t.TempDir(), ReloadFake: true}
+	if err := r.Render(context.Background(), []string{vendor}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+}
+
+// The attest-schema companion is bound only where the config defines it:
+// zenohd refuses a policy that names an undefined rule id, and the portal can
+// meet a config rendered by a role from before the companion existed.
+func TestRender_AttestSchemaInterestBoundOnlyWhereDefined(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantPol string
+	}{
+		{"older role, no companion", fixtureConfig,
+			`rules: ["trial-peer-w-acme", "trial-peer-w-acme-interest", "trial-peer-w-attest-schema"],`},
+		{"current role, companion defined", strings.Replace(fixtureConfig,
+			"      // BEGIN: per-vendor write rules",
+			"      {\n        id: \"trial-peer-w-attest-schema-interest\",\n      },\n      // BEGIN: per-vendor write rules", 1),
+			`rules: ["trial-peer-w-acme", "trial-peer-w-acme-interest", "trial-peer-w-attest-schema", "trial-peer-w-attest-schema-interest"],`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.json5")
+			if err := os.WriteFile(path, []byte(tc.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := &acl.Renderer{ConfigPath: path, StorageDirPrefix: dir, ReloadFake: true}
+			if err := r.Render(context.Background(), []string{"acme"}); err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			body, _ := os.ReadFile(path)
+			if !strings.Contains(string(body), tc.wantPol) {
+				t.Errorf("want policy %s in:\n%s", tc.wantPol, body)
 			}
 		})
 	}

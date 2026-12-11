@@ -159,15 +159,33 @@ cp "${ORG_PATH}" "${TMP}"
 # which gets no storage entry and is audit-excluded). Indentation matches the
 # live config's markers (6 spaces for ACL blocks, 8 for the storage block) so an
 # assemble splices them back byte-exact.
-python3 - "${TMP}" "${VENDOR}" <<'PY' || { emit "edit-org" false "python3 fragment edit failed"; exit 6; }
+python3 - "${TMP}" "${VENDOR}" "${SEED_PATH}" <<'PY' || { emit "edit-org" false "python3 fragment edit failed"; exit 6; }
 import sys, pathlib
 path = pathlib.Path(sys.argv[1])
 vendor = sys.argv[2]
+# zenohd refuses a config whose policy names a rule id the rules list does not
+# define, and the seed can come from a role that predates the attest-schema
+# companion: bind it only where the seed defines it.
+seed = pathlib.Path(sys.argv[3])
+attest = '"trial-peer-w-attest-schema"'
+if seed.is_file() and 'id: "trial-peer-w-attest-schema-interest",' in seed.read_text():
+    attest += ', "trial-peer-w-attest-schema-interest"'
 
 rule = f"""      {{
         id: "trial-peer-w-{vendor}",
         messages: ["put", "delete"],
         flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["{vendor}/**", "volatile/{vendor}/**"],
+      }},
+"""
+# The write rule's subscriber-interest companion: declare_subscriber at egress
+# on exactly its keys, so the vendor's declared publisher keeps sending
+# (goatcore#3413; the role renders one for every write rule).
+interest = f"""      {{
+        id: "trial-peer-w-{vendor}-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
         permission: "allow",
         key_exprs: ["{vendor}/**", "volatile/{vendor}/**"],
       }},
@@ -178,7 +196,7 @@ subject = f"""      {{
       }},
 """
 policy = f"""      {{
-        rules: ["trial-peer-w-{vendor}", "trial-peer-w-attest-schema"],
+        rules: ["trial-peer-w-{vendor}", "trial-peer-w-{vendor}-interest", {attest}],
         subjects: ["vendor-{vendor}"],
       }},
 """
@@ -198,7 +216,7 @@ storage = f"""        "{vendor}": {{
 
 # Fragment section header prefix (mirrors acl-assemble.py FRAG_HDR).
 HDR = "##ACL-ORG-REGION "
-blocks = {"write-rules": rule, "subjects": subject, "policies": policy, "storages": storage}
+blocks = {"write-rules": rule + interest, "subjects": subject, "policies": policy, "storages": storage}
 
 lines = path.read_text().splitlines(keepends=True)
 # All section header positions, in file order.

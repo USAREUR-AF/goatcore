@@ -371,7 +371,8 @@ func markerEndLines() []string {
 	}
 }
 
-// applyVendorStanzas inserts rule + subject + policy + storage for
+// applyVendorStanzas inserts the write rule and its -interest companion,
+// the subject, the policy and the storage for
 // one vendor. Indent matches the role's template; the storage stanza
 // lives at 8-space indent (inside storages: object), the ACL stanzas
 // at 6-space indent (inside rules:/subjects:/policies: arrays).
@@ -385,17 +386,39 @@ func applyVendorStanzas(config, vendor, storageDirPrefix string, ttlMs int64) st
       },
 `, vendor, vendor)
 
+	// The writer's subscriber-interest companion: declare_subscriber at egress
+	// on exactly the write rule's keys. A client that declares a publisher keeps
+	// sending only while its router shows it a matching subscriber; without this
+	// a write-only vendor's declared publisher drops every put after the first
+	// (goatcore#3413). The role renders the same companion for every write rule.
+	interest := fmt.Sprintf(`      {
+        id: "trial-peer-w-%s-interest",
+        messages: ["declare_subscriber"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["%s/**"],
+      },
+`, vendor, vendor)
+
 	subject := fmt.Sprintf(`      {
         id: "vendor-%s",
         cert_common_names: ["%s-trial-peer"],
       },
 `, vendor, vendor)
 
+	// zenohd refuses a config whose policy names a rule id the rules list does
+	// not define (authorization.rs: "Rule '…' in policy #… does not exist"), and
+	// the portal can run against a config rendered by an older role. So the
+	// attest-schema companion is bound only where the config defines it.
+	attest := `"trial-peer-w-attest-schema"`
+	if strings.Contains(config, `id: "trial-peer-w-attest-schema-interest",`) {
+		attest += `, "trial-peer-w-attest-schema-interest"`
+	}
 	policy := fmt.Sprintf(`      {
-        rules: ["trial-peer-w-%s", "trial-peer-w-attest-schema"],
+        rules: ["trial-peer-w-%s", "trial-peer-w-%s-interest", %s],
         subjects: ["vendor-%s"],
       },
-`, vendor, vendor)
+`, vendor, vendor, attest, vendor)
 
 	// JSON5 unquoted identifiers must match [A-Za-z_$][A-Za-z_$0-9]* — hyphens
 	// are not allowed. Vendor prefixes can contain hyphens (org-navy, dept-1,
@@ -419,7 +442,7 @@ func applyVendorStanzas(config, vendor, storageDirPrefix string, ttlMs int64) st
 
 	config = strings.Replace(config,
 		"      // END: per-vendor write rules",
-		rule+"      // END: per-vendor write rules",
+		rule+interest+"      // END: per-vendor write rules",
 		1)
 	config = strings.Replace(config,
 		"      // END: per-vendor subjects",
@@ -437,7 +460,7 @@ func applyVendorStanzas(config, vendor, storageDirPrefix string, ttlMs int64) st
 }
 
 // removeVendorStanzas is the inverse of applyVendorStanzas: strips the
-// four marker-block stanzas the create path inserted for this vendor.
+// marker-block stanzas the create path inserted for this vendor.
 // Anchors match the literal indent + JSON5 shape applyVendorStanzas
 // emits, so the two stay in lockstep by construction (pinned by
 // TestRemoveVendor_RoundTrip in acl_test.go).
@@ -451,6 +474,10 @@ func removeVendorStanzas(config, vendor string) string {
 	// rule { id: "trial-peer-w-<vendor>", ... }, — six-space indent.
 	ruleRe := regexp.MustCompile(`(?m)^      \{\n        id: "trial-peer-w-` + v + `",\n(?:        [^\n]*\n)*?      \},\n`)
 	config = ruleRe.ReplaceAllString(config, "")
+
+	// its subscriber-interest companion { id: "trial-peer-w-<vendor>-interest", ... },
+	interestRe := regexp.MustCompile(`(?m)^      \{\n        id: "trial-peer-w-` + v + `-interest",\n(?:        [^\n]*\n)*?      \},\n`)
+	config = interestRe.ReplaceAllString(config, "")
 
 	// subject { id: "vendor-<vendor>", ... }, — six-space indent.
 	subjectRe := regexp.MustCompile(`(?m)^      \{\n        id: "vendor-` + v + `",\n(?:        [^\n]*\n)*?      \},\n`)

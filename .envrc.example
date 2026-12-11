@@ -540,6 +540,12 @@ export ZH_KEY=""  # SECRET
 # he same way a missing secret does.
 # ==========================================================================
 
+# ops/goat-zenoh-portal/internal/acl/acl_test.go
+export ACL_ADD_VENDOR_CONFIG=""
+
+# ops/goat-zenoh-portal/internal/acl/acl_test.go
+export ACL_ADD_VENDOR_NAME=""
+
 # ops/scripts/goat-standup.sh
 export ACL_SITE=""
 

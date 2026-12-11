@@ -457,9 +457,17 @@ Panoscope derives a `ViewerScope` from the JWT groups
   through the universal read. Checks:
   `ops/ansible/roles/goat-zenoh/tests/writer-interest-check.py` (every render
   shape) and `ops/ansible/roles/goat-zenoh/tests/writer-interest-proof.sh` (a
-  write-only identity's declared publisher against a real router). The per-vendor stanzas
-  the portal adds at runtime (`acl.go`, `acl-org-fragment.json5.j2`) do not carry
-  the companion: designed, not built.
+  write-only identity's declared publisher against a real router). A vendor added
+  at runtime in per-vendor mode gets the same companion (built): the portal
+  (`ops/goat-zenoh-portal/internal/acl/acl.go`) and the role's
+  `add-vendor.sh` write `trial-peer-w-<vendor>-interest` with the write rule and
+  bind it in the vendor's policy, and the remove paths strip it. The policy
+  binds `trial-peer-w-attest-schema-interest` only where the router config (or
+  the role's seed) defines it, since zenohd refuses a policy that names an
+  undefined rule.
+  `RUNTIME_VENDOR=1 writer-interest-proof.sh` runs a portal-added, write-only
+  vendor's declared publisher against a real router (per-vendor mode with the
+  partner read partition on, where the universal read is a named list).
 - **Reads are flat by default** (ADR 1025): a universal read rule admits any mTLS peer with a
   goatnet-CA cert to subscribe/query any non-carved key
   (`config.json5.j2:694-700,1311-1352`; `data-access-roles.yaml:80-96`). The one wire
