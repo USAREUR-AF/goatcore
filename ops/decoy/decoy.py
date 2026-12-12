@@ -573,12 +573,20 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     # The ports the responder host was last planted with, per period (host-facts reads the record
     # the role writes there). Content an earlier run planted is rebuilt from these, not from a
     # draw against today's ports, so a port a real service took since then is no false touch.
+    def drawn_root(r):
+        """A recorded placement the role may remove: an absolute directory whose own name carries
+        the recognition mark, as every drawn directory does, and a file inside it."""
+        root, path = r.get("root"), r.get("path")
+        if not (isinstance(root, str) and isinstance(path, str) and isinstance(r.get("sha256"), str)):
+            return False
+        parts = root.split("/")
+        return (root.startswith("/") and len(parts) >= 3 and "" not in parts[1:] and not {".", ".."} & set(parts)
+                and is_marked((rkey,), parts[-1]) and path.startswith(root + "/") and ".." not in path.split("/"))
+
     placed = {}   # this host's drawn files, per period, as the role recorded them when it planted
     for e, rec in ((facts or {}).get("issued_placements") or {}).items():
         if str(e).lstrip("-").isdigit() and isinstance(rec, list):
-            placed[int(e)] = [r for r in rec if isinstance(r, dict) and isinstance(r.get("path"), str)
-                              and isinstance(r.get("root"), str) and isinstance(r.get("sha256"), str)
-                              and r["path"].startswith(r["root"].rstrip("/") + "/")]
+            placed[int(e)] = [r for r in rec if isinstance(r, dict) and drawn_root(r)]
     issued = {}   # period -> kind -> every port planted for that kind in that period, on any host
     for e, rec in ((resp.get("facts") or {}).get("issued_ports") or {}).items():
         if str(e).lstrip("-").isdigit() and isinstance(rec, dict):

@@ -908,6 +908,21 @@ def test_a_rotation_retires_what_was_placed_even_when_the_host_names_changed():
     assert sorted(map(int, later["issued_placements"])) == [700, 701]
 
 
+def test_a_recorded_placement_is_retired_only_inside_a_marked_directory():
+    first = _plan(epoch=700)
+    good = first["issued_placements"]["700"][0]
+    bad = [{"path": "/etc/passwd", "root": "/etc", "sha256": "0" * 64},
+           {"path": "/srv/x/../../etc/shadow", "root": "/srv/x", "sha256": "0" * 64},
+           {"path": "/srv/backups/a", "root": "/srv/backups", "sha256": "0" * 64},
+           {"path": good["path"], "root": good["root"] + "/..", "sha256": good["sha256"]},
+           {"path": "/", "root": "/", "sha256": "0" * 64}]
+    later = _plan(epoch=701, facts=dict(RFACTS, issued_placements={"700": bad + [good]}))
+    roots = {r["root"] for r in later["retire"]}
+    assert good["root"] in roots
+    assert not roots & {"/etc", "/srv/x", "/srv/backups", "/", good["root"] + "/.."}
+    assert all(f["root"] != "/etc" for f in later["issued_placements"].get("700", []))
+
+
 def test_two_slots_never_write_the_same_file():
     t = decoy.Templates(TDIR)
     t.words = ["archive"]          # a small name space, so slots draw the same directory
