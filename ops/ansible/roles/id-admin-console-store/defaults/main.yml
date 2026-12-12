@@ -105,8 +105,10 @@ id_admin_console_db_password: "{{ lookup('env', id_admin_console_db_password_env
 # Percent-encoded in full ('/' included, which urlencode leaves alone), so any
 # password survives the URL and the compose env file unchanged.
 id_admin_console_db_password_url: "{{ id_admin_console_db_password | urlencode | replace('/', '%2F') }}"
-# The database hop on the validated module (ADR 1302 row 5;
-# docs/design/validated-encryption-every-hop.md §6.3 step 2). True: both DSNs
+# The database hop over TLS (ADR 1302; docs/design/validated-encryption-every-hop.md
+# row 5), built before ADR 1323, under which the console reaches postgres-a on
+# its machine through the socket (id_admin_console_db_socket, which refuses this
+# switch). True: both DSNs
 # connect with sslmode=verify-full and present the console's SPIFFE certificate,
 # which the console role's spiffe-helper writes into /svid, and verify postgres-a
 # against the SPIRE trust bundle. The server authenticates the console by that
