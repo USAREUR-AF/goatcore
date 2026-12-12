@@ -54,7 +54,7 @@ $DOCKER exec "$TAG-pg" psql -h 127.0.0.1 -qU cand -v ON_ERROR_STOP=1 -c 'CREATE 
 KDSN="postgres://cand:cand@$TAG-pg:5432/kratos?sslmode=disable"
 HDSN="postgres://cand:cand@$TAG-pg:5432/hydra?sslmode=disable"
 cp "$HERE/kratos.yml" "$HERE/identity.schema.json" "$WORK/"
-chmod 644 "$WORK"/*
+chmod 755 "$WORK"; chmod 644 "$WORK"/*   # the Ory images run as a non-root user
 
 migrate() {  # migrate <kratos|hydra> <image>
   local dsn; [ "$1" = kratos ] && dsn="$KDSN" || dsn="$HDSN"
