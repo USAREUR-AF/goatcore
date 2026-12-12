@@ -185,24 +185,48 @@ class TapEnd(unittest.TestCase):
 class Unit(unittest.TestCase):
     def test_the_unit_runs_the_tap_end_and_restarts_it(self):
         u = link.unit("/usr/local/lib/goat-lab-link/node-link.py", "lan0", LAB_MAC, "10.88.0.9/24",
-                      "192.0.2.1:23510", 23510)
+                      "192.0.2.1:23510", "192.0.2.9:23510")
         self.assertIn("ExecStart=/usr/bin/python3 /usr/local/lib/goat-lab-link/node-link.py tap --dev lan0 "
-                      f"--mac {LAB_MAC} --address 10.88.0.9/24 --peer 192.0.2.1:23510 --listen 0.0.0.0:23510", u)
+                      f"--mac {LAB_MAC} --address 10.88.0.9/24 --peer 192.0.2.1:23510 --listen 192.0.2.9:23510", u)
+        self.assertNotIn("0.0.0.0", u)
         self.assertIn("Restart=always", u)
         self.assertIn("WantedBy=multi-user.target", u)
         self.assertIn("After=network-online.target", u)
 
     def test_the_unit_subcommand_prints_the_same_unit(self):
         args = ["--script", "/usr/local/lib/goat-lab-link/node-link.py", "--dev", "lan0", "--mac", LAB_MAC,
-                "--address", "10.88.0.9/24", "--peer", "192.0.2.1:23510", "--port", "23510"]
+                "--address", "10.88.0.9/24", "--peer", "192.0.2.1:23510", "--listen", "192.0.2.9:23510"]
         p = subprocess.run([sys.executable, str(SCRIPT), "unit", *args], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, link.unit("/usr/local/lib/goat-lab-link/node-link.py", "lan0", LAB_MAC,
-                                             "10.88.0.9/24", "192.0.2.1:23510", 23510))
+                                             "10.88.0.9/24", "192.0.2.1:23510", "192.0.2.9:23510"))
         bad = list(args)
         bad[bad.index("--peer") + 1] = "192.0.2.1"
         p = subprocess.run([sys.executable, str(SCRIPT), "unit", *bad], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 2)
+
+    def test_no_end_listens_on_every_interface(self):
+        unit = ["unit", "--script", "/usr/local/lib/goat-lab-link/node-link.py", "--dev", "lan0", "--mac", LAB_MAC,
+                "--address", "10.88.0.9/24", "--peer", "192.0.2.1:23510", "--listen", "0.0.0.0:23510"]
+        segment = ["segment", "--group", "230.0.0.1:23310", "--node", "192.0.2.9:23510", "--listen", "0.0.0.0:23510"]
+        tap = ["tap", "--dev", "lan0", "--mac", LAB_MAC, "--address", "10.88.0.9/24",
+               "--peer", "192.0.2.1:23510", "--listen", "0.0.0.0:23510"]
+        for args in (unit, segment, tap):
+            p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 2, (args[0], p.stdout, p.stderr))
+            self.assertIn("not every interface", p.stderr)
+
+
+class TapDeviceClosed(unittest.TestCase):
+    def test_a_tap_that_cannot_be_set_up_is_closed(self):
+        from unittest import mock
+        closed = []
+        with mock.patch.object(link.os, "open", return_value=42), \
+                mock.patch.object(link.os, "close", side_effect=closed.append), \
+                mock.patch.object(link.fcntl, "ioctl", side_effect=OSError("no tun")):
+            with self.assertRaises(OSError):
+                link.open_tap("lan0", LAB_MAC, "10.88.0.9/24")
+        self.assertEqual(closed, [42])
 
 
 if __name__ == "__main__":

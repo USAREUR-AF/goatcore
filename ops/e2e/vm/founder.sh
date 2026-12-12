@@ -525,7 +525,7 @@ real_node_link() {
   PIDS+=("$!")
   on_real 'sudo install -d -m 755 /usr/local/lib/goat-lab-link && sudo tee /usr/local/lib/goat-lab-link/node-link.py >/dev/null' < "$HERE/node-link.py" || return 1
   python3 "$HERE/node-link.py" unit --script /usr/local/lib/goat-lab-link/node-link.py --dev lan0 --mac "$(mac "$REAL_N" 2)" \
-    --address "10.88.0.$REAL_N/24" --peer "$here:$LINK_PORT" --port "$LINK_PORT" | on_real 'sudo tee /etc/systemd/system/goat-lab-link.service >/dev/null' || return 1
+    --address "10.88.0.$REAL_N/24" --peer "$here:$LINK_PORT" --listen "$REAL_ADDR:$LINK_PORT" | on_real 'sudo tee /etc/systemd/system/goat-lab-link.service >/dev/null' || return 1
   on_real 'k=$(cat); mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && { grep -qxF "$k" ~/.ssh/authorized_keys || printf "%s\n" "$k" >> ~/.ssh/authorized_keys; }' < "$WORK/laptop-admin.pub" || return 1
   on_real 'sudo systemctl daemon-reload && sudo systemctl enable -q goat-lab-link && sudo systemctl restart goat-lab-link' || return 1
   on_real 'printf "board: %s\n" "$(tr -d "\0" < /proc/device-tree/model 2>/dev/null || echo unknown)"; printf "arch: %s\n" "$(uname -m)"; printf "root: %s\n" "$(findmnt -no SOURCE /)"' > "$RECORD/real-node.txt" || return 1
