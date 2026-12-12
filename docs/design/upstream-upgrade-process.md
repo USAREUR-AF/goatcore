@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built:** the tool (`check`, `bump`, `patches`, `watch`), `check` in CI, the 7-day minimum age and the source-ref check in `bump` with the `adoption` record `check` enforces (§3.1, ADR 1324), manifests for Zenoh, NetBird and Ory, the Zenoh mixed-version candidate row. **Written, not yet run:** the private weekly watcher and the Zenoh candidate workflow. **Designed, not built:** NetBird and Ory candidate suites, manifests for the other dependencies in the inventory |
+| Status | **Built:** the tool (`check`, `bump`, `patches`, `watch`, `sign-report`, `verify-report`), `check` in CI, the 7-day minimum age and the source-ref check in `bump` with the `adoption` record `check` enforces (§3.1, ADR 1324), the signed bump report (§3.2, ADR 1324 decision 9), manifests for Zenoh, NetBird and Ory, the Zenoh mixed-version candidate row. **Written, not yet run:** the private weekly watcher and the Zenoh candidate workflow. **Designed, not built:** NetBird and Ory candidate suites, manifests for the other dependencies in the inventory |
 | Decision | [ADR 1262](../adr/1262-one-upgrade-process-for-load-bearing-upstream-dependencies.md) |
 | Tool | [`ops/upstream/upstream.py`](../../ops/upstream/upstream.py) |
 | Manifests | [`ops/upstream/deps/`](../../ops/upstream/deps/) |
@@ -23,7 +23,7 @@ tests differ.
 | 1. Manifest | — | `ops/upstream/deps/<name>.yaml` holds version, facts, rules, patches, moves-with | goatcore, goatstuff | `upstream.py check` in CI on every pull request | goat-owners review |
 | 2. Watch | Weekly schedule or by hand | `upstream.py watch --json`: newer releases of the dependency and its companions, keyword hits in release notes, carried patches whose upstream pull request has shipped | Private overlay (scheduled workflow, one private issue per dependency) | None; a notice | — |
 | 3. Assess | The issue | An engineer reads the notes against our findings and patches and writes go or no-go in the issue | Private issue | Written decision | One platform admin |
-| 4. Bump | Go, and the release is 7 days old (§3.1) | `upstream.py bump <name> <version> --set fact=value --lockfiles`; deletes patches whose fix shipped; `patches --src` proves the rest still apply | A branch in goatcore (and goatstuff) | `bump` refuses a younger release and a `source_ref` outside the release; `check` passes; the image builds apply every remaining patch | goat-owners |
+| 4. Bump | Go, and the release is 7 days old (§3.1) | `upstream.py bump <name> <version> --src <upstream checkout> --set fact=value --lockfiles` writes the bump report (§3.2); deletes patches whose fix shipped; `patches --src` proves the rest still apply | A branch in goatcore (and goatstuff) | `bump` refuses a younger release and a `source_ref` outside the release; a person signs the report; `check` passes; the image builds apply every remaining patch | goat-owners |
 | 5. Embargo stop | Before first push | The private public-push scan refuses a push that changes a file an open embargo's patch changes | Operator laptop and session hooks | Fails closed | Embargo owner, in writing |
 | 6. Build | Candidate branch pushed | The dependency's existing image workflows, dispatched on the branch (a workflow that calls `_image-build.yml`, such as `netbird-mgmt-fips-image.yml` or `ory-fips-image.yml`, builds there without publishing; its image is published from `main`); when the tree pins images built from itself (Zenoh's router images), a second `bump --set` points those pins at the candidate builds | goatcore CI | Plugin or service boot test, FIPS probe where applicable | — |
 | 7. Candidate suite | Build green | `upstream-candidate-<name>.yml` (§4), dispatched with the candidate image; reusable rows in `ops/upstream/candidate/<name>/` | Private overlay CI on throwaway runners (finding rigs and advance builds are private) | Every row passes; results attached to the candidate record | — |
@@ -136,6 +136,31 @@ The fast path for a security fix, in order of preference:
 manifest with no record, a record that names another version (a version edited by hand), or a
 recorded age under 7 days with no fast path. The four manifests at the versions they held when
 the minimum age began (`PRE_GATE` in `upstream.py`) may lack a record until their next bump.
+
+### 3.2 The bump report
+
+**Plain.** Before a load-bearing upstream moves, a person reads what changed upstream and signs
+that they read it. A malicious change that waits out the seven days still has to pass a reader.
+
+**Detail.** `bump --src DIR` reads an upstream checkout that holds both versions' tags (or the
+`source_ref` commits) and writes `ops/upstream/reports/<name>-<version>.md`:
+
+| Section | What it holds |
+|---|---|
+| Header | Upstream, the From and To refs with their commits, publish and adoption dates, the fast path if any, commit and file counts |
+| Lock file changes | Every `go.mod`, `go.sum` and `Cargo.lock` entry added, removed or moved, per file |
+| Build scripts and workflows changed | Upstream's `.github/`, Makefiles, Dockerfiles, shell scripts, `build.rs`, release configuration and similar, with line counts |
+| Authors with no commit before the From ref | Names new to the project in this range |
+| Commits | Every non-merge commit in the range |
+
+`bump` records the report's path and SHA-256 in the `adoption` record. The reader signs it with
+`upstream.py sign-report <name> --key <ssh key> --principal <name>` (`ssh-keygen -Y sign`,
+namespace `goat-upstream-bump`), which writes `<report>.sig` and `report_signer`. `check` refuses a
+manifest past its `PRE_GATE` version whose report is missing, edited since `bump`, or unsigned.
+`verify-report` checks each signature against OpenSSH `allowed_signers` lines; in CI they come from
+the repository variable `UPSTREAM_REPORT_SIGNERS`, because committed SSH public keys are refused
+(`ops/ci/check-no-identity-spillage.sh`). `ops/bootstrap/gen-allowed-signers.sh` renders the lines
+from the operator roster.
 
 ## 4. Candidate suites
 
