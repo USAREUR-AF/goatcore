@@ -26,10 +26,8 @@ pub enum ColorChoice {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)] // Phase C+ consumers (table render, spinner, prompt) read these.
 pub struct OutputContext {
     pub color: bool,
-    pub stdout_is_tty: bool,
     pub stderr_is_tty: bool,
     pub ci: bool,
 }
@@ -59,19 +57,9 @@ impl OutputContext {
 
         Self {
             color,
-            stdout_is_tty,
             stderr_is_tty,
             ci,
         }
-    }
-
-    /// `true` when human-affordances (spinners, prompts, ANSI escapes)
-    /// are appropriate. Distinct from `self.color` because some
-    /// affordances care about TTY but not color (e.g. a clear-line
-    /// progress overwrite).
-    #[allow(dead_code)] // Phase C+ consumers (table render, spinner, prompt).
-    pub fn interactive(&self) -> bool {
-        self.stdout_is_tty && !self.ci
     }
 }
 
@@ -135,7 +123,6 @@ mod tests {
     fn ctx(stderr_is_tty: bool, ci: bool) -> OutputContext {
         OutputContext {
             color: false,
-            stdout_is_tty: false,
             stderr_is_tty,
             ci,
         }

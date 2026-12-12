@@ -185,10 +185,6 @@ impl RotateArgs {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gate {
     Built,
-    /// Refused with GB-189, with the reason. Every key is built today; a key
-    /// added to `rotate` before its rotation is starts here.
-    #[allow(dead_code)]
-    NotBuilt(&'static str),
     /// Rotated in stages, each its own run (`ca_stages.rs`).
     Stages,
 }
@@ -1249,25 +1245,10 @@ fn no_carrier_refused(repo: &Path, o: &Options) -> Result<()> {
     .into())
 }
 
-/// The refusal for a key this build does not rotate, before anything runs.
-pub fn refused(partner: &str, key: &str) -> Result<()> {
-    let built = || {
-        KEYS.iter()
-            .filter(|(_, g)| *g == Gate::Built)
-            .map(|(k, _)| *k)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+/// The refusal for a key `rotate` does not name, before anything runs.
+pub fn refused(_partner: &str, key: &str) -> Result<()> {
     match KEYS.iter().find(|(k, _)| *k == key) {
         Some((_, Gate::Built)) => Ok(()),
-        Some((k, Gate::NotBuilt(why))) => Err(goat_errors::coded(
-            "GB-189",
-            format!(
-                "`rotate {partner} {k}` is designed, not built (docs/design/federation-key-rotation.md §5): {why}. This goatbuilder rotates {}",
-                built()
-            ),
-        )
-        .into()),
         Some((_, Gate::Stages)) => Ok(()),
         None => Err(goat_errors::coded(
             "GB-189",

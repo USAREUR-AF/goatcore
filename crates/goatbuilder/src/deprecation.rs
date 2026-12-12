@@ -241,7 +241,7 @@ pub fn in_use(
 
 /// The warnings a run prints on stderr: one line for each deprecated command,
 /// flag or value its command line uses. `version` is this binary's.
-#[allow(dead_code)] // the binary prints each [`Used`]'s warning; the tests read this
+#[cfg(test)] // the binary prints each [`Used`]'s warning; the tests read this
 pub fn warnings(
     deps: &[Deprecation],
     root: &Command,

@@ -305,7 +305,7 @@ fn reserved_udp(cfg: &Config, ctx: &AllocContext, env: &str) -> Vec<u16> {
 }
 
 /// The values of one peering, from a full allocation of every peering.
-#[allow(dead_code)] // the one-peering form of allocate_all, for the driver's later stages
+#[cfg(test)] // the one-peering form of allocate_all, for the driver's later stages
 pub fn allocate(cfg: &Config, with: &str, ctx: &AllocContext) -> Result<PeeringValues> {
     allocate_in(cfg, None, with, ctx)
 }

@@ -672,13 +672,8 @@ pub fn grow(value: &Value, checkout: Option<&Value>) -> Result<Value> {
     Ok(out)
 }
 
-/// The rules JSON Schema cannot express — identical in intent to validate.py's.
-#[allow(dead_code)] // the record-free form, kept for callers without a config path
-pub fn cross_field(cfg: &Config) -> Vec<String> {
-    cross_field_at(cfg, None)
-}
-
-/// `cross_field`, with the peering allocation record read from `record_dir`.
+/// The rules JSON Schema cannot express — identical in intent to validate.py's,
+/// with the peering allocation record read from `record_dir`.
 pub fn cross_field_at(cfg: &Config, record_dir: Option<&Path>) -> Vec<String> {
     let mut out = Vec::new();
     let names: Vec<&str> = cfg.environments.iter().map(|e| e.name.as_str()).collect();

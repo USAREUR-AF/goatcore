@@ -561,7 +561,7 @@ pub fn section(lines: &[String], bold: &dyn Fn(&str) -> String) -> String {
 /// indented, down to a source that names a file, the environment, a default, an
 /// allocation, an argument or nothing.
 // Built for `goatbuilder why`, which no command reaches yet; its tests are below.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn why(inputs: &[Input], query: &str) -> Vec<String> {
     let by_name: Vec<&Input> = inputs.iter().filter(|i| i.name == query).collect();
     let hits = if by_name.is_empty() {
@@ -578,6 +578,7 @@ pub fn why(inputs: &[Input], query: &str) -> Vec<String> {
 
 /// One input's line at `depth`, then each listed input it was derived from, one
 /// level deeper. `path` holds the names above it, so a cycle stops.
+#[cfg(test)]
 fn follow<'a>(
     inputs: &'a [Input],
     at: &'a Input,
@@ -601,6 +602,7 @@ fn follow<'a>(
 
 /// The listed inputs a derived source names: `<name> (above)`, or several
 /// joined by ` and `. Empty for any other source.
+#[cfg(test)]
 fn parents(source: &Source) -> Vec<&str> {
     match source {
         Source::Derived { from, .. } => from

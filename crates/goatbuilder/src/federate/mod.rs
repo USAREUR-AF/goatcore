@@ -1018,7 +1018,7 @@ fn plan_view_of(
 }
 
 /// A run as it has always been: recorded in the journal, nothing skipped.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn federate(repo: &Path, o: &Options) -> Result<Report> {
     federate_with(repo, o, &mut Surface::default())
 }
