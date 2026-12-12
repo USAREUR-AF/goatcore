@@ -75,8 +75,75 @@ jobs:
             ops/goat-id-console/**
             crates/Cargo.toml
             crates/Cargo.lock
+            crates/goat-errors/**                 # the crates goatbuilder and goat build from (cargo tree -e normal,build)
+            crates/goat-federation/**
+            crates/goat-fun/**
+            crates/goat-pull/**
+            crates/goat-selfupdate/**
+            ops/grant-crypto/keyd/**
+            ops/grant-crypto/sdk/core/**
+            ops/provenance/goat-provenance/**
+            vendor/zenoh-link-tls/**
+            ops/bootstrap/hardware-classes.yaml   # files compiled in by include_str!
+            ops/bootstrap/machine-names.yaml
+            ops/errors/catalog.yaml
+            ops/errors/catalog.d/**               # goat-errors' build.rs compiles in every file
+            ops/phases/catalog.yaml
+            ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2
+            ops/goatbuilder/**                    # compiled in, read by goatbuilder and the drivers, run by the tiers (gen-config.py, parity-*.sh, endstate/)
+            ops/ci/docker-build-mirror-fallback.sh   # sourced by hermetic.sh and release-file.sh
+            ops/ci/ansible-collections.sh         # the controller's collections
+            ops/ci/ansible-collections/**
+            ops/ansible/requirements.yml
+            ops/ansible/ansible.cfg               # the plays run from ops/ansible, with its plugins
+            ops/ansible/filter_plugins/**
+            ops/ansible/callback_plugins/**
+            ops/ansible/inventory/mgmt-hosts.ini  # overlay.py appends the hermetic hosts
+            ops/ansible/inventory/doors*          # read by env-door.sh, which rc.sh and deploy-component.sh run
+            ops/ansible/group_vars/**             # overlay.py writes them; rc.sh, ansible-preflight.sh and endstate.py read all.yml
+            ops/ansible/release-archive-play.yml  # deploy-component.sh
+            ops/ansible/tasks/teardown-result.yml # included by the teardown plays hermetic.sh runs
+            ops/ansible/mgmt-host.yml             # read by ansible-preflight.sh
+            ops/ansible/one-role.yml
+            ops/ansible/one-role-roles.txt
+            ops/ansible/roles/admit-audit/tasks/**
+            ops/ansible/roles/observability/tasks/main.yml
+            ops/ansible/roles/traefik/tasks/main.yml
+            ops/ansible/netbird_acl_matrix.yml    # read by endstate.py and netbird-policy-posture.py
+            ops/ansible/netbird_acl_taxonomy.yml
+            ops/ansible/roles/goat-zenoh/templates/config.json5.j2   # read by check-assay-probe-identity.py
+            ops/ci/check-ghcr-namespace-parity.sh # run by ansible-preflight.sh
+            ops/ci/check-assay-probe-identity.py
+            ops/ci/ansible-galaxy-install.sh      # run by ansible-collections.sh
+            ops/secrets/**                        # posture.py and off-when-empty.txt, read by deploy-component.sh and rc.sh
+            ops/netbird/service-identities.yaml   # read by ops/secrets/posture.py
+            ops/warrant/**                        # port-sets.yaml compiled in; generate.py and rule-intents run by netbird-policy-posture.py
+            ops/permissions/release-sets.yaml     # read by standup-config-preflight.py
+            ops/compose/mgmt-host/docker-compose.yml
+            ops/enrollment/**                     # overlay.py runs its ca-init
+            ops/permissions/group-permissions.yml # read by the goat suite's stack
+            ops/identity/coalition-frameworks.yaml
+            ops/ansible/roles/goat-zenoh/tests/acl-assemble/fixture-live.json5
             .github/workflows/deploy-e2e.yml
             !**/*.md
+            !**/*_test.go
+            !crates/*/tests/**                    # test targets: cargo build -p does not build them
+            !crates/*/fuzz/**
+            !**/test_*.py                         # tests of the scripts, not run by these jobs
+            !ops/ansible/group_vars/_examples/**  # examples, read by no job here
+            !ops/grant-crypto/keyd/tests/**
+            !ops/provenance/goat-provenance/tests/**
+            !ops/e2e/bench/**                     # ops/e2e harnesses this workflow does not run
+            !ops/e2e/frontdoor-networks/**
+            !ops/e2e/neighbour-probe/**
+            !ops/e2e/vm/**
+            !ops/e2e/*-drill.py
+            !ops/e2e/feeds-release.sh
+            !ops/e2e/pipe-release.sh
+            !ops/e2e/runner-release.sh
+            !ops/e2e/live-canary.sh
+            !ops/e2e/rehearsal.sh
+            ops/e2e/test_doc_as_test.py           # the gates job runs it
             docs/operations/goatbuilder-first-run.md
             ops/ci/changed-paths.py
         run: python3 ops/ci/changed-paths.py
