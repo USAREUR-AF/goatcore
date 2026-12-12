@@ -613,7 +613,7 @@ def d_perimeter():
            [('sum(increase(mesh_membership_reverted_total[24h]))', "")], w=6, h=4, text_mode="value",
            thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}])
     L.stat("Mesh allowlist refusals, 403 (24h)",
-           [('sum(increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="traefik"}[24h]))', "")],
+           [('sum(increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="allowlist"}[24h]))', "")],
            w=6, h=4, text_mode="value",
            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 10}])
 
@@ -622,8 +622,8 @@ def d_perimeter():
          w=12, h=8)
     L.ts("Decoy touches by kind (per 15m)",
          [('sum by (kind) (increase(goat_decoy_touches_total[15m]))', "{{kind}}")], w=12, h=8)
-    L.ts("Mesh allowlist refusing non-mesh sources (403 answered by Traefik, per 15m)",
-         [('sum by (router) (increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="traefik"}[15m]))', "{{router}}")],
+    L.ts("Mesh allowlist refusing non-mesh sources (403 from the allowlist, per 15m)",
+         [('sum by (router) (increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="allowlist"}[15m]))', "{{router}}")],
          w=12, h=8)
     L.ts("Enrolment failures (per 1h)",
          [('sum(increase(goat_netbird_enrol_failures_total[1h]))', "failures")], w=12, h=8)

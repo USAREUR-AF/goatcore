@@ -961,7 +961,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(goat_http_probe_requests_total{entrypoint=\"websecure\",status=\"403\",origin=\"traefik\"}[24h]))",
+          "expr": "sum(increase(goat_http_probe_requests_total{entrypoint=\"websecure\",status=\"403\",origin=\"allowlist\"}[24h]))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -1078,7 +1078,7 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Mesh allowlist refusing non-mesh sources (403 answered by Traefik, per 15m)",
+      "title": "Mesh allowlist refusing non-mesh sources (403 from the allowlist, per 15m)",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -1114,7 +1114,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (router) (increase(goat_http_probe_requests_total{entrypoint=\"websecure\",status=\"403\",origin=\"traefik\"}[15m]))",
+          "expr": "sum by (router) (increase(goat_http_probe_requests_total{entrypoint=\"websecure\",status=\"403\",origin=\"allowlist\"}[15m]))",
           "refId": "A",
           "legendFormat": "{{router}}"
         }
