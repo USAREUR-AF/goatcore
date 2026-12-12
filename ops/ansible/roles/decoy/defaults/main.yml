@@ -44,9 +44,25 @@ decoy_rate_per_second: 2
 decoy_rate_burst: 20
 decoy_max_inflight: 64
 decoy_memory_max: 128M
+# The metrics file must be in the directory the host's node-exporter textfile
+# collector reads. The goat-obs stack on a single-host goatnet reads
+# /opt/<site>-obs/expected-vendors/textfile, not this default: set it there.
 decoy_metrics_file: "{{ node_exporter_textfile_host_dir | default('/var/lib/node_exporter/textfile') }}/goat_decoy.prom"
+# Distinct sources and distinct decoy names each get their own series up to this
+# many; later ones are counted under "other", so the metrics file stays bounded.
+decoy_metrics_label_cap: 100
 
-# Where this host's Prometheus reads rule files, and the container to reload.
+# Where the goatnet's Prometheus reads rule files, and the container to reload.
 # Empty: no alert rule is installed and a touch pages nobody; the role says so.
 decoy_prometheus_rules_dir: ""
 decoy_prometheus_container: ""
+# The inventory host that runs that Prometheus. Empty: this host (the goat-obs
+# stack beside the responder). On a goatnet with a separate obs host, name it;
+# the rule is installed and reloaded there.
+decoy_prometheus_host: ""
+# The Prometheus HTTP address as seen from decoy_prometheus_host, for example
+# http://127.0.0.1:9192 on the goat-obs stack. Set: after the deploy the role
+# proves that Prometheus loaded DecoyTouched and holds the responder's series,
+# so a metrics file no collector reads fails the run instead of paging nobody.
+# Empty: not proven, and the role says so.
+decoy_prometheus_url: ""

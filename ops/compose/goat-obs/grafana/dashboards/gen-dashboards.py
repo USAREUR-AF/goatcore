@@ -1071,9 +1071,103 @@ def d_home():
     return d
 
 
+
+# ==========================================================================
+# 12. Deception layer  (ADR 1247; docs/design/deception-layer.md)
+# ==========================================================================
+# Every series comes from the decoy responder's metrics file, served by the
+# node-exporter textfile collector on the host that runs the responder. On a
+# goatnet without the responder every panel reads "No data", which is correct.
+def touches(metric, by, window):
+    """Touches per label set in a window, counting a series that first appeared inside it.
+
+    The responder creates a per-source or per-decoy series at that label's first touch, so
+    the series starts at 1 and increase() alone reads 0 for it: the first touch from a new
+    source would never show. A series absent one window ago contributes its whole value.
+    """
+    m = metric
+    agg = f"sum by ({by})" if by else "sum"
+    return f"{agg} (({m} unless {m} offset {window}) or increase({m}[{window}]))"
+
+
+def d_deception():
+    L = Layout()
+    L.text("", (
+        "### Deception layer\n"
+        "A **touch** is a request to a decoy name the goatnet's key reproduces; nothing "
+        "legitimate makes one, and the first one pages (`DecoyTouched`). A **capture** is a "
+        "touch that presented a planted decoy credential (`kind=\"credential\"`). "
+        "Each touch is also one `decoy_touch` line in `journalctl -u goat-decoy-responder`. "
+        "Runbook: `docs/operations/decoy-layer-runbook.md`."), h=3)
+
+    L.stat("Touches in range",
+           [(touches('goat_decoy_touches_total', '', '$__range') + ' or vector(0)', "")],
+           w=4, h=4, decimals=0, text_mode="value",
+           thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}])
+    L.stat("Captures in range",
+           [(touches('goat_decoy_touches_total{kind="credential"}', '', '$__range') + ' or vector(0)', "")],
+           w=4, h=4, decimals=0, text_mode="value",
+           desc="Touches that presented a planted decoy credential",
+           thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}])
+    L.stat("Sources in the last hour",
+           [('max(goat_decoy_sources_active)', "")], w=4, h=4, decimals=0, text_mode="value",
+           desc="Requesting addresses with a touch inside the page period")
+    L.stat("Deepest name followed",
+           [('max(goat_decoy_max_depth)', "")], w=4, h=4, decimals=0, text_mode="value",
+           desc="1 = a name taken from a planted file; each answer followed adds 1. "
+                "Since the responder last started")
+    L.stat("Since the last touch",
+           [('time() - max(goat_decoy_last_touch_timestamp_seconds > 0)', "")],
+           unit="s", w=4, h=4, text_mode="value", desc="Empty: no touch since the responder started")
+    L.stat("Responder reporting",
+           [('time() - max(node_textfile_mtime_seconds{file=~".*goat_decoy\\\\.prom"})', "")],
+           unit="s", w=4, h=4, text_mode="value",
+           desc="Age of the responder's metrics file; it is rewritten every 15 s. "
+                "Over 300 s raises DecoyResponderStale",
+           thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 300}])
+
+    L.ts("Touches by kind",
+         [(touches('goat_decoy_touches_total', 'kind', '$__rate_interval'), "{{kind}}")],
+         w=24, h=8, draw="bars", fill=80, stack=True, minz=0, decimals=0,
+         desc="responder-http: a decoy name requested. credential: a decoy credential presented (a capture)")
+    L.ts("Touches by source",
+         [(touches('goat_decoy_source_touches_total', 'source', '$__rate_interval'), "{{source}}")],
+         w=12, h=9, draw="bars", fill=80, stack=True, minz=0, decimals=0, legend_table=True,
+         desc="The requester's mesh address. `goat who <address>` names the peer and its owner")
+    L.ts("Touches by decoy",
+         [(touches('goat_decoy_name_touches_total', 'decoy', '$__rate_interval'), "{{decoy}}")],
+         w=12, h=9, draw="bars", fill=80, stack=True, minz=0, decimals=0, legend_table=True,
+         desc="The decoy host label requested. After the first 100 labels, further ones count as `other`")
+
+    L.table("Sources in range", [
+        (touches('goat_decoy_source_touches_total', 'source, kind', '$__range') + ' > 0', ""),
+    ], w=12, h=8, desc="Touches per requesting address and kind over the dashboard's time range",
+       transformations=[{"id": "organize", "options": {"excludeByName": {"Time": True},
+                         "renameByName": {"Value": "touches"}}}])
+    L.table("Decoys in range", [
+        (touches('goat_decoy_name_touches_total', 'decoy, kind', '$__range') + ' > 0', ""),
+    ], w=12, h=8, desc="Touches per decoy host label and kind over the dashboard's time range",
+       transformations=[{"id": "organize", "options": {"excludeByName": {"Time": True},
+                         "renameByName": {"Value": "touches"}}}])
+
+    L.ts("Requests not counted as a touch",
+         [('sum by (reason) (increase(goat_decoy_ignored_total[$__rate_interval]))', "{{reason}}")],
+         w=12, h=7, draw="bars", fill=80, stack=True, minz=0, decimals=0,
+         desc="untagged: a name with the shape of a decoy and a wrong tag (404). limited: over the per-source rate (429)")
+    L.table("Decoy alerts firing", [
+        ('ALERTS{alertname=~"Decoy.*", alertstate="firing"}', ""),
+    ], w=12, h=7, desc="DecoyTouched (critical) and DecoyResponderStale (warning)",
+       transformations=[{"id": "organize", "options": {"excludeByName": {
+           "Time": True, "Value": True, "alertstate": True, "__name__": True}}}])
+
+    return dashboard("deception-layer", "Deception layer",
+                     ["goat-obs", "security", "decoy"], L, links_to=True, time_from="now-24h",
+                     description="Decoy touches over time by kind, source and decoy, and captures (ADR 1247)")
+
+
 DASHBOARDS = [
     d_relay, d_slo, d_edge, d_postgres, d_fabric_tenants, d_storage,
-    d_containers, d_meta, d_mesh, d_capacity, d_home,
+    d_containers, d_meta, d_mesh, d_capacity, d_home, d_deception,
 ]
 
 

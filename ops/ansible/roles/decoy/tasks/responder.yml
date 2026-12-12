@@ -172,15 +172,56 @@
     group: root
     mode: "0644"
 
-- name: decoy | alert rule
+- name: decoy | alert rule, on the host that runs the goatnet's Prometheus
   ansible.builtin.copy:
     src: decoy-alerts.yml
     dest: "{{ decoy_prometheus_rules_dir }}/decoy.yml"
     owner: root
     group: root
     mode: "0644"
+  delegate_to: "{{ decoy_prometheus_host if decoy_prometheus_host | length > 0 else inventory_hostname }}"
   when: decoy_prometheus_rules_dir | length > 0
   notify: reload prometheus rules
+
+- name: decoy | reload Prometheus before proving the chain
+  ansible.builtin.meta: flush_handlers
+
+# A rule over a series no collector reads is as silent as no rule. Prove both
+# halves from Prometheus itself: the rule is loaded, and the responder's series
+# is there (the metrics file is in a directory node-exporter reads).
+- name: decoy | Prometheus has loaded DecoyTouched
+  ansible.builtin.uri:
+    url: "{{ decoy_prometheus_url }}/api/v1/rules?type=alert"
+    return_content: true
+  delegate_to: "{{ decoy_prometheus_host if decoy_prometheus_host | length > 0 else inventory_hostname }}"
+  register: _decoy_rules
+  retries: 6
+  delay: 5
+  until: "'DecoyTouched' in (_decoy_rules.content | default(''))"
+  changed_when: false
+  when: decoy_prometheus_url | length > 0
+
+- name: decoy | Prometheus holds the responder's series
+  ansible.builtin.uri:
+    url: "{{ decoy_prometheus_url }}/api/v1/query?query=goat_decoy_responder_up"
+    return_content: true
+  delegate_to: "{{ decoy_prometheus_host if decoy_prometheus_host | length > 0 else inventory_hostname }}"
+  register: _decoy_series
+  # node-exporter is scraped every 15 to 60 seconds; allow a few scrapes.
+  retries: 18
+  delay: 10
+  until: (_decoy_series.json.data.result | default([]) | length) > 0
+  changed_when: false
+  when: decoy_prometheus_url | length > 0
+
+- name: decoy | warn when the alert chain is not proven
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: decoy_prometheus_url is empty, so this run did not prove that
+      Prometheus loaded DecoyTouched and reads {{ decoy_metrics_file }}.
+  when:
+    - decoy_prometheus_rules_dir | length > 0
+    - decoy_prometheus_url | length == 0
 
 - name: decoy | warn when a touch cannot page
   ansible.builtin.debug:
