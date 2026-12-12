@@ -23,7 +23,7 @@ Numbers follow ADR 1324's decision list, which is the build order.
 
 | # | Control | Where | Status |
 |---|---|---|---|
-| 1 | CI secrets and publish permissions behind environments restricted to `main` and tags; `_image-build.yml` pushes only from `main` and tags | GitHub settings; `.github/workflows/` | built: `_image-build.yml` pushes only from `main` and release tags (#3251). Designed, not built: the environments; the 7 workflows that build their own image still push from a branch dispatch |
+| 1 | CI secrets and publish permissions behind environments restricted to `main` and tags; `_image-build.yml` pushes only from `main` and tags | GitHub settings; `.github/workflows/` | built: `_image-build.yml` pushes only from `main` and release tags (#3251), and so do the 7 workflows that build their own image, held to it by `ops/ci/check-release-attestations.py` (#3059). Designed, not built: the environments |
 | 2 | One approving review on the paths of section 3 (CODEOWNERS, `check-sensitive-workflows-owned.py`, the ruleset); every required check pinned to the GitHub Actions app | `CODEOWNERS`; ruleset on `main` | built: `CODEOWNERS`, `check-sensitive-workflows-owned.py` and its workflow (#3253); the `main-protection` ruleset (26675757) requires review from code owners, and its six required checks, `sensitive-workflows-owned` among them, are pinned to the GitHub Actions app |
 | 3 | Least role per account, fine-grained expiring tokens, agent tokens without workflow or admin scope; organisation requires SHA pinning and a listed set of actions | GitHub organisation settings | designed, not built |
 | 4 | Workflow lock files, one workflow group at a time | `.github/workflows/actions.lock` | not built |

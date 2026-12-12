@@ -98,8 +98,9 @@ composite action `.github/actions/attest-image` (steps 2 to 4 below, and the ind
 by digest). A composite action's steps run in the calling job, so the certificate names the workflow
 that holds the job: `_image-build.yml` for its 17 callers, and the workflow itself for the 7. Those are the refs a pin may name (ADR 1318
 decision 4). `_image-build.yml` pushes nothing from any other ref: a `workflow_dispatch` on a branch builds
-both platforms and stops (ADR 1324 decision 1). The 7 workflows that build their own image still push
-from a branch dispatch; such an index is never attested, and no job of such a run holds `id-token: write`.
+both platforms and stops (ADR 1324 decision 1). The 7 workflows that build their own image push only from
+`main` and tags too: each job that pushes, or each pushing step of a build job that also runs on a pull
+request, is held to the same condition, which the CI check enforces (section 6).
 
 1. The job that pushes the index outputs its digest; that is the digest the pins name. A `merge` job
    reads the pushed index (`docker buildx imagetools inspect --format '{{json .Manifest}}'`) and refuses
@@ -218,12 +219,22 @@ missing file is a refusal, never a reason to verify the old way.
 
 ## 6. The CI check
 
-`ops/ci/check-release-attestations.py` (designed) reads every workflow under `.github/workflows/` and
-refuses one that publishes a release asset (`gh release upload`, `softprops/action-gh-release`) or pushes
-a `ghcr.io` image without a provenance step and an SBOM step for that artifact, and an image build that
-leaves BuildKit's attestations on. It also refuses a row of `ops/pins/fleet-pins.yaml` with
-`image_workflow: null` whose image a goatcore workflow pushes. `peering-fixtures.yml` and `ansible-collections.yml` are named in the
-check as outside ADR 1318 (section 1).
+`ops/ci/check-release-attestations.py` (built; run by `release-attestations.yml` when a workflow, a
+composite action or `ops/pins/fleet-pins.yaml` changes) reads every workflow under `.github/workflows/`
+and refuses:
+
+| Refused | How the check sees it |
+|---|---|
+| release files without a provenance step and an SBOM step | the workflow attaches files (`softprops/action-gh-release` with `files`, `gh release upload`, `gh release create` given files) and has no `actions/attest-build-provenance` step, or no `attest-asset-sbom` step and no `actions/attest` step with `sbom-path`. Creating a release page with no files attaches nothing |
+| release files published out of order | per job that attaches release files: no `_reproduce-binary.yml` job it requires (ADR 1316; the workflows whose reproducible-builds-checked.md section 5 row is Designed are named in the check and drop out as their row is built), no unconditional provenance and SBOM attestation in a job it requires or earlier in its steps, or no `gh attestation verify` of each (`--signer-workflow` and `--source-ref` on every call, the SPDX predicate for the SBOM) after attesting and before publishing. An attest or verify step with an `if:` (`if: false` included), with `continue-on-error` other than a literal `false` on the step or its job, or with an `attest` input other than true counts as none, and the check names it; a job-level gate on a job the publishing job requires to succeed is the way to attest only on a tag. `wg-cp0-release.yml`, `goat-pod-api-release.yml` and `snitch.yml` attest and sign in `sbom-attest` and `sign` jobs gated on a tag or a dispatch, which `release` requires |
+| an image push without provenance and SBOMs | the workflow has a step that pushes an image, whatever registry it names (`docker push`, `docker buildx imagetools create`, a registry-bound build), and has no `attest-image` step, or has one with an `if:` or with `continue-on-error` other than a literal `false` on the step or its job, which counts as none. A job that calls `_image-build.yml` is covered through it |
+| an image pushed from a ref a pin cannot name | `github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/tags/')` is the main-or-tag condition. A job that pushes has the job `if:` main-or-tag, or `(main-or-tag) && …` with no top-level `\|\|` after it; or else every pushing step in it has the step `if:` in that form, or, for `docker/build-push-action` with `outputs` that do not push, a `push:` in that form, so a job that tests the image on a pull request keeps doing so. A pushing step it cannot hold to the condition refuses the job. A `workflow_dispatch` from a branch other than `main` pushes no image. Each job with the `attest-image` step needs, through needs it requires to succeed, every other job that pushes, and its `if:` is absent, main-or-tag, or `(main-or-tag) && needs.<a job it needs>.outputs.<x> != ''`; any other (`if: false`, `always()`, a condition that can hold off `main` and every tag) is refused |
+| BuildKit's attestations on a registry-bound build | a `docker/build-push-action` step that may push (a `push` other than `false`, or `outputs` naming a registry or `push=true`) without `provenance: false`, or with `sbom: true`; a `docker buildx build` that pushes without `--provenance=false`. A build into the local image store or a file (`load: true`, `outputs: type=docker,…`) puts no attestation in a registry index, even when that image is pushed later |
+| a pin that hides its workflow | a row of `ops/pins/fleet-pins.yaml` with `image_workflow: null` whose `ghcr.io` image a goatcore workflow pushes |
+
+The check works per workflow; that each asset a workflow names has its own attestation is checked when the
+workflow runs, by its `gh attestation verify` step. `peering-fixtures.yml` and `ansible-collections.yml`
+are named in the check as outside ADR 1318 (section 1).
 
 **`source_commit` on every pin of a built image.** `ops/ci/check-pin-source-commits.py` refuses a pin
 that names an `image_workflow` and pins an image (`fleet` not null) without a full 40-hex
@@ -328,7 +339,7 @@ Its tests are `tests/test_built_vs_pinned.py`.
 | Built vs pinned | the hourly comparison of each pin with its image's newest attested build on `main`, and its one tracking issue (section 6) | `ops/ci/check-built-vs-pinned.py`, `.github/workflows/built-vs-pinned.yml`, `tests/test_built_vs_pinned.py` | built |
 | Deviations | the check holds each deviation value's `source_commit` to its row's rules (section 6) | `ops/ci/check-pin-source-commits.py`, `tests/test_pin_source_commits.py` | designed |
 | PR-D | the verifier accepts the SBOM predicate; `update`, `verify-release`, E4 and `deploy` require both | `crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`, the deploy preflight, `ops/errors/catalog.d/` | designed |
-| PR-E | the CI check of section 6 | `ops/ci/check-release-attestations.py`, `.github/workflows/docs-guards.yml` or its own workflow | designed |
+| PR-E | the CI check of section 6 | `ops/ci/check-release-attestations.py`, `tests/test_release_attestations.py`, `.github/workflows/release-attestations.yml` | built |
 
 Shared files, agreed between the three raise-the-bar items that change release tooling: this item owns
 `_release-binary.yml` and `goatbuilder-release.yml` until PR-B merges; reproducible builds (ADR 1316) add

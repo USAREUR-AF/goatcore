@@ -75,6 +75,7 @@ The reproduction check for `goat` and `goatbuilder` is its own pull request, not
 | 4 | The docs book tarball | `_release-binary.yml` (`book` job) | `tar --sort=name --mtime=@$SOURCE_DATE_EPOCH --owner=0 --group=0 --numeric-owner`, gzip with `-n`; rebuild and compare, with a planted case (an unsorted archive) | As row 1b | Designed |
 | 5 | `goat` and `goatbuilder`, macOS and Windows | `_release-binary.yml` | A probe first. Windows (MSVC): `link.exe` writes a timestamp into the PE header unless passed `/Brepro`, and the debug directory names the PDB's path and GUID; the probe checks both. macOS: the legs are ad-hoc signed, and the probe checks the code signature for anything that varies | Two clean builds match on each platform; the planted case fails | Designed |
 | 6 | Images | `_image-build.yml` (17 caller workflows) | The postgres-spock settings (no cache, fixed `SOURCE_DATE_EPOCH`, `rewrite-timestamp`, compare `diff_id`s) moved into the shared image workflow; `ops/oss/binary_match.py` restored or the citation removed. After #2965 (ADR 1318's image attestations), since both edit `_image-build.yml` | As row 1b | Designed |
+| 7 | `snitch` binaries | `snitch.yml` | Go builds as row 2 (`-trimpath`, a fixed VCS stamp, `CGO_ENABLED=0` as released, `GOFIPS140` as built); the same rebuild, compare and planted case | As row 1b | Designed |
 
 ## 6. What stays outside the check
 

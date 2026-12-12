@@ -425,7 +425,7 @@ jobs:
           test -s "$BUNDLE"
           cp "$BUNDLE" "$OUT"
           while read -r _ asset <&3; do
-            gh attestation verify "artifacts/$asset" --bundle "$OUT" --repo "$GITHUB_REPOSITORY" \
+            gh attestation verify "artifacts/$asset" --bundle "$OUT" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/grant-crypto-sdk-release.yml"
           done 3< SHA256SUMS
       - name: Stage the SBOM attestations as grant-crypto-sdk.spdx.intoto.jsonl, then verify one for each tarball but the docs
@@ -443,7 +443,7 @@ jobs:
           while read -r _ asset <&3; do
             # The documentation site: provenance only (ADR 1318 decision 1).
             [ "$asset" = "grant-crypto-sdk-docs-${VER}.tar.gz" ] && continue
-            gh attestation verify "artifacts/$asset" --bundle "$OUT" --repo "$GITHUB_REPOSITORY" \
+            gh attestation verify "artifacts/$asset" --bundle "$OUT" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/grant-crypto-sdk-release.yml" \
               --predicate-type https://spdx.dev/Document/v2.3
             sboms=$((sboms + 1))

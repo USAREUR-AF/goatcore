@@ -1,0 +1,53 @@
+# release-attestations: every artifact a goatcore workflow publishes carries
+# provenance and an SBOM (ADR 1318 decision 1; docs/design/sbom-and-provenance.md
+# section 6).
+#
+# ops/ci/check-release-attestations.py reads every workflow and
+# ops/pins/fleet-pins.yaml and refuses a workflow that attaches release files
+# without a provenance step and an SBOM step, one that pushes a ghcr.io image
+# without the attest-image action, a registry-bound image build that leaves
+# BuildKit's attestations on, and a pin with image_workflow: null whose image a
+# goatcore workflow pushes. It runs when any of those files changes.
+
+name: release-attestations
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      - 'ops/pins/fleet-pins.yaml'
+      - 'ops/ci/check-release-attestations.py'
+      - 'tests/test_release_attestations.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      - 'ops/pins/fleet-pins.yaml'
+      - 'ops/ci/check-release-attestations.py'
+      - 'tests/test_release_attestations.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: every published artifact has provenance and an SBOM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python3 -c "import yaml" || pip install --no-cache-dir pyyaml==6.0.2
+      - name: the checker's rules, on small workflows
+        run: python3 tests/test_release_attestations.py -v
+      - name: the checker, on this tree
+        run: python3 ops/ci/check-release-attestations.py
