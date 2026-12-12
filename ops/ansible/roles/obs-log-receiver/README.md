@@ -7,6 +7,7 @@ Vector on Obs A and Obs B listens on the host's site LAN address alone (`obs_log
 | Part | Status |
 |---|---|
 | Receiver: Vector `vector` source with `verify_certificate`, the spiffe-helper that writes its SVID, its SPIRE entry under the host's agent, the OpenObserve sink; refuses without a LAN address, digest-pinned images or the OpenObserve account | built, measured by `tests/test_obs_log_receiver.py` (rendered configuration in the pinned Vector image) |
+| OpenObserve's address has no default: `obs_log_receiver_openobserve_url` is the deployment's (goatstuff's `obs-openobserve-deploy.yml` sets it to the host's site LAN address), and the role stops without it with X-ANSIBLE-009 | built, measured by `tests/test_openobserve_client_urls.py` |
 | Sender: goat-logship's `templates/vector-obs-sink.yaml.j2`, one sink per entry of `logship_obs_receivers`, verifying the receiver's name | built, measured by the same test |
 | goat-logship reading that file (a second `--config`) and running its own spiffe-helper, its SPIRE entry `goat-logship` under the host's agent (`roles/goat-logship/tasks/obs-sink.yml`), on when `logship_obs_receivers` is set | built, measured by `roles/goat-logship/tests/render.sh` (rendered compose and sink) and the same test (`vector validate` of both files in the pinned image; the sender's refusals) |
 | A host firewall row admitting the receiver's port from the site's machines only | designed (ADR 1326 decision 8, host firewall row) |
