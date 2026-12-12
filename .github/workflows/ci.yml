@@ -24,7 +24,7 @@ jobs:
   #
   # Documents: a Markdown file anywhere, or an image under docs/. Not
   # documents, because a test or a build reads them: docs/reference/,
-  # docs/operators/, docs/tutorials/ (the rust job runs their rehearsals, and
+  # docs/operators/, docs/tutorials/ (rust-build runs their rehearsals, and
   # Rust and Python tests read them), ops/federation/ (the conformance
   # bundle's digest covers its vectors' notes), anything under a tests/,
   # testdata/, fixtures/, templates/ or files/ directory,
@@ -405,7 +405,7 @@ jobs:
           for gm in $(git ls-files '*go.mod' | sed 's|/go.mod||'); do
             echo "== $gm"
             ( cd "$gm" && go build ./... && go vet ./... && go mod verify ) || rc=1
-            # These tests link the Rust library; its own crate is tested in the rust job.
+            # These tests link the Rust library; its own crate is tested in rust-test.
             [ "$gm" = ops/grant-crypto/sdk/bindings/go ] && continue
             ( cd "$gm" && go test ./... ) || rc=1
           done

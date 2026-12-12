@@ -98,7 +98,7 @@ GitHub keeps at most 10 GB of Actions cache per repository. Past that, it evicts
 
 | Part | Status |
 |---|---|
-| `ci.yml` `rust`: `Swatinem/rust-cache` with `save-if: github.ref == 'refs/heads/main'`. Pull requests and queue entries restore `main`'s copy, about 1.07 GB, and save none. | built |
+| `ci.yml` `rust` saves it on `main` (`Swatinem/rust-cache` with `save-if: github.ref == 'refs/heads/main'`); `rust-build` restores it on pull requests and queue entries (`shared-key: rust`, the same key) and saves none. The copy is about 1.07 GB. | built |
 | `ci.yml` `bats-bash32`: `actions/cache/restore`, then `actions/cache/save` on `main` only. | built |
 | `quality-rust.yml` `crap` and `mutants-scope`, nightly and by `workflow_dispatch`: the tool binaries. `crap` restores `rust-code-analysis-cli` and `cargo-llvm-cov` with `actions/cache/restore` and saves them on `main` only; `mutants-scope` restores and saves `cargo-mutants` with `actions/cache`, from the ref the run is on (`main` for the nightly). | built |
 | `goatbuilder-pr.yml` `macos` and `linux-arm64`: restore on pull requests; save from the nightly run on `main`. | in the pull request that moves the macOS suite to `crates/` changes and nightly |
@@ -122,7 +122,7 @@ Built and tested in one runner, as `ci.yml`'s `rust` job once did, both Rust wor
 Built and required through `ci-result`: two jobs, on the condition `needs.changes.outputs.rust == 'full'`:
 
 - `rust-build` restores the cache `rust` saves on `main` (`Swatinem/rust-cache` with `shared-key: rust`, saving nothing), builds both workspaces, runs their doctests (`cargo test --doc`, which cargo-nextest does not run), the i18n floor check and the tutorials' rehearsals, and archives each workspace's test binaries with `cargo nextest archive`. cargo-nextest comes from its GitHub release, checked against the SHA-256 the workflow pins (`ops/ci/install-cargo-nextest.sh`).
-- `rust-test`, three shards, each downloads the two archives and runs one hash partition of each workspace's tests (`--partition hash:<n>/3`, so a test stays on the same shard from run to run), compiling nothing. Each archive is unpacked into its own workspace, so its `target/` is where `rust-build` compiled it: a test names a binary by the path compiled into it (`target/debug/goatbuilder`), and unpacked anywhere else 243 of shard 1's 1,411 tests failed (run 48488441262). Each shard also makes `target/tmp`, the `CARGO_TARGET_TMPDIR` some tests write in, which cargo makes when it builds and the archive does not hold. The relay workspace skips the source-IP steering test, as `rust` and `goat-relay.yml` do.
+- `rust-test`, three shards, each downloads the two archives and runs one hash partition of each workspace's tests (`--partition hash:<n>/3`, so a test stays on the same shard from run to run), compiling nothing. Each archive is unpacked into its own workspace, so its `target/` is where `rust-build` compiled it: a test names a binary by the path compiled into it (`target/debug/goatbuilder`), and unpacked anywhere else 243 of shard 1's 1,411 tests failed (run 48488441262). Each shard also makes `target/tmp`, the `CARGO_TARGET_TMPDIR` some tests write in, which cargo makes when it builds and the archive does not hold. The relay workspace skips the source-IP steering test, as `goat-relay.yml` does.
 
 cargo-nextest runs each test in its own process. Run locally from the archive on main at 3f3e7cd17, the tools workspace's first shard passed every test (1,411 run, 1,411 passed).
 
