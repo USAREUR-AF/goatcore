@@ -228,10 +228,15 @@ door whose inventories disagree — a mismatch otherwise surfaces as
   connection with exit 255, which Ansible's `[ssh_connection] retries` (3, with
   `ConnectTimeout=10`, `ops/ansible/ansible.cfg`) retries. `door-open.sh` runs
   inside an aws-vault subshell, where `with-aws` uses the credentials already
-  in the environment. The landed host itself (`ansible_host=127.0.0.1`) has no
-  ProxyCommand and is not covered. **Built**, tested by
-  `tests/door-proxy-reopen.bats` against a stub door whose forward is killed
-  between connections.
+  in the environment. **Built**, tested by `tests/door-proxy-reopen.bats`
+  against a stub door whose forward is killed between connections.
+- **The landed host reopens a dead door the same way.** The door host itself
+  (`ansible_host=127.0.0.1 ansible_port=<door port>`) is reached straight at
+  the forward's local port, with no ProxyCommand, so a forward that dies
+  mid-run still fails the connections to that one host. It gets the same
+  check-and-reopen before connecting: a ProxyCommand that checks the door the
+  way `door-proxy.sh` does and then connects to the local port itself.
+  **Designed, not built.**
 - AWS API is in the connect path. Island-mode or AWS-down means Tier 1 is
   down — same failure domain as enrollment, not worse.
 
