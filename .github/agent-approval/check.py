@@ -193,8 +193,13 @@ def api(path: str, token: str) -> list | dict:
     return out
 
 
-def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_token: str) -> Facts:
-    pr = api(f"/repos/{repo}/pulls/{number}", token)
+def read_pr(repo: str, number: str, token: str) -> dict:
+    return api(f"/repos/{repo}/pulls/{number}", token)
+
+
+def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_token: str,
+           pr: dict | None = None) -> Facts:
+    pr = pr or read_pr(repo, number, token)
     return Facts(
         pr_author=pr["user"]["login"],
         head=pr["head"]["sha"],
@@ -203,6 +208,15 @@ def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_to
         changed=[f["filename"] for f in api(f"/repos/{repo}/pulls/{number}/files", token)],
         team={m["login"] for m in api(f"/orgs/{org}/teams/{urllib.parse.quote(team_slug)}/members", team_token)},
     )
+
+
+def output(**values: str) -> None:
+    """Write step outputs for the workflow, which posts the commit status."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            for k, v in values.items():
+                fh.write(f"{k}={v.replace(chr(10), ' ')[:140]}\n")
 
 
 def summary(text: str) -> None:
@@ -219,35 +233,51 @@ def main() -> int:
         summary("agent-approval: not configured; supply the repository variable AGENT_APP_LOGIN. "
                 "The check fails closed.")
         return 2
+    repo = env.get("GITHUB_REPOSITORY", "")
+    app = env["AGENT_APP_LOGIN"]
     author = env.get("PR_AUTHOR", "")
-    if author and author != env["AGENT_APP_LOGIN"]:
-        # Decided from the event alone: no token is needed, so a pull request
-        # from a fork, whose runs get no secrets, is never held by this check.
-        summary(f"agent-approval: pass: not opened by {env['AGENT_APP_LOGIN']}; the rule does not apply")
+    pr = None
+    if not author and env.get("PR_NUMBER") and env.get("GITHUB_TOKEN"):
+        # A re-evaluation after a review carries no author in its event.
+        try:
+            pr = read_pr(repo, env["PR_NUMBER"], env["GITHUB_TOKEN"])
+        except ApiError as e:
+            summary(f"agent-approval: could not read the pull request: {e}. The check fails closed; re-run it.")
+            return 2
+        author = pr["user"]["login"]
+        output(head=pr["head"]["sha"])
+    if author and author != app:
+        # Decided from the author alone: no team token is needed, so a pull
+        # request from a fork, whose runs get no secrets, is never held.
+        summary(f"agent-approval: pass: not opened by {app}; the rule does not apply")
+        output(state="success", description=f"not opened by {app}")
         return 0
     missing = [k for k in ("AGENT_APPROVER_TEAM", "AGENT_APPROVAL_TOKEN") if not env.get(k)]
     if missing:
         summary(f"agent-approval: not configured; supply {', '.join(missing)} "
-                "(repository variables AGENT_APP_LOGIN and AGENT_APPROVER_TEAM, "
-                "secret AGENT_APPROVAL_TOKEN with read:org). The check fails closed.")
+                "(repository variable AGENT_APPROVER_TEAM, secret AGENT_APPROVAL_TOKEN with read:org). "
+                "The check fails closed.")
+        output(state="error", description="not configured")
         return 2
-    repo = env["GITHUB_REPOSITORY"]
     org = repo.split("/")[0]
     codeowners = Path(env.get("CODEOWNERS_FILE", "CODEOWNERS"))
     try:
         patterns = codeowners_patterns(codeowners.read_text(encoding="utf-8"))
     except OSError as e:
         summary(f"agent-approval: cannot read {codeowners}: {e}. The check fails closed.")
+        output(state="error", description="CODEOWNERS unreadable")
         return 2
     try:
         facts = gather(repo, env["PR_NUMBER"], org, env["AGENT_APPROVER_TEAM"],
-                       env["GITHUB_TOKEN"], env["AGENT_APPROVAL_TOKEN"])
+                       env["GITHUB_TOKEN"], env["AGENT_APPROVAL_TOKEN"], pr)
     except (ApiError, KeyError) as e:
         summary(f"agent-approval: could not read the pull request or the team: {e}. "
                 "The check fails closed; re-run it.")
+        output(state="error", description="API unreadable; re-run")
         return 2
-    v = decide(facts, env["AGENT_APP_LOGIN"], env["AGENT_APPROVER_TEAM"], patterns)
+    v = decide(facts, app, env["AGENT_APPROVER_TEAM"], patterns)
     summary(("agent-approval: pass: " if v.passed else "agent-approval: refused: ") + v.detail)
+    output(head=facts.head, state="success" if v.passed else "failure", description=v.detail)
     return 0 if v.passed else 1
 
 

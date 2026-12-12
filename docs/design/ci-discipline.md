@@ -281,7 +281,7 @@ Since 2 December 2026, GitHub blocks `pull_request_target` workflows in public r
 | Workflow file | What it reads from the pull request |
 |---|---|
 | `agent-references.yml` | the changed files, commit messages and commit author and committer, fetched as git objects. Built: `ops/ci/check-no-ai-commit-credit.sh` refuses a commit that names or credits an AI or bot (ADR 1334) |
-| `agent-approval.yml` | the author, reviews, commits and changed paths, and the approver team's members, from the API (ADR 1334). Designed: an owner adds it to the policy and makes it required; until then GitHub does not run it under `pull_request_target` |
+| `agent-approval.yml` | the author, reviews, commits and changed paths, and the approver team's members, from the API (ADR 1334). It runs from the default branch on `pull_request_target` and on `workflow_run` after `agent-approval-review.yml`, which a review wakes and which holds no permissions, and it posts the `agent-approval` commit status. Designed: an owner adds it to the policy and makes the status required; until then GitHub does not run it under `pull_request_target` |
 | `commit-identity.yml` | commit metadata and comments, from the API |
 | `contributor-trust.yml` | the author and the changed paths, from the API |
 | `credential-scan.yml` | the added commits, fetched as git objects and read by gitleaks |

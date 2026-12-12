@@ -5,43 +5,50 @@ name: agent-approval
 # from a member who is not an author or committer of its commits. The check is
 # .github/agent-approval/check.py; it reads the pull request, its reviews,
 # commits and files, and the team's members from the API, and CODEOWNERS from
-# the base branch. It never checks out or runs pull-request code.
+# the default branch. It never checks out or runs pull-request code.
+#
+# THE VERDICT COMES ONLY FROM THE DEFAULT BRANCH. Both triggers run this file
+# as it is on the default branch, never as a pull request has it:
+# `pull_request_target` (a push to the pull request) and `workflow_run` after
+# agent-approval-review.yml (a review). The job checks out the default branch
+# and posts the commit status `agent-approval` on the head it evaluated. The
+# job itself is named `evaluate`, so no job of a pull request's own workflow
+# run writes that status, and an edit a pull request makes to either file
+# changes nothing until it has merged. tests/test_agent_approval.py checks
+# these properties of both files.
 #
 # Configuration: repository variables AGENT_APP_LOGIN and AGENT_APPROVER_TEAM,
 # and the secret AGENT_APPROVAL_TOKEN, a token that holds read:org. Without
 # them the check fails closed and names what to supply. A pull request not
-# opened by the App is decided from the event alone and passes.
-#
-# Under pull_request_review GitHub runs this file as the pull request has it.
-# The App holds no workflows permission, and this file is a CODEOWNERS path,
-# so a change to it on the App's pull request needs a second approver.
+# opened by the App passes, decided from its author with no team token.
 
 on:
-  pull_request_target:  # zizmor: ignore[dangerous-triggers] runs this file and its script from the base branch; never checks out or runs pull-request code (W4)
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] runs this file and its script from the default branch; never checks out or runs pull-request code (W4)
     types: [opened, synchronize, reopened, ready_for_review]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
+  workflow_run:  # zizmor: ignore[dangerous-triggers] runs this file from the default branch; reads only the pull request number from the triggering run's event (W4)
+    workflows: [agent-approval-review]
+    types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: agent-approval-${{ github.event.pull_request.number }}
+  group: agent-approval-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  agent-approval:
-    name: agent-approval
+  evaluate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+      statuses: write   # to post the agent-approval commit status on the evaluated head
     steps:
-      - name: check out the base branch (the check as merged)
+      - name: check out the default branch (the check as merged)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .github/agent-approval
             CODEOWNERS
@@ -49,11 +56,42 @@ jobs:
           persist-credentials: false
 
       - name: decide
+        id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           AGENT_APP_LOGIN: ${{ vars.AGENT_APP_LOGIN }}
           AGENT_APPROVER_TEAM: ${{ vars.AGENT_APPROVER_TEAM }}
           AGENT_APPROVAL_TOKEN: ${{ secrets.AGENT_APPROVAL_TOKEN }}
-        run: python3 .github/agent-approval/check.py
+        run: |
+          set -uo pipefail
+          if [ -z "${PR_NUMBER}" ]; then
+            # A review on a pull request from a fork: GitHub lists no pull
+            # request for the run. Such a pull request is never the App's.
+            echo "agent-approval: no pull request in the event; nothing to evaluate"
+            exit 0
+          fi
+          [ -n "${PR_HEAD}" ] && echo "head=${PR_HEAD}" >> "$GITHUB_OUTPUT"
+          rc=0
+          python3 .github/agent-approval/check.py || rc=$?
+          echo "rc=${rc}" >> "$GITHUB_OUTPUT"
+
+      - name: post the agent-approval status
+        if: steps.decide.outputs.head != '' && steps.decide.outputs.state != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.decide.outputs.head }}
+          STATE: ${{ steps.decide.outputs.state }}
+          DESCRIPTION: ${{ steps.decide.outputs.description }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="${STATE}" -f context=agent-approval \
+            -f description="${DESCRIPTION}" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: fail the run when the check could not post a verdict
+        if: steps.decide.outputs.rc == '2' && steps.decide.outputs.state == ''
+        run: exit 1

@@ -1,0 +1,25 @@
+name: agent-approval-review
+
+# Wakes agent-approval.yml when a review is submitted, edited or dismissed, so
+# the approval check is re-evaluated after a review (ADR 1334). GitHub runs
+# this file as the pull request has it, so it decides nothing and writes
+# nothing: it has no permissions and no steps that read or post anything.
+# agent-approval.yml runs from the default branch on `workflow_run` and reads
+# nothing from this run but the fact that it happened and the pull request
+# number in the event.
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: agent-approval-review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: hand the review to agent-approval on the default branch
+        run: echo "review recorded; agent-approval re-evaluates from the default branch"

@@ -130,3 +130,65 @@ def test_the_apps_pull_request_without_a_token_fails_closed(monkeypatch, capsys)
     monkeypatch.setenv("AGENT_APPROVER_TEAM", TEAM)
     assert aa.main() == 2
     assert "AGENT_APPROVAL_TOKEN" in capsys.readouterr().out
+
+
+# ------------------------------------------------ the verdict comes only from the default branch
+#
+# A pull request can edit any workflow file it carries, and GitHub runs a
+# pull request's own copy of a workflow on `pull_request_review`. These tests
+# hold the properties that keep such an edit from changing the verdict: the
+# status is posted only by agent-approval.yml, which runs only on events that
+# use the default branch's copy, checks out only the default branch, and
+# reads nothing from the review relay but the pull request number.
+
+import re as _re
+
+import yaml as _yaml
+
+WF = ROOT / ".github/workflows"
+
+
+def _load(name):
+    doc = _yaml.safe_load((WF / name).read_text())
+    doc["on"] = doc.pop(True, doc.get("on"))  # YAML reads the key `on` as true
+    return doc
+
+
+def test_the_evaluator_runs_only_on_default_branch_events():
+    doc = _load("agent-approval.yml")
+    assert set(doc["on"]) == {"pull_request_target", "workflow_run"}
+    assert doc["on"]["workflow_run"]["workflows"] == ["agent-approval-review"]
+
+
+def test_the_evaluator_checks_out_only_the_default_branch():
+    doc = _load("agent-approval.yml")
+    refs = [s.get("with", {}).get("ref") for j in doc["jobs"].values() for s in j["steps"]
+            if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert refs == ["${{ github.event.repository.default_branch }}"]
+
+
+def test_the_evaluator_reads_only_the_pull_request_number_from_the_relay():
+    text = (WF / "agent-approval.yml").read_text()
+    uses = set(_re.findall(r"github\.event\.workflow_run\.[A-Za-z0-9_.\[\]]+", text))
+    assert uses == {"github.event.workflow_run.pull_requests[0].number"}
+
+
+def test_the_review_relay_has_no_permissions_and_posts_nothing():
+    doc = _load("agent-approval-review.yml")
+    assert set(doc["on"]) == {"pull_request_review"}
+    assert doc["permissions"] == {}
+    for job in doc["jobs"].values():
+        assert job["permissions"] == {}
+        assert job["name"] != "agent-approval"
+        for step in job["steps"]:
+            assert "uses" not in step
+            assert not _re.search(r"\b(gh|curl|wget)\b|statuses|GITHUB_TOKEN|secrets\.", step.get("run", ""))
+
+
+def test_only_the_evaluator_writes_the_agent_approval_status():
+    for path in sorted(WF.glob("*.y*ml")):
+        doc = _load(path.name)
+        for key, job in (doc.get("jobs") or {}).items():
+            assert key != "agent-approval" and job.get("name") != "agent-approval", path.name
+        if path.name != "agent-approval.yml":
+            assert "context=agent-approval" not in path.read_text(), path.name
