@@ -2,6 +2,19 @@
 
 Runs of `ops/netbird-loadtest/` for ADR 1303. Run 1 is step 2; run 2 is step 3; runs 3 to 6 and the 12-hour soak are step 4.
 
+## Data
+
+The runs' raw data (110 of the 111 files under `data/`) is kept in history, not in the tree, at
+commit [`57b1d097c0`](https://github.com/USAREUR-AF/goatcore/tree/57b1d097c002c904f54218fe77136e9d28730858/docs/measurements/netbird-load-test-2026-12/data).
+Only `data/soak-v085-pq-12h/report.md` is in the tree. Restore the rest, from the
+repository root, before running any rebuild command below:
+
+    git restore --source=57b1d097c002c904f54218fe77136e9d28730858 -- docs/measurements/netbird-load-test-2026-12/data
+
+Each rebuild command then prints the same output, byte for byte, as over the data in
+the tree before it moved. `git clean -fd -- docs/measurements/netbird-load-test-2026-12/data`
+removes the restored files again.
+
 ## Run 1: Rosenpass at 50 peers on the pinned version (2026-12-07)
 
 **Question.** Step 2 of ADR 1303: at 50 peers, does NetBird 0.71.4 with
@@ -27,7 +40,7 @@ Rosenpass off on the same hosts is the baseline.
 - **Message counts:** offers and answers come from the clients' own log lines, since the
   signal-server counts delivered messages but not attempts.
 
-Data for each run is in `data/run1-<run>/`. The overlay address column is dropped
+Data for each run is in `data/run1-<run>/` (restore it first: [Data](#data)). The overlay address column is dropped
 from `peers.tsv`. Rebuild the table with:
 
     ops/netbird-loadtest/report.py \
@@ -100,7 +113,7 @@ churn seed 1 gives the same 31 down-up, 34 roam and 21 restart events), with the
   so their journals give no send count. The signal-server's own counter of delivered
   messages is the count for this run; `report.py` now prints it for every run.
 
-Data is in `data/run2-v085-off/`. Rebuild the table, with run 1 beside it, with:
+Data is in `data/run2-v085-off/` ([Data](#data)). Rebuild the table, with run 1 beside it, with:
 
     ops/netbird-loadtest/report.py \
       baseline=docs/measurements/netbird-load-test-2026-12/data/run1-baseline,docs/measurements/netbird-load-test-2026-12/data/run1-baseline \
@@ -155,7 +168,7 @@ uplinks), with these changes:
   `signal-metrics-final.txt`: delivered, dropped because the target peer's outbound
   buffer was full (`outbound_full`), and addressed to a peer not connected (`notfound`).
 
-Data is in `data/run3-v085-pq-on/` and `data/run4-v085-pq-strict/`. Rebuild the
+Data is in `data/run3-v085-pq-on/` and `data/run4-v085-pq-strict/` ([Data](#data)). Rebuild the
 table, with run 2 beside it, with:
 
     ops/netbird-loadtest/report.py \
@@ -226,15 +239,15 @@ harness at `0a49263ad`), with these changes:
   (20 contiguous chunks, first line at `t0`; 1,696,974 lines against 1,563,462 in the
   end-of-run summary).
 
-Data is in `data/run5-v085-mixed/` and `data/soak-v085-pq-12h/`. Rebuild run 5's table with:
+Data is in `data/run5-v085-mixed/` and `data/soak-v085-pq-12h/` ([Data](#data)). Rebuild run 5's table with:
 
     ops/netbird-loadtest/report.py \
       mixed=docs/measurements/netbird-load-test-2026-12/data/run5-v085-mixed,docs/measurements/netbird-load-test-2026-12/data/run5-v085-mixed
 
 The soak's per-peer samples (`peers.tsv`, 60,450 rows) and stack samples (`stack.tsv`,
 6,309 rows) are not in this tree; `data/soak-v085-pq-12h/report.md` is the `report.py`
-table built from the full record, and the other files of the record are here as for the
-other runs.
+table built from the full record and stays in the tree; the other files of the record
+are restored with the other runs' data.
 
 **Results.**
 
@@ -275,7 +288,7 @@ other runs.
 
 **Method.** As run 3: the same harness commit (`ops/netbird-loadtest/`, from #2761), 50 NetBird 0.85.0 clients with `--pq-mlkem on`, the 2 Mbit/s uplinks, seed 1 churn, the v0.85.0 management build and NetBird relay 0.85.0. The one change is the signal-server image, built from this pull request's `signal-server/` (`stack-versions.tsv`). The run 2 and run 3 columns below come from their records in #2761.
 
-Data is in `data/run6-v085-pq-sigq/`. Rebuild the run 6 column with:
+Data is in `data/run6-v085-pq-sigq/` ([Data](#data)). Rebuild the run 6 column with:
 
     ops/netbird-loadtest/report.py \
       run6=docs/measurements/netbird-load-test-2026-12/data/run6-v085-pq-sigq,docs/measurements/netbird-load-test-2026-12/data/run6-v085-pq-sigq
