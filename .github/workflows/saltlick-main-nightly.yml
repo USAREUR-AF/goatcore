@@ -2,7 +2,7 @@
 #
 # saltlick, the peering directory, is released separately from goatcore. Pull requests
 # run tests/test_fed_directory_real.py against the saltlick release
-# ops/release/saltlick.pin names (ci.yml, job federation-directory-real). This run
+# ops/release/saltlick.pin names (federation-directory-real.yml). This run
 # builds saltlick's main instead, so a change there that the directory step does not
 # work with shows here before saltlick releases it.
 #

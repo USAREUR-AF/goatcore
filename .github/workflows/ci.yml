@@ -819,40 +819,6 @@ jobs:
       - name: every file this job read is in its input lists
         run: python3 ops/ci/job-reads.py check ops/ci/ansible-play-inputs.txt ops/ci/federation-job-inputs.txt
 
-  # The directory step against saltlick itself, at the release ops/release/saltlick.pin
-  # names, built from source (tests/test_fed_directory_real.py). saltlick is released
-  # separately; the other federation tests run the step against a stand-in.
-  federation-directory-real:
-    needs: changes
-    if: needs.changes.outputs.federation == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache: false
-      - name: deps
-        timeout-minutes: 5
-        run: |
-          command -v openssl
-          python3 -m pip install -q pytest cryptography
-      - name: the saltlick release is written in one place
-        run: python3 ops/ci/check-saltlick-pin.py
-      # The test builds saltlick with GOFLAGS=-mod=readonly and runs go mod verify.
-      - name: the directory step against the pinned saltlick
-        env:
-          GOAT_TEST_REQUIRE_SALTLICK: '1'
-        run: python3 -m pytest -q tests/test_fed_directory_real.py
-
   peering-forwarder:
     needs: changes
     if: needs.changes.outputs.peering == 'true'
@@ -1236,7 +1202,7 @@ jobs:
   # `needs`. docs/design/ci-discipline.md, "Merge queue".
   ci-result:
     if: always()
-    needs: [changes, rust-build, rust-test, go, python-and-ansible, rpi-dracut-tang, python-tests-shards, federation-standup-python, federation-directory-real, peering-forwarder, peering-host-firewall, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards, goat-zenoh-portal-test]
+    needs: [changes, rust-build, rust-test, go, python-and-ansible, rpi-dracut-tang, python-tests-shards, federation-standup-python, peering-forwarder, peering-host-firewall, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards, goat-zenoh-portal-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

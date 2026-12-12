@@ -1,5 +1,5 @@
 # The inputs of ci.yml's federation-standup-python job, with
-# ops/ci/ansible-play-inputs.txt, and of its federation-directory-real job.
+# ops/ci/ansible-play-inputs.txt.
 #
 # On a pull request, ci.yml's changes job runs the job only when the change
 # touches a path these lines match. One bash case pattern per line: an exact
@@ -24,6 +24,3 @@ crates/goatbuilder/src/federate/*
 crates/goat-federation/*
 .github/workflows/ci.yml
 ops/ci/job-reads.py
-ops/release/saltlick.pin
-ops/ci/check-saltlick-pin.py
-tests/test_fed_directory_real.py

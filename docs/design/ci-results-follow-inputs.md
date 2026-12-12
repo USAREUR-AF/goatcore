@@ -181,7 +181,6 @@ the same way, from its own diff, and a push to `main` runs all three.
 | Job | Runs on a pull request that changes |
 |---|---|
 | `federation-standup-python` (three shards) | `ops/federation/`, `ops/goatbuilder/endstate/`, `ops/errors/`, the four scripts its tests call (`with-aws`, `sync-slot-anchors.py`, `create-founder-identity.sh`, `join-node-clock-check.py`), the roles `goat-zenoh*`, `goat-peering-*`, `goat-fed-*` and `rollback-ledger`, the `peering-*.yml` plays, `crates/goatbuilder/src/federate/`, `crates/goat-federation/` |
-| `federation-directory-real` | the same paths as `federation-standup-python`, which include `ops/release/saltlick.pin`, `ops/ci/check-saltlick-pin.py` and `tests/test_fed_directory_real.py` |
 | `peering-forwarder` | the `goat-peering-*` and `rollback-ledger` roles, the `peering-*.yml` plays, `ops/ci/peering-fixtures*`, the peering and partner-file tests in `ops/ci/`, `ops/ci/fixtures/peering-forwarder*`, `ops/ci/docker-build-mirror-fallback.sh`, `ops/federation/validate-partners.py`, `crates/goatbuilder/src/federate/` |
 | `peering-host-firewall` | `ops/ansible/roles/goat-host-firewall/`, `ops/ci/test-host-firewall-role.sh`, `ops/ci/peering-fixtures*`, `ops/ci/docker-build-mirror-fallback.sh` |
 
