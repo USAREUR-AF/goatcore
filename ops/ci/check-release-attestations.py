@@ -253,8 +253,11 @@ def normalised(cond):
 
 def after_main_or_tag(cond):
     """For a condition that is MAIN_OR_TAG, or `(MAIN_OR_TAG) && <more>` with no
-    top-level || in <more>: <more> ('' for the first). Otherwise None."""
+    top-level || in <more>: <more> ('' for the first). Otherwise None, and for a
+    condition written as more than one ${{ }} expression."""
     s = normalised(cond)
+    if "${{" in s or "}}" in s:
+        return None
     if s == MAIN_OR_TAG:
         return ""
     head = f"({MAIN_OR_TAG}) && "

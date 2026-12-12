@@ -11,6 +11,8 @@ and retags the pinned digest. A push that changes only conf/ or init/ whose
 source build does not finish builds the layered image (the published image with
 those files copied over it) twice, and the build job publishes that image and
 no source build.
+Only a run on main or a tag retags or pushes; a run on any other branch builds
+and pushes nothing.
 
 ci-image.sh scope runs on a throwaway git repository for each kind of change (a
 stand-in docker answers the one label read pin makes); the job's step conditions
@@ -36,46 +38,69 @@ ENSURE = re.compile(r"^ops/postgres/spock/ci-image\.sh ensure \S+$")
 SOURCE_BUILD = "docker/build-push-action@"
 
 
-def evaluate(cond, event, scope, path="source", src="success", layered="skipped"):
+MAIN = "refs/heads/main"
+TAG = "refs/tags/postgres-spock/v1.2.3"
+BRANCH = "refs/heads/feature"
+
+
+def default_ref(event):
+    """The ref of a run: a pull request's merge ref, otherwise main."""
+    return "refs/pull/1/merge" if event == "pull_request" else MAIN
+
+
+def starts_with(text, prefix):
+    """GitHub's startsWith, which ignores case."""
+    return str(text).lower().startswith(str(prefix).lower())
+
+
+def evaluate(cond, event, scope, path="source", src="success", layered="skipped", ref=None):
     """A step's `if:` as GitHub evaluates it, for the comparisons this job uses.
     path is what the reproducible job compared; src and layered the outcomes
-    of its source and layered builds."""
+    of its source and layered builds; ref the run's github.ref."""
     if cond is None:
         return True
     values = {"github.event_name": event, "steps.img.outputs.scope": scope,
               "needs.reproducible.outputs.path": path, "steps.src.outcome": src,
-              "steps.layered.outcome": layered}
+              "steps.layered.outcome": layered, "github.ref": ref or default_ref(event)}
     unknown = set(re.findall(r"\b[a-z_]+(?:\.[a-z_]+)+\b", cond)) - set(values)
     if unknown:
         raise AssertionError(f"the build job's condition {cond!r} reads {sorted(unknown)}, which this test does not model")
     expr = re.sub(r"\b[a-z_]+(?:\.[a-z_]+)+\b", lambda m: repr(values[m.group(0)]), cond)
     expr = expr.replace("&&", " and ").replace("||", " or ")
-    return bool(eval(expr, {"__builtins__": {}}, {}))
+    expr = re.sub(r"\bstartsWith\(", "starts_with(", expr)
+    return bool(eval(expr, {"__builtins__": {}}, {"starts_with": starts_with}))
 
 
-def build_ran(event, scope, path):
+def build_ran(event, scope, path, ref=None):
     """The build job's steps that run, given what reproducible compared."""
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
     ran, layered = [], "skipped"
     for s in steps:
-        if evaluate(s.get("if"), event, scope, path=path, layered=layered):
+        if evaluate(s.get("if"), event, scope, path=path, layered=layered, ref=ref):
             ran.append(s)
             if s.get("id") == "layered":
                 layered = "success"
     return ran
 
 
-def paths(event, scope, path="source"):
+def paths(event, scope, path="source", ref=None):
     """Which of the two image paths the build job runs: ensure, source build."""
-    ran = build_ran(event, scope, path)
+    ran = build_ran(event, scope, path, ref=ref)
     ensure = any(ENSURE.match(str(s.get("run", "")).strip()) for s in ran)
     source = any(str(s.get("uses", "")).startswith(SOURCE_BUILD) and not (s.get("with") or {}).get("file") for s in ran)
     return ensure, source
 
 
-def publishes_layered(event, scope, path):
+def source_build_pushes(event, scope, ref=None):
+    """Whether the build job's source build runs and pushes, by its `if:` and `push:`."""
+    ran = build_ran(event, scope, "source", ref=ref)
+    build = [s for s in ran if str(s.get("uses", "")).startswith(SOURCE_BUILD) and not (s.get("with") or {}).get("file")]
+    return bool(build) and expr((build[0].get("with") or {}).get("push", False), event, scope, ref=ref)
+
+
+def publishes_layered(event, scope, path, ref=None):
     """Whether the build job pushes the layered image, and with which marks."""
-    ran = build_ran(event, scope, path)
+    ran = build_ran(event, scope, path, ref=ref)
     push = [s for s in ran if str(s.get("uses", "")).startswith(SOURCE_BUILD) and (s.get("with") or {}).get("file")]
     if not push:
         return None
@@ -83,16 +108,16 @@ def publishes_layered(event, scope, path):
     return push[0]["with"], marks
 
 
-def retags(event, scope):
+def retags(event, scope, ref=None):
     """Whether the build job retags the pinned digest instead of building."""
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
-    ran = [s for s in steps if evaluate(s.get("if"), event, scope)]
+    ran = [s for s in steps if evaluate(s.get("if"), event, scope, ref=ref)]
     return any("imagetools create" in str(s.get("run", "")) and "ci-image.txt" in str(s.get("run", "")) for s in ran)
 
 
-def expr(flag, event, scope):
+def expr(flag, event, scope, ref=None):
     m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", str(flag))
-    return evaluate(m.group(1), event, scope) if m else str(flag) == "true"
+    return evaluate(m.group(1), event, scope, ref=ref) if m else str(flag).lower() == "true"
 
 
 def reproducible_path(event, scope, src="success"):
@@ -221,6 +246,20 @@ def main():
         check(f"pull request, scope {scope}: no layered image", publishes_layered("pull_request", scope, "layered") is None)
     check("push, scope overlay, reproducible compared the sources: no layered image",
           publishes_layered("push", "overlay", "source") is None)
+    # Only a run on main or a tag pushes: a run on any other branch builds and pushes nothing.
+    for name, ref in (("main", MAIN), ("a tag", TAG)):
+        check(f"push on {name}, scope published: the pinned digest is retagged", retags("push", "published", ref=ref))
+        check(f"push on {name}, scope full: the source build pushes", source_build_pushes("push", "full", ref=ref))
+        check(f"push on {name}, scope overlay, reproducible compared layered: the layered image is pushed",
+              publishes_layered("push", "overlay", "layered", ref=ref) is not None)
+    for event in ("push", "workflow_dispatch"):
+        check(f"{event} on another branch, scope published: nothing retagged", not retags(event, "published", ref=BRANCH))
+        check(f"{event} on another branch, scope full: the source build runs and does not push",
+              paths(event, "full", ref=BRANCH) == (False, True) and not source_build_pushes(event, "full", ref=BRANCH))
+        check(f"{event} on another branch, scope overlay, reproducible compared layered: no layered image",
+              publishes_layered(event, "overlay", "layered", ref=BRANCH) is None)
+    for scope in ("overlay", "full"):
+        check(f"pull request, scope {scope}: the source build does not push", not source_build_pushes("pull_request", scope))
     if FAILS:
         print(f"{len(FAILS)} failed")
         return 1
