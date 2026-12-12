@@ -131,6 +131,8 @@ echo "the backfill"
 raw netbird "INSERT INTO goat_peer_provenance (peer_id, account_id, created_site) VALUES ('placed-at-a', 'acc', 'zagros');
   SET session_replication_role = replica;
   INSERT INTO peers VALUES ('old-key', 'acc'), ('old-user', 'acc'), ('no-event', 'acc'), ('placed-at-a', 'acc'), ('other-account', 'acc');"
+check "the events database is found before NetBird has made its table" "$(q netbird "$(read_sql 'keeps NetBird')")" t
+check "a database without NetBird's events table says so" "$(q netbird_events "$(read_sql 'events table is in')")" f
 raw netbird_events "CREATE TABLE events (id bigserial PRIMARY KEY, \"timestamp\" timestamptz, activity integer,
     initiator_id text, target_id text, account_id text, meta text);
   INSERT INTO events (\"timestamp\", activity, target_id, account_id) VALUES
@@ -143,6 +145,7 @@ raw netbird_events "CREATE TABLE events (id bigserial PRIMARY KEY, \"timestamp\"
     ('2026-02-05T00:00:00Z', 1, 'other-account', 'acc2');"
 
 check "the events database is found" "$(q netbird "$(read_sql 'keeps NetBird')")" t
+check "NetBird's events table is found" "$(q netbird_events "$(read_sql 'events table is in')")" t
 events=$(q netbird_events "$(read_sql 'activity store says')")
 write_sql=$(read_sql 'write a row')
 write_sql=${write_sql//"{{ spock_mesh_peer_provenance_events.stdout | trim }}"/$events}

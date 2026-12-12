@@ -194,6 +194,33 @@
   register: spock_mesh_peer_provenance_events_db
   changed_when: false
 
+# The database is made with the others when Postgres first starts; NetBird makes
+# its events table when its activity store first opens, so a site that has not
+# run NetBird yet (a joining node in its first pass with Spock) has the database
+# and no table.
+- name: "spock-mesh | [netbird] peer provenance: NetBird's events table is in netbird_events"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ spock_mesh_postgres_container }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - netbird_events
+      - -v
+      - "ON_ERROR_STOP=1"
+      - -tAc
+      - SELECT pg_catalog.to_regclass('public.events') IS NOT NULL;
+  register: spock_mesh_peer_provenance_events_table
+  changed_when: false
+  when: (spock_mesh_peer_provenance_events_db.stdout | trim) == 't'
+
 - name: "spock-mesh | [netbird] peer provenance: the peers this site's activity store says it enrolled"
   ansible.builtin.command:
     argv:
@@ -224,6 +251,7 @@
   when:
     - spock_mesh_peer_provenance_at_peers.results | rejectattr('stdout', 'equalto', 't') | list | length == 0
     - (spock_mesh_peer_provenance_events_db.stdout | trim) == 't'
+    - (spock_mesh_peer_provenance_events_table.stdout | default('') | trim) == 't'
 
 - name: "spock-mesh | [netbird] peer provenance: write a row for each placed peer that has none"
   ansible.builtin.command:
@@ -268,7 +296,10 @@
     msg: >-
       {% if (spock_mesh_peer_provenance_events_db.stdout | trim) != 't' %}This site has no netbird_events
       database, so no activity places its existing peers: they get no provenance row, and each returns
-      after a rebuild by enrolling again (ADR 1237 D4).{% else %}goat_peer_provenance is not yet at
+      after a rebuild by enrolling again (ADR 1237 D4).{% elif (spock_mesh_peer_provenance_events_table.stdout
+      | default('') | trim) != 't' %}NetBird has not made its events table in netbird_events here yet (its
+      activity store has not opened at this site), so no activity places a peer: the backfill runs on the
+      next run of spock-mesh-peering here after NetBird has started.{% else %}goat_peer_provenance is not yet at
       {{ spock_mesh_peer_provenance_at_peers.results | rejectattr('stdout', 'equalto', 't')
       | map(attribute='item.inventory_hostname') | join(', ') }}: the record trigger stays off and the
       backfill of this site's peers waits for the next run of spock-mesh-peering here, after those
