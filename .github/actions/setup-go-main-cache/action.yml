@@ -5,7 +5,9 @@ description: >-
   the Go release and a hash of every go.mod and go.sum in the repository, so every job on
   every ref asks for the same entry. Jobs restore only. The one saver is actions-cache.yml's
   `go` job on main (save: 'true'), which downloads and compiles every module first, so the
-  entry holds them all (docs/design/ci-discipline.md, "Actions cache").
+  entry holds them all (docs/design/ci-discipline.md, "Actions cache"). A job on a runner
+  or Go release that job does not save restores nothing; ops/ci/check-go-cache-savers.py
+  fails a pull request that adds one unless its UNCACHED table names it with the reason.
 
 inputs:
   go-version:

@@ -87,7 +87,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The Go releases the action's callers ask for.
+        # The releases the action's callers ask for on x64 Linux, except the
+        # jobs ops/ci/check-go-cache-savers.py lists as uncached on purpose; that
+        # check fails a pull request that adds a caller key with no saver.
         go: ['1.26.12', 'stable']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
