@@ -16,7 +16,10 @@ This test fails when:
      node_exporter_textfile_host_dir;
   2. a static systemd unit under a role's files/ names a
      /var/lib/node_exporter/ path in ReadWritePaths (a unit that sandboxes a
-     writer must be a template that takes the writer's directory).
+     writer must be a template that takes the writer's directory);
+  3. a role template or file (a writer script, for example) sets a
+     /var/lib/node_exporter/ path on a line that is not a comment and takes
+     no variable: no `{{ ... }}` and no `${VAR:-...}` fallback.
 
 Run: python3 ops/ansible/tests/textfile-dir/test_textfile_writers_share_dir.py
 Exit 0 = pass, 1 = fail.
@@ -24,6 +27,7 @@ Exit 0 = pass, 1 = fail.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 
 try:
@@ -61,11 +65,34 @@ def static_unit_paths() -> list[str]:
     return bad
 
 
+def _comment(line: str) -> bool:
+    return line.lstrip().startswith(("#", "//", ";", "{#"))
+
+
+def literal_script_paths() -> list[str]:
+    bad = []
+    for path in sorted(ROLES.glob("*/templates/**/*")) + sorted(ROLES.glob("*/files/**/*")):
+        if not path.is_file() or path.suffix in {".md", ".png", ".svg"}:
+            continue
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if LITERAL not in line or _comment(line):
+                continue
+            if "{{" in line or re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-", line):
+                continue
+            bad.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()}")
+    return bad
+
+
 def main() -> int:
     failures = 0
     for name, found in (
         ("role default with a literal textfile path", literal_defaults()),
         ("static unit with a literal textfile path", static_unit_paths()),
+        ("template or file with a literal textfile path", literal_script_paths()),
     ):
         for item in found:
             print(f"FAIL {name}: {item}")
