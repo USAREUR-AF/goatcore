@@ -348,7 +348,6 @@ mod tests {
     /// No spinner, no colour: the tests read return values, not the terminal.
     const QUIET: OutputContext = OutputContext {
         color: false,
-        stdout_is_tty: false,
         stderr_is_tty: false,
         ci: true,
     };

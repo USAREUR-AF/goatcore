@@ -38,12 +38,12 @@ pub const REQUIRE: &str = "ops/ansible/roles/goat-host-firewall/tasks/require.ym
 
 /// The fields of `_hf_input.host` read from the live host. They never change
 /// the ruleset or its hash, and the plan cannot read them, so it leaves them out.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub const LIVE_HOST_FIELDS: &[&str] =
     &["bridge_interfaces", "ephemeral_ports", "uplink_interfaces"];
 
 /// The top-level live fields of `_hf_input`, left out for the same reason.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub const LIVE_INPUT_FIELDS: &[&str] = &["must_reach", "listening_ss", "listening"];
 
 /// One host's entry in the plan.

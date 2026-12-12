@@ -19,7 +19,4 @@ pub const EXIT_PORTAL_SERVER_ERROR: i32 = 9;
 // `goat federate` exits with goat-federation's own codes 20 to 24
 // (`goat_federation::verbs::EXIT_FED_*`, docs/design/federation-package-spec.md).
 
-/// Listed in docs/design/goat-cli-error-codes.md; no goat command exits with it yet.
-#[allow(dead_code)]
-pub const EXIT_TIMEOUT: i32 = 124;
 pub const EXIT_SIGINT: i32 = 130;
