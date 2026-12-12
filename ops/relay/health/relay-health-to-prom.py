@@ -158,10 +158,19 @@ def main():
             # reason — carried for context, not alerted on.
             ar = deep.get("auth_reject")
             if isinstance(ar, dict):
-                for reason in ("expired_token", "ws_upgrade_timeout", "ws_handoff_eof"):
+                # The last five are the reasons a client without the relay
+                # secret produces (intrusion-and-probing-observability.md E8).
+                # A publisher that predates them omits the key; num(None)
+                # writes no sample rather than a false zero.
+                for reason in ("expired_token", "ws_upgrade_timeout", "ws_handoff_eof",
+                               "bad_signature", "bad_token", "malformed_frame",
+                               "ws_upgrade_failed", "tls_failed"):
                     metric(lines, "goat_relay_auth_reject_5m", num(ar.get(reason)),
                            {"relay": name, "reason": reason},
                            help_text="relay auth/handshake rejections in the last 5m of goat-relay logs, by reason")
+                metric(lines, "goat_relay_reject_sources_5m", num(ar.get("reject_sources")),
+                       {"relay": name},
+                       help_text="distinct source addresses with a rejected relay handshake in the last 5m")
                 for off in (ar.get("top_offenders") or []):
                     if isinstance(off, dict) and off.get("ip"):
                         metric(lines, "goat_relay_auth_reject_top_offender_5m", num(off.get("count")),
