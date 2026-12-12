@@ -71,10 +71,25 @@ No CI job runs MinIO today; every MinIO assertion runs at deploy time on a live 
 4. **Monitoring is ported, and guarded.** Scrape paths and metric names are re-pointed to
    RustFS's surface, and each storage alert gains an `absent()` companion so a renamed metric
    pages instead of going silent.
-5. **Migration is a copy over S3.** RustFS does not read MinIO's on-disk format. Each goatnet
-   moves by `mc mirror --preserve` (which carries per-object retention) into a new RustFS
-   deployment, then switches endpoints. The MinIO role stays deployable as the rollback until
-   every goatnet has moved; then it is removed with its pins.
+5. **Migration is a parallel run where the data expires, and a copy where it does not.** RustFS
+   does not read MinIO's on-disk format, so each goatnet gets a new RustFS deployment beside
+   MinIO (`roles/rustfs`, off unless the site sets `rustfs_enabled`).
+   - *Audit tier.* Audit objects expire after the bucket's retention period, so their history is
+     not copied. A second audit writer (stage 2 of `rustfs-cutover.yml`) sends every event
+     to RustFS while the first keeps writing to MinIO. When an event-level comparison of the two
+     stores shows RustFS holds everything MinIO holds, the readers move, then the MinIO writer
+     stops, and MinIO empties itself by its own lifecycle rules. The readers move first so that
+     each one is checked on RustFS while MinIO is still complete and a return is a change of
+     configuration ([operator page](../operations/object-store-migration.md)). This needs no second full copy of the
+     bucket on disk, never has a moment with no writer running, and leaves MinIO complete as the
+     rollback for everything written before the writer moved. The cost is that, until MinIO has
+     aged out, history older than the start of the parallel run is on MinIO only.
+   - *A bucket whose data does not expire* moves by a version-aware copy over S3 that re-applies
+     per-object retention and verifies bytes, then switches endpoints. `mc mirror --preserve` is
+     not used for this: it does not reproduce version history or delete markers.
+
+   The MinIO role stays deployable as the rollback until every goatnet has moved; then it is
+   removed with its pins.
 6. **Image:** Chainguard-first, per goat's supply-chain policy; otherwise the upstream image
    pinned by digest.
 
@@ -106,8 +121,21 @@ The work list, with file and line references, is [issue #47](https://github.com/
 
 These are open facts the conformance work settles. Each is listed on issue #47.
 
-- Health endpoint path and readiness semantics on RustFS 1.0.x.
-- Prometheus metrics: paths, names and auth mode.
+- Health endpoint path and readiness semantics on RustFS 1.0.x. *Settled for 1.0.6:* `/health`
+  answers 200 without credentials, and so do the `/minio/health/live` and `/minio/health/ready`
+  aliases. The server listens on IPv4 only, so a health check must use `127.0.0.1`, not
+  `localhost`.
+- Prometheus metrics: paths, names and auth mode. *Settled for 1.0.6:* there is no scrape
+  endpoint; `/minio/v2/metrics/cluster` answers 403. RustFS pushes OTLP. Decision 4 is still open.
 - Whether a Chainguard RustFS image exists; whether the published build enables the aws-lc-rs
   FIPS module.
 - Whether the external audit writer (`goat-audit-subscriber`) sends per-object retention headers.
+  *Settled:* it does not. Its one call is a plain `PutObject`, so the bucket's default retention
+  is the only lock a new audit object receives. `roles/rustfs` sets that default and its fixture
+  test checks that an object written without retention headers is locked.
+- `mc` against RustFS 1.0.6. *Settled by `roles/rustfs/tests/test-fixture.sh`:* every `mc` verb
+  the MinIO role's init script uses works unchanged (bucket with lock, default retention,
+  lifecycle import, quota, users, policies, `admin info`), and so do the verbs the FIFO evictor
+  uses. One difference: `mc cat` is refused for an identity whose policy grants only
+  `s3:GetObject` and `s3:ListBucket`, although a plain signed GET succeeds. The readers send
+  plain signed requests and are not affected.

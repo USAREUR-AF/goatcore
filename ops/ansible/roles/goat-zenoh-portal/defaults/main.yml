@@ -479,6 +479,28 @@ portal_mesh_site_scopes: []
 # MinIO user. (stethoscope already does this — see stethoscope_audit_access_key.)
 portal_audit_s3_endpoint: "http://{{ mesh_ip_a }}:9000"
 
+# -- Object store selection (ADR 1222) ----------------------------------------
+# Which object store the audit reader reads: minio (the default) or rustfs. It
+# is the one input that decides the reader's endpoint and storage CA mount, so
+# the two always change together. The secret name
+# (portal_audit_s3_secret_key_envvar, below) is not derived from it: goatbuilder
+# doctor and deploy-secrets-needed.py read that default in one shape only. A
+# site whose reader selects rustfs sets the name itself, to
+# <SITE>_RUSTFS_PORTAL_AUDIT_S3_SECRET_KEY, and the role refuses a reader that
+# selects rustfs with a name that lacks _RUSTFS_. A goatnet that has not
+# started its move leaves it unset and renders what it rendered before.
+# rustfs-cutover.yml is the only play that moves it
+# (docs/operations/object-store-migration.md).
+portal_audit_object_store: "minio"
+# The selected store's values, read from that store role's own variables in the
+# site's group_vars.
+portal_audit_store_tls_enabled: "{{ (rustfs_tls_enabled | default(false)) if portal_audit_object_store == 'rustfs' else (minio_tls_enabled | default(false)) }}"
+portal_audit_store_ca_src: "{{ (rustfs_tls_ca_src | default(minio_tls_ca_src)) if portal_audit_object_store == 'rustfs' else minio_tls_ca_src }}"
+portal_audit_store_client_ca_path: "{{ (rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt'))) if portal_audit_object_store == 'rustfs' else (minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+# The endpoint the reader is given is decided in templates/portal.env.j2: on
+# MinIO the certificate's name with storage TLS, else portal_audit_s3_endpoint
+# above; on RustFS rustfs_s3_endpoint.
+
 # Prometheus base URL for the swimlane's distinct-topic counts. Deriving that
 # number from a registry table written per observed message grows without bound
 # and produces a very large write-ahead log. The audit-subscriber already exports
@@ -649,7 +671,7 @@ portal_replay_bucket: "{{ audit_subscriber_replay_bucket | default('fabric-repla
 portal_replay_access_key: "goat-replay-read"
 portal_replay_secret_key_envvar: "{{ site_id | upper | replace('-', '_') }}_REPLAY_READ_SECRET"
 
-portal_audit_s3_ca_bundle: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
+portal_audit_s3_ca_bundle: "{{ portal_audit_store_client_ca_path }}"
 
 # Pod carriage (ADR 1251, docs/design/pod-carriage-and-provenance.md §7.1,
 # docs/operations/pod-carriage.md). The portal signs each pod's rule

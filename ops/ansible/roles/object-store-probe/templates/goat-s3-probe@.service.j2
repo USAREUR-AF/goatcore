@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Probe the %i object store (reachability, bucket settings, usage when due)
+Documentation=file://{{ object_store_probe_dir }}/probe.py
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ object_store_probe_dir }}/goat-s3-probe.sh %i
+# Exit 1 means a check failed. The output file carries the failure and the
+# alert rules page on it, so it is not a unit failure. Exit 3 (the probe could
+# not run) is.
+SuccessExitStatus=0 1
+# Ends a pass that hangs: the settings commands, plus two listings per
+# bucket when usage is due. probe.py checks its own listing deadline only
+# when a row arrives.
+TimeoutStartSec={{ (object_store_probe_command_timeout | int) * 12 + (object_store_probe_usage_timeout | int) * 2 * (object_store_probe_buckets | dict2items | map(attribute='value') | map('length') | max) }}

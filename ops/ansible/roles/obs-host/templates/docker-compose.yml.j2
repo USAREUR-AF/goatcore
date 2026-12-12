@@ -43,6 +43,11 @@ services:
       - --web.enable-lifecycle
 {% endif %}
       - --web.listen-address=:9090
+{% if obs_otlp_receiver_enabled | default(false) | bool %}
+      # OTLP metrics receiver at /api/v1/otlp/v1/metrics (role defaults).
+      # Prometheus v2 names it a feature flag; v3 uses --web.enable-otlp-receiver.
+      - --enable-feature=otlp-write-receiver
+{% endif %}
     volumes:
 {% if minio_tls_enabled | default(false) | bool %}
       - "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}:/storage-ca/ca.crt:ro"
@@ -54,6 +59,9 @@ services:
 {{ publish(9090) | trim("\n") }}
     networks:
       - obs
+{% if (obs_otlp_receiver_enabled | default(false) | bool) and (obs_otlp_receiver_network | default('') | length > 0) %}
+      - otlp-senders
+{% endif %}
     # Phase-2 obs services (MinIO / OpenObserve / OTel Collector) live in
     # separate compose projects on the same host. Prometheus reaches them
     # via `host.docker.internal:<port>` so scrape targets stay portable
@@ -263,5 +271,12 @@ services:
 volumes: {}
 
 networks:
+{% if (obs_otlp_receiver_enabled | default(false) | bool) and (obs_otlp_receiver_network | default('') | length > 0) %}
+  # The co-located object store's network (obs_otlp_receiver_network). It must
+  # exist before this stack starts: apply the rustfs role first.
+  otlp-senders:
+    name: {{ obs_otlp_receiver_network }}
+    external: true
+{% endif %}
   obs:
     name: obs

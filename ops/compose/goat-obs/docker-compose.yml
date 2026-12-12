@@ -51,6 +51,14 @@ services:
       - --storage.tsdb.retention.time=15d
       - --web.enable-lifecycle
       - --web.listen-address=:9090
+{% if obs_otlp_receiver_enabled | default(false) | bool %}
+      # OTLP metrics receiver at /api/v1/otlp/v1/metrics, for RustFS (ADR 1222).
+      # Prometheus v2 names it a feature flag; v3 uses --web.enable-otlp-receiver.
+      # It is a WRITE endpoint with no authentication on the same port as the
+      # query API: see docs/operations/object-store-monitoring.md before
+      # turning it on.
+      - --enable-feature=otlp-write-receiver
+{% endif %}
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 {% if minio_tls_enabled | default(false) | bool %}
@@ -70,6 +78,12 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - mgmt
+{% if (obs_otlp_receiver_enabled | default(false) | bool) and (obs_otlp_receiver_network | default('') | length > 0) %}
+      # The object store's own network, so RustFS can push to this container
+      # by name. Nothing is published on the host for it. The network must
+      # exist before this stack starts: apply the rustfs role first.
+      - otlp-senders
+{% endif %}
 
   node-exporter:
     image: prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706
@@ -515,3 +529,8 @@ networks:
   mgmt:
     name: mgmt
     external: true
+{% if (obs_otlp_receiver_enabled | default(false) | bool) and (obs_otlp_receiver_network | default('') | length > 0) %}
+  otlp-senders:
+    name: {{ obs_otlp_receiver_network }}
+    external: true
+{% endif %}

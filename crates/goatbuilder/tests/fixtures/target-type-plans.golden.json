@@ -22278,6 +22278,11 @@
       "detail": "time-health — fleet-pins: time-health is `absent: true` for gamma_hosts"
     },
     {
+      "name": "not-run",
+      "ok": true,
+      "detail": "rustfs — rustfs_enabled unset; the catalog default for rustfs is False"
+    },
+    {
       "name": "input",
       "ok": true,
       "detail": "environment=zagros  argument <environment>"
@@ -23965,6 +23970,11 @@
       "name": "not-run",
       "ok": true,
       "detail": "time-health — fleet-pins: time-health is `absent: true` for delta_hosts"
+    },
+    {
+      "name": "not-run",
+      "ok": true,
+      "detail": "rustfs — rustfs_enabled unset; the catalog default for rustfs is False"
     },
     {
       "name": "input",

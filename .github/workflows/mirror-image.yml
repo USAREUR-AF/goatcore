@@ -1,0 +1,183 @@
+name: mirror-image
+
+# Copy one third-party image into this organisation's registry, by digest.
+#
+# A site pulls RustFS (ADR 1222) from ghcr.io/<owner>/rustfs, not from the
+# registry of its maker: one registry login on a site host, no anonymous pull
+# limit, and an image that stays served for as long as a site pins it. The copy
+# is made here, with the repository's own short-lived token, never from a
+# laptop.
+#
+# Started by hand only. It takes a source image and the digest of its
+# multi-platform index, copies every platform with the digest preserved, reads
+# the copy back, and fails unless the digest of the copy equals the input and
+# both linux/arm64 and linux/amd64 are present. Then it scans the copy and
+# writes the source, the digest, the platforms and the actor to the job
+# summary. The pin in ops/pins/fleet-pins.yaml moves only after this run has
+# confirmed the digest (docs/operations/object-store-migration.md, "Mirror a
+# new RustFS release").
+#
+# A new package starts private. Set it public and connect it to this repository
+# by hand in the package's settings page; this workflow cannot.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Source image with no tag and no digest, for example docker.io/rustfs/rustfs"
+        required: true
+        type: string
+      digest:
+        description: "Digest of the multi-platform index: sha256: and 64 hex digits"
+        required: true
+        type: string
+
+# One copy of one image at a time. A second start for the same source waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.source }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Copy the image by digest and read it back
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE: ${{ inputs.source }}
+      DIGEST: ${{ inputs.digest }}
+      OWNER: ${{ github.repository_owner }}
+      ACTOR: ${{ github.actor }}
+      # The only images this workflow copies. Add a line to copy another one.
+      ALLOWED_SOURCES: |
+        docker.io/rustfs/rustfs
+    steps:
+      - name: Refuse a source that is not on the list, a tag, and a digest of the wrong shape
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$ALLOWED_SOURCES" | grep -qxF -- "$SOURCE"; then
+            echo "::error::source '$SOURCE' is not in ALLOWED_SOURCES of this workflow"
+            exit 1
+          fi
+          # The name alone: a tag can move, and a digest in the name would be a second input.
+          case "$SOURCE" in
+            *@*) echo "::error::give the digest in the digest input, not in the source"; exit 1 ;;
+          esac
+          case "${SOURCE##*/}" in
+            *:*) echo "::error::the source carries a tag; this workflow copies by digest only"; exit 1 ;;
+          esac
+          if ! printf '%s' "$DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$'; then
+            echo "::error::digest must be sha256: and 64 lower-case hex digits"
+            exit 1
+          fi
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "DEST=ghcr.io/${owner}/${SOURCE##*/}" >> "$GITHUB_ENV"
+
+      - name: Log in to the registry with the repository token
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The source digest is a multi-platform index with linux/arm64 and linux/amd64
+        run: |
+          set -euo pipefail
+          skopeo inspect --raw "docker://${SOURCE}@${DIGEST}" > "$RUNNER_TEMP/source-index.json"
+          got="sha256:$(sha256sum "$RUNNER_TEMP/source-index.json" | cut -d' ' -f1)"
+          [ "$got" = "$DIGEST" ] || { echo "::error::the source answered $got for $DIGEST"; exit 1; }
+          python3 - "$RUNNER_TEMP/source-index.json" <<'PY' > "$RUNNER_TEMP/platforms.txt"
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          if "manifests" not in doc:
+              sys.exit("the digest names one image, not a multi-platform index")
+          have = sorted({"%s/%s" % (m["platform"]["os"], m["platform"]["architecture"])
+                         for m in doc["manifests"] if m.get("platform", {}).get("os") not in (None, "unknown")})
+          missing = [p for p in ("linux/amd64", "linux/arm64") if p not in have]
+          if missing:
+              sys.exit("the index lacks " + ", ".join(missing))
+          print(" ".join(have))
+          PY
+          cat "$RUNNER_TEMP/platforms.txt"
+
+      - name: Copy every platform, with the digests preserved
+        run: |
+          set -euo pipefail
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://${SOURCE}@${DIGEST}" "docker://${DEST}@${DIGEST}"
+
+      - name: Read the copy back; its digest and its platforms equal the source
+        run: |
+          set -euo pipefail
+          skopeo inspect --raw "docker://${DEST}@${DIGEST}" > "$RUNNER_TEMP/dest-index.json"
+          got="sha256:$(sha256sum "$RUNNER_TEMP/dest-index.json" | cut -d' ' -f1)"
+          [ "$got" = "$DIGEST" ] || { echo "::error::the copy has the digest $got, not $DIGEST"; exit 1; }
+          cmp "$RUNNER_TEMP/source-index.json" "$RUNNER_TEMP/dest-index.json"
+          # Each platform image of the index can be read from the copy.
+          python3 -c 'import json,sys; print("\n".join(m["digest"] for m in json.load(open(sys.argv[1]))["manifests"]))' \
+            "$RUNNER_TEMP/dest-index.json" | while read -r child; do
+              skopeo inspect --raw "docker://${DEST}@${child}" > /dev/null
+            done
+
+      # Installed as the trivy-advisory workflow installs it: from the GitHub
+      # release, checked against a pinned digest.
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.75.0
+          TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+        run: |
+          set -euo pipefail
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$tarball"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$HOME/.local/bin" trivy
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Findings are reported, not judged, as in the weekly advisory scan: the
+      # decision to pin a release with a known finding is a person's. A scanner
+      # that cannot read the copy fails the run.
+      - name: Scan the copy for vulnerabilities
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for platform in linux/arm64 linux/amd64; do
+            trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --platform "$platform" \
+              --format json --output "$RUNNER_TEMP/trivy-${platform##*/}.json" "${DEST}@${DIGEST}"
+          done
+          python3 - "$RUNNER_TEMP" <<'PY' > "$RUNNER_TEMP/scan.txt"
+          import json, sys
+          for arch in ("arm64", "amd64"):
+              doc = json.load(open("%s/trivy-%s.json" % (sys.argv[1], arch)))
+              found = [v for r in doc.get("Results") or [] for v in r.get("Vulnerabilities") or []]
+              print("| linux/%s | %d | %d |" % (arch, sum(v["Severity"] == "CRITICAL" for v in found), sum(v["Severity"] == "HIGH" for v in found)))
+          PY
+          cat "$RUNNER_TEMP/scan.txt"
+
+      - name: Write the summary
+        run: |
+          {
+            echo "## Image mirrored by digest"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Source | \`${SOURCE}\` |"
+            echo "| Copy | \`${DEST}@${DIGEST}\` |"
+            echo "| Digest of the index, source and copy | \`${DIGEST}\` |"
+            echo "| Platforms | $(cat "$RUNNER_TEMP/platforms.txt") |"
+            echo "| Started by | ${ACTOR} |"
+            echo ""
+            echo "| Platform | CRITICAL | HIGH |"
+            echo "|---|---|---|"
+            cat "$RUNNER_TEMP/scan.txt"
+            echo ""
+            echo "A new package starts private. Set it public and connect it to this repository in the package's settings page. Then move the pin to the copy."
+          } >> "$GITHUB_STEP_SUMMARY"

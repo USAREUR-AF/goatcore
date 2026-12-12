@@ -1,0 +1,34 @@
+---
+galaxy_info:
+  role_name: rustfs_cutover
+  author: goat-maintainer
+  description: One-time move of a site's object store consumers from MinIO to RustFS (ADR 1222)
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+
+# Universal deploy-rollback ledger (ADR 1060). The cutover is forward-only:
+# after the first writer stops, RustFS holds events MinIO lacks, and rollback.sh
+# must refuse it.
+#
+# explicit: the row is written `pending` and is promoted only by the record
+# stage (tasks/record.yml), so a `deploy` row for rustfs-cutover means the
+# cutover finished. The dependency runs when a run with no --tags starts. A run
+# of one stage (--tags preflight, rollback, soak, or any other) skips it,
+# because the ledger tasks carry no tag; stage 2 and the record stage therefore
+# write the same row themselves, and the ledger appends nothing when its newest
+# row already names the ref.
+dependencies:
+  - role: rollback-ledger
+    when: rustfs_enabled | default(false) | bool
+    vars:
+      rollback_component: "{{ rustfs_cutover_ledger_component }}"
+      rollback_artifact_type: forward-only
+      rollback_reversible: false
+      rollback_ref: "{{ rustfs_cutover_ref }}"
+      rollback_promote_mode: explicit
+      rollback_restore_pointer: "No rollback after the first audit writer stops: RustFS then holds events MinIO lacks. Before that point: rustfs-cutover.yml --tags rollback (docs/operations/object-store-migration.md)"

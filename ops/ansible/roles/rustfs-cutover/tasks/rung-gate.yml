@@ -1,0 +1,20 @@
+---
+# The release ladder rule for a one-time step (ADR 1120): the lowest rung goes
+# first. ladder_gate.py judges image pins, and the cutover is not a pin, so the
+# play can only establish which rung this is. Above the lowest rung it refuses
+# unless the operator states the reason and who accepts it, the same two
+# values --skip-rung needs for a deploy. Both are written into the ledger row
+# (ladder_skip) and the record.
+- name: rung gate | above the lowest rung, the cutover needs a stated reason and an operator
+  ansible.builtin.assert:
+    that:
+      - not (cutover_above_lowest_rung | bool) or cutover_ladder_skip | length > 0
+    fail_msg: >-
+      GB-373 ladder: {{ cutover_ladder.message | default('this site is above the lowest rung') }}
+      A one-time cutover goes to the lowest rung first, and this play cannot read
+      the rung below to confirm that its cutover finished and its soak was clean.
+      Confirm it yourself (the rung's cutover.json and soak.jsonl, and its
+      deployment log entry), then pass both
+      -e rustfs_cutover_skip_rung_reason="<what you confirmed, with its reference>"
+      and -e rustfs_cutover_skip_rung_ack="<operator>". Nothing was changed.
+    quiet: true

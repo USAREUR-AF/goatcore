@@ -1,0 +1,15 @@
+---
+# Pending declaration under ADR 0859/1060. This is not a deployment receipt.
+service: object-store-probe
+artifact_type: image
+hosts: []
+history:
+  - sha: 9dc099d7951b
+    image: "cgr.dev/chainguard/minio-client:latest-dev@sha256:9dc099d7951b8e1b257042713a3b1bfbf231fb21dc60455c6c349a29d2b42ad9"
+    pr: null
+    merged_at: null
+    summary: >-
+      First pin: the Chainguard minio-client index (amd64 and arm64) the minio,
+      rustfs and audit-fifo-evict roles already pin. Measured on an amd64 lab
+      VM against MinIO and RustFS 1.0.6 over TLS: every probe command returns
+      the same JSON shape from both stores.

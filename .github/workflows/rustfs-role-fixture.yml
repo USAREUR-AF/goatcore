@@ -1,0 +1,92 @@
+name: rustfs-role-fixture
+
+# The object store move from MinIO to RustFS (ADR 1222), in two jobs.
+#
+# fixture: the RustFS role does what the audit tier needs, with the images the
+# role pins: the server starts as the role runs it, the init script is
+# idempotent, an object written with no retention headers is locked by the
+# bucket default, each per-service identity can do its job and nothing more,
+# and a locked version is refused. It runs twice: plain HTTP, then the role's
+# native TLS rendering with a throwaway CA. Uses no secret: the fixture
+# generates its credentials.
+#
+# plays: the three steps of the move parse with RustFS on and off; a goatnet
+# that has not started its move renders every consumer byte for byte as the
+# base branch does; and the cutover and retirement stages keep their order and
+# their refusals against a stand-in host. No container and no host.
+on:
+  pull_request:
+    paths:
+      - 'ops/ansible/roles/rustfs/**'
+      - 'ops/ansible/roles/rustfs-cutover/**'
+      - 'ops/ansible/roles/minio-retire/**'
+      - 'ops/ansible/roles/audit-subscriber/**'
+      - 'ops/ansible/roles/goat-zenoh-portal/**'
+      - 'ops/ansible/roles/audit-fifo-evict/**'
+      - 'ops/ansible/roles/rollback-ledger/**'
+      - 'ops/ansible/tasks/object-store-selector-guard.yml'
+      - 'ops/ansible/filter_plugins/object_store_cutover.py'
+      - 'ops/ansible/rustfs-bootstrap.yml'
+      - 'ops/ansible/rustfs-cutover.yml'
+      - 'ops/ansible/minio-retire.yml'
+      - 'ops/ansible/tests/object-store-selectors/**'
+      - 'tests/ansible_filter_plugins/test_object_store_cutover.py'
+      - 'ops/release/ladder_gate.py'
+      - 'ops/minio/policies/audit-evict.json'
+      - '.github/workflows/rustfs-role-fixture.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustfs-role-fixture-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: render the role's templates, start the store, check its behaviour
+        run: ops/ansible/roles/rustfs/tests/test-fixture.sh
+      - name: the same checks with the role's native TLS
+        env:
+          FIXTURE_TLS: "1"
+        run: ops/ansible/roles/rustfs/tests/test-fixture.sh
+
+  plays:
+    runs-on: ubuntu-24.04
+    # The stage test runs 124 plays against the stand-in host, and several wait
+    # out real stop and settle windows. On a hosted runner a 30-minute limit
+    # stopped it with six of its hosts still to run.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The render comparison reads the consumer roles of the base branch.
+          fetch-depth: 0
+      - name: install ansible-core
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/python" -m pip install -q 'ansible-core>=2.16,<2.21'
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+      - name: install the ansible collections the roles use
+        timeout-minutes: 8
+        run: ops/ci/ansible-collections.sh install
+      - name: the cutover judgements, with fixed inputs
+        run: python3 tests/ansible_filter_plugins/test_object_store_cutover.py
+      - name: the comparison of two stores by audit event, against the stand-in host
+        run: python3 ops/ansible/roles/rustfs-cutover/tests/test_audit_store_diff.py
+      - name: the plays and roles parse with RustFS on and off
+        run: |
+          ops/ansible/roles/rustfs/tests/syntax-check.sh
+          ops/ansible/roles/rustfs-cutover/tests/syntax-check.sh
+          ops/ansible/roles/minio-retire/tests/syntax-check.sh
+      - name: with the selectors at their default, every consumer renders as the base branch does
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: ops/ansible/tests/object-store-selectors/run.sh --base "origin/$BASE_REF"
+      - name: the cutover and retirement stages against a stand-in host
+        run: ops/ansible/roles/rustfs-cutover/tests/test-stages.sh

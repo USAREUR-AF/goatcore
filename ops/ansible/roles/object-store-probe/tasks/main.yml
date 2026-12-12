@@ -1,0 +1,20 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# object-store-probe: see defaults/main.yml for why this service exists.
+#
+# The probe runs only on a site that opted in to the store move
+# (object_store_probe_enabled, which follows rustfs_enabled by default). A site
+# that never opted in keeps exactly what it had: no probe, no timer, no new
+# series, so the store-neutral rules (rules/object-store.yml) stay silent there.
+
+- name: The probe is off on this site
+  ansible.builtin.debug:
+    msg: >-
+      object-store-probe: off on {{ inventory_hostname }}. It follows the
+      RustFS opt-in (rustfs_enabled); set object_store_probe_enabled: true to
+      probe a MinIO-only site. Nothing was installed or changed.
+  when: not (object_store_probe_enabled | bool)
+
+- name: Install and run the probe
+  ansible.builtin.include_tasks: probe.yml
+  when: object_store_probe_enabled | bool

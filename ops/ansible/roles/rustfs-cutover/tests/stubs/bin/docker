@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""A stand-in `docker` for the cutover tests. It answers the calls the
+rustfs-cutover and minio-retire roles make, from world.json, and records each
+call. It starts nothing."""
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import world as W  # noqa: E402
+
+args = sys.argv[1:]
+world = W.load()
+world["calls"].append({"cwd": os.getcwd(), "argv": args})
+v = world["vars"]
+CWD = os.path.realpath(os.getcwd())
+
+
+def here(directory):
+    return CWD == os.path.realpath(directory)
+
+
+def done(out="", rc=0):
+    W.save(world)
+    if out:
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    sys.exit(rc)
+
+
+def which_store():
+    if here(v["minio_compose_dir"]):
+        return "minio", v["minio_endpoint"]
+    if here(v["rustfs_compose_dir"]):
+        return "rustfs", v["rustfs_endpoint"]
+    done("stub docker: unknown compose dir %s" % CWD, 2)
+    return None, None  # not reached: done() exits
+
+
+def listing(store, endpoint):
+    """The newest object of the writer prefix: now, when a running writer stores
+    to this store; else the time the last writer flushed."""
+    s = world["stores"][store]
+    # world.freeze names a store whose writers store nothing new (a writer that hangs).
+    when = time.time() - 2 if (W.writers_to(world, endpoint) and world.get("freeze") != store) else s["last_flush"]
+    rows = [{"status": "success", "type": "file", "lastModified": W.stamp(s["last_flush"] - 86400), "size": 10, "key": "2026/12/04/00/old.ndjson"},
+            {"status": "success", "type": "file", "lastModified": W.stamp(when), "size": 11, "key": "2026/12/05/00/new.ndjson"}]
+    # Objects a test put in the store, or a copy wrote: {key: {mtime, body}}.
+    rows += [{"status": "success", "type": "file", "lastModified": W.stamp(o["mtime"]), "size": len(o["body"].encode()), "key": k}
+             for k, o in sorted(s.get("objects", {}).items())]
+    return "\n".join(json.dumps(r) for r in rows)
+
+
+# The bodies of the two objects every listing shows: 10 and 11 bytes, one event
+# each, the same in both stores.
+BODIES = {"2026/12/04/00/old.ndjson": '{"o":123}\n', "2026/12/05/00/new.ndjson": '{"n":1234}\n'}
+
+
+if args[:1] == ["inspect"]:
+    fmt, name = args[2], args[3]
+    c = world["containers"].get(name)
+    if c is None:
+        done("Error: No such object: %s" % name, 1)
+    table = {
+        "{{.Config.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.StartedAt}}":
+            "%s %s %s %s %s" % (c["image"], c["status"], c["health"], c["restarts"], c["started_at"]),
+        "{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}": "%s %s %s" % (c["status"], c["restarts"], c["started_at"]),
+        "{{range .Mounts}}{{.Source}}={{.Destination}} {{end}}": " ".join(c["mounts"]),
+        "{{.State.Status}} {{.State.StartedAt}}": "%s %s" % (c["status"], c["started_at"]),
+        "{{.State.Status}} {{.State.ExitCode}}": "%s %s" % (c["status"], c["exit_code"]),
+        "{{.State.Status}}": c["status"],
+        "{{.Name}}{{range .Config.Env}}{{println}}{{.}}{{end}}": "/%s\n%s" % (name, "\n".join("%s=%s" % kv for kv in sorted(c["env"].items()))),
+        "{{.Config.Image}} {{.Image}}": "%s sha256:%s" % (c["image"], "e" * 64),
+    }
+    one = re.match(r'^\{\{if \.State\.Running\}\}\{\{range \.Config\.Env\}\}\{\{if eq \(index \(split \. "="\) 0\) "([A-Z0-9_]+)"\}\}', fmt)
+    if one:
+        # The value of one named variable of a running container, as the plays read it.
+        done(c["env"].get(one.group(1), "") if c["status"] == "running" else "")
+    if fmt not in table:
+        done("stub docker: unknown inspect format %r" % fmt, 2)
+    done(table[fmt])
+
+if args[:2] == ["ps", "-q"]:
+    done("\n".join(n for n, c in sorted(world["containers"].items()) if c["status"] == "running"))
+
+if args[:2] == ["compose", "run"]:
+    store, endpoint = which_store()
+    mc = args[args.index("mc-init") + 1:]
+    mc = [a for a in mc if a != "--json"]
+    s = world["stores"][store]
+    if mc[:2] == ["quota", "info"]:
+        q = s["quota_gib"].get(mc[2].split("/", 1)[1])
+        done("Bucket `%s` has hard quota of %s GiB" % (mc[2], q) if q else "Bucket `%s` has no quota" % mc[2])
+    if mc[:2] == ["du", "--versions"]:
+        done(json.dumps({"prefix": mc[2], "size": s["du_bytes"].get(mc[2].split("/", 1)[1], 0), "status": "success"}))
+    if mc[:3] == ["retention", "info", "--default"]:
+        done(s["retention"], 0 if s["retention"] else 1)
+    if mc[:2] == ["retention", "info"]:
+        # As the real client: a listing key is relative to the listed prefix, and
+        # an object that does not exist is a `failure` row with exit status 0.
+        rows = [r for r in map(json.loads, listing(store, endpoint).splitlines())
+                if mc[2].startswith("local/") and mc[2].endswith("/%s/%s" % (v["prefix"], r["key"]))]
+        if not rows:
+            done(json.dumps({"mode": "", "until": "0001-01-01T00:00:00Z", "urlpath": mc[2], "status": "failure",
+                             "error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}}))
+        import datetime
+        wrote = datetime.datetime.strptime(rows[0]["lastModified"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+        until = wrote + datetime.timedelta(days=s["object_lock_days"])
+        done(json.dumps({"status": "success", "mode": "GOVERNANCE", "until": until.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}) if s["object_lock_days"] else json.dumps({"status": "success", "mode": "", "until": ""}))
+    if mc[:2] == ["version", "info"]:
+        done(s["versioning"])
+    if mc[:3] == ["ilm", "rule", "export"]:
+        done(s["lifecycle"], 0 if s["lifecycle"] else 1)
+    if mc[:2] == ["ls", "--recursive"]:
+        done(listing(store, endpoint))
+    if mc[:1] == ["cat"]:
+        out = ""
+        for target in mc[1:]:
+            key = target.split("/%s/" % v["prefix"], 1)[1]
+            if key in s.get("objects", {}):
+                out += s["objects"][key]["body"]
+            elif key in BODIES:
+                out += BODIES[key]
+            else:
+                done("mc: <ERROR> Unable to read from `%s`. Object does not exist." % target, 1)
+        W.save(world)
+        sys.stdout.write(out)
+        sys.exit(0)
+    if mc[:3] == ["cp", "--recursive", "/copy/"]:
+        # As the real client with a read-only mount: every file under the mount
+        # becomes a new object under the target prefix. Nothing is overwritten
+        # here because the caller never copies a key the store holds.
+        source = args[args.index("-v") + 1].split(":")[0]
+        # The copied events stay private: no file or directory of the spool is
+        # open to other users. The mc image's own user (65532) cannot read such
+        # a spool (lab VM, 2026-12-06), so the copy must run as root.
+        for root, _, files in os.walk(source):
+            for path in [root] + [os.path.join(root, n) for n in files]:
+                if os.stat(path).st_mode & 0o007:
+                    done("stub docker: the copy spool is open to other users: %s" % path, 3)
+        if args[args.index("-u") + 1:args.index("-u") + 2] != ["0"] if "-u" in args else True:
+            done("mc: <ERROR> Unable to read from /copy/: permission denied (the copy does not run as root)", 1)
+        for root, _, files in os.walk(source):
+            for name in files:
+                full = os.path.join(root, name)
+                key = os.path.relpath(full, source)
+                if key in s.setdefault("objects", {}) or key in BODIES:
+                    done("stub docker: copy would overwrite %s" % key, 3)
+                with open(full, encoding="utf-8") as fh:
+                    s["objects"][key] = {"mtime": time.time(), "body": fh.read()}
+        done(json.dumps({"status": "success"}))
+    if mc[:1] == ["find"]:
+        done(world["stores"][store].get("find_newer", ""))
+    done("stub docker: unknown mc call %r" % mc, 2)
+
+if args[:2] == ["compose", "down"]:
+    for name, d in ((v["second_container"], v["second_compose_dir"]), ("minio", v["minio_compose_dir"])):
+        if here(d):
+            world["containers"].pop(name, None)
+            done()
+    done("stub docker: compose down in unknown dir %s" % CWD, 2)
+
+if args[:1] == ["exec"]:
+    if args[1] == "-u":
+        args = args[:1] + args[3:]
+    c = world["containers"].get(args[1])
+    if c is None or c["status"] != "running":
+        done("Error: container %s is not running" % args[1], 1)
+    if args[2] == "printenv":
+        # The writer and portal images hold no printenv (lab run, 2026-12-05).
+        done('OCI runtime exec failed: exec: "printenv": executable file not found in $PATH', 127)
+    if "healthcheck" in args:
+        done("", 0 if c.get("healthy", True) else 1)
+    if args[1] == "postgres-a" and args[2] == "psql":
+        # roles/ory/files/ory-site-is-hub.sh: a kratos database with no Spock is one site.
+        if "SELECT to_regclass('spock.local_node') IS NULL" in args:
+            done("t")
+    done("stub docker: unknown exec %r" % args, 2)
+
+if args[:1] == ["logs"]:
+    c = world["containers"].get(args[-1])
+    done(c["log"] if c else "", 0 if c else 1)
+
+if args[:1] == ["stop"]:
+    name = args[-1]
+    c = world["containers"][name]
+    # Only a stop with SIGINT and a limit of at least 60 s lets the writer store its last batch.
+    graceful = "--signal" in args and args[args.index("--signal") + 1] == "INT" and int(args[args.index("--time") + 1]) >= 60
+    for store, endpoint in (("minio", v["minio_endpoint"]), ("rustfs", v["rustfs_endpoint"])):
+        if c["env"].get("AUDIT_SUBSCRIBER_S3_ENDPOINT") == endpoint and graceful and not c.get("fail_last_batch"):
+            world["stores"][store]["last_flush"] = time.time() + 1
+    c["status"], c["exit_code"] = "exited", (0 if graceful else 137)
+    # world.freeze_on_stop: from this stop on, the writers of that store store nothing new.
+    if world.get("freeze_on_stop"):
+        world["freeze"] = world.pop("freeze_on_stop")
+    if c.get("fail_last_batch"):
+        c["log"] += "WARN batch upload failed\n"
+    done(name)
+
+if args[:1] == ["start"]:
+    world["containers"][args[1]]["status"] = "running"
+    world["containers"][args[1]]["started_at"] = W.stamp()
+    done(args[1])
+
+# The portal image asked for its schema version (portal-installer.yml). world.
+# portal_no_install_sql: an image built before the installer, which prints its usage.
+if args[:4] == ["run", "--rm", "--network", "none"] and args[5:7] == ["install-sql", "--schema-version"]:
+    if world.get("portal_no_install_sql"):
+        done("usage: goat-zenoh-portal [serve]", 2)
+    done("12")
+
+if args[:1] == ["stats"]:
+    done(world.get("rustfs_mem_percent", "12.50%"))
+
+if args[:2] == ["kill", "--signal"]:
+    done()
+
+done("stub docker: unknown call %r" % args, 2)

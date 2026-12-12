@@ -236,6 +236,34 @@ obs_grafana_dashboards_exclude: []
 
 obs_rule_files_exclude: []
 
+# -- OTLP metrics receiver (ADR 1222) -----------------------------------------
+# RustFS has no scrape route; it pushes OTLP. When true, Prometheus starts with
+# its OTLP receiver (POST /api/v1/otlp/v1/metrics on the same port as the query
+# API) and accepts late samples within obs_otlp_out_of_order_window.
+#
+# OFF BY DEFAULT, and read this first: the receiver is a WRITE endpoint with no
+# authentication. Whoever can reach port 9090 can add series. This role
+# publishes 9090 on loopback and the mesh address, and the expose guard admits
+# it only from the mesh interface and loopback, so with the receiver on, every
+# mesh peer that may reach this host can push. docs/operations/
+# object-store-monitoring.md states what that allows and what the rules do
+# about it (no rule depends on a pushed series alone).
+obs_otlp_receiver_enabled: false
+obs_otlp_out_of_order_window: 30m
+# Resource attributes copied onto every pushed series as labels (needs
+# Prometheus v2.55 or later; the pin above is v2.55.0, and v2.54.1 refuses
+# the block). RustFS sets `store` and `site` through OTEL_RESOURCE_ATTRIBUTES
+# (roles/rustfs), so a pushed series carries store, site, service_version,
+# job and instance. Without promotion they exist only on target_info.
+obs_otlp_promote_resource_attributes:
+  - service.version
+  - store
+  - site
+# A Docker network of another compose project on THIS host that Prometheus
+# joins, so a co-located RustFS reaches it by container name with nothing
+# published for it. Empty when the store is on another host.
+obs_otlp_receiver_network: ""
+
 obs_rule_files:
   # Unattended-boot health: locked LUKS volume, Tang quorum lost, Tang
   # server down, boot ordering cycle. Safe everywhere: series exist only on
@@ -295,6 +323,19 @@ obs_rule_files:
   # over series that simply do not exist on a goatnet without an evictor, and
   # tests/audit-fifo-evict.test.yml proves silence on empty input.
   - audit-fifo-evict.yml
+  # Store-neutral object store rules (ADR 1222): they read the goat_s3_*
+  # series the object-store-probe role writes, and `up` of the audit writers,
+  # so they work on MinIO and on RustFS. They replace the bucket rules that
+  # read minio_* series. Passes the fitness test: the guards for an absent
+  # series fire only for a series that was present within 24 hours, or for a
+  # writer target that carries a `store` label, and
+  # tests/object-store.test.yml requires silence on a site with neither.
+  - object-store.yml
+  # Native RustFS metrics as a SECOND source beside the probe (they arrive
+  # only where obs_otlp_receiver_enabled is true and the rustfs role pushes).
+  # Every rule compares with the probe or guards the push; none fires where
+  # the native series never existed (tests/object-store-native.test.yml).
+  - object-store-native.yml
   # Signal-plane amplification: peers retrying sessions to peers that are not
   # there. Added and it is the THIRD file to arrive here for the
   # identical reason — the rules were written, reviewed and merged, and were

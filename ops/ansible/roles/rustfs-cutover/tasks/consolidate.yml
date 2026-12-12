@@ -1,0 +1,233 @@
+---
+# Stage 6. The site returns to one writer under the standard names: the main
+# writer (container audit-subscriber, its own state directory, its metrics
+# port) starts again, now storing to RustFS, and only when it is shown to
+# store does the second writer stop. Make before break again: for about one
+# batch interval both writers store to RustFS, so those events are there twice
+# and none is missing.
+#
+# Without this stage the only writer would keep the temporary names, and the
+# scrape job, the alert rules, the log shipper's tail path and the pinned
+# deploy path (deploy-component.sh audit-subscriber) would all point at a
+# writer that is stopped.
+
+- name: consolidate | rung
+  ansible.builtin.import_tasks: rung-gate.yml
+
+- name: consolidate | not yet
+  ansible.builtin.debug:
+    msg: "The first writer has not been stopped on this host (stage 5); stage 6 has nothing to do."
+  when: not (cutover_first_writer_stopped | bool)
+
+- name: consolidate | already done
+  ansible.builtin.debug:
+    msg: "The record shows the site consolidated on one writer at {{ cutover_stages.consolidate.completed_at | default('') }}."
+  when: cutover_consolidated | bool
+
+- name: consolidate | one writer under the standard names
+  when:
+    - cutover_first_writer_stopped | bool
+    - not (cutover_consolidated | bool)
+  block:
+    - name: consolidate | preflight
+      ansible.builtin.include_tasks:
+        file: preflight.yml
+        apply: {tags: [consolidate]}
+      when: not (cutover_preflight_passed | default(false) | bool)
+
+    - name: consolidate | probe the second writer
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [consolidate]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+    # A run killed after it removed the second writer and before it recorded
+    # the stage leaves the main writer storing to RustFS and no second writer.
+    # The main writer is then the working writer, and this run finishes the
+    # stage: it checks the main writer below and stops nothing.
+    - name: consolidate | the store the main writer names
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{{ rustfs_cutover_env_format | replace('@NAME@', 'AUDIT_SUBSCRIBER_S3_ENDPOINT') }}", "{{ rustfs_cutover_first_writer_container }}"]
+      register: _consolidate_main_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: consolidate | did an earlier run already hand over to the main writer?
+      ansible.builtin.set_fact:
+        cutover_second_status_at_start: "{{ cutover_probe.status }}"
+        cutover_consolidate_resuming: >-
+          {{ cutover_probe.status != 'running'
+             and (_consolidate_main_before.stdout | default('') | trim | regex_replace('/+$', '')) == (rustfs_s3_endpoint | regex_replace('/+$', '')) }}
+
+    - name: consolidate | say that this run finishes an interrupted stage
+      ansible.builtin.debug:
+        msg: >-
+          The second writer is {{ cutover_probe.status }} and the main writer already stores to
+          RustFS: the second writer was removed by an earlier run of this stage, which did
+          not record it. This run checks the main writer and finishes the stage. It stops nothing.
+      when: cutover_consolidate_resuming | bool
+
+    - name: consolidate | the second writer is still the working writer
+      ansible.builtin.assert:
+        that:
+          - cutover_probe.status == 'running'
+          - cutover_probe.fresh | bool
+        fail_msg: >-
+          The second writer is {{ cutover_probe.status }} and its newest RustFS object is
+          {{ cutover_probe.newest | to_json }}. The site has NO working audit writer. Start it
+          (`docker start {{ rustfs_cutover_second_writer_container }}`) and read its log before
+          anything else.
+        quiet: true
+      when: not (cutover_consolidate_resuming | bool)
+
+    - name: consolidate | start the main writer on RustFS
+      ansible.builtin.include_role:
+        name: audit-subscriber
+        apply: {tags: [consolidate]}
+      vars:
+        audit_subscriber_object_store: rustfs
+        object_store_guard_moving: true
+        # Given explicitly: a site that sets these literally in its group_vars
+        # (the MinIO endpoint and the MinIO credential names) would otherwise
+        # start the main writer against MinIO again.
+        audit_subscriber_s3_endpoint: "{{ rustfs_s3_endpoint }}"
+        audit_subscriber_s3_access_key_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"
+        audit_subscriber_s3_secret_key_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_SUBSCRIBER_S3_SECRET_KEY"
+        audit_subscriber_apply_lifecycle: false
+
+    - name: consolidate | wait for the main writer's first stored batch
+      ansible.builtin.uri:
+        url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        return_content: true
+        timeout: 10
+      register: _consolidate_upload
+      until: >-
+        _consolidate_upload.status | default(0) == 200
+        and ((_consolidate_upload.content | audit_writer_counters).uploaded | default(0, true) | int) > 0
+      retries: "{{ ((rustfs_cutover_fresh_object_seconds | int) // 10) + 1 }}"
+      delay: 10
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: consolidate | the main writer's endpoint and counters
+      ansible.builtin.command:
+        # docker inspect, not `docker exec ... printenv`: the image holds no printenv.
+        argv:
+          - docker
+          - inspect
+          - --format
+          - !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "AUDIT_SUBSCRIBER_S3_ENDPOINT"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
+          - "{{ rustfs_cutover_first_writer_container }}"
+      register: _consolidate_env
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: consolidate | probe the main writer
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [consolidate]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+    # The second writer is stopped only after this passes. If it fails, both
+    # the second writer and the record are as they were.
+    - name: consolidate | the main writer stores to RustFS with no error and no drop
+      ansible.builtin.assert:
+        that:
+          - (_consolidate_env.stdout | default('') | trim | regex_replace('/+$', '')) == (rustfs_s3_endpoint | regex_replace('/+$', ''))
+          - cutover_probe.status == 'running'
+          - cutover_probe.counters.uploaded is not none and cutover_probe.counters.uploaded | int > 0
+          - cutover_probe.counters.write_errors | default(0, true) | int == 0
+          - cutover_probe.counters.drops | default(0, true) | int == 0
+        fail_msg: >-
+          The main writer does not store to RustFS cleanly: endpoint
+          "{{ _consolidate_env.stdout | default('') | trim }}", {{ cutover_probe | to_json }}. The
+          second writer was NOT stopped and is still the working writer. Read
+          `docker logs --tail 40 {{ rustfs_cutover_first_writer_container }}`.
+        quiet: true
+
+    - name: consolidate | keep the main writer's probe
+      ansible.builtin.set_fact:
+        cutover_main_probe: "{{ cutover_probe }}"
+
+    - name: consolidate | stop the second writer
+      ansible.builtin.include_tasks:
+        file: stop-writer.yml
+        apply: {tags: [consolidate]}
+      vars:
+        stop_container: "{{ rustfs_cutover_second_writer_container }}"
+      when: not (cutover_consolidate_resuming | bool)
+
+    # With no second writer to stop, the main writer must store an object after
+    # this moment: that alone shows it is the working writer.
+    - name: consolidate | the second writer was already gone
+      ansible.builtin.set_fact:
+        cutover_stop:
+          container: "{{ rustfs_cutover_second_writer_container }}"
+          status: "{{ cutover_second_status_at_start }}"
+          started_epoch: "{{ '%s' | strftime | int }}"
+          started_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+          ended_epoch: "{{ '%s' | strftime | int }}"
+          removed_by_an_earlier_run: true
+      when: cutover_consolidate_resuming | bool
+
+    # Both writers store under one prefix now, and the stopped writer stores its
+    # last batch during the stop. Only an object stored after the stopped writer
+    # has exited shows that the main writer stores (lab run, 2026-12-05).
+    - name: consolidate | wait for a main-writer object newer than the stop
+      ansible.builtin.command:
+        argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, --json, ls, --recursive, "local/{{ rustfs_cutover_bucket }}/{{ rustfs_cutover_writer_prefix }}/"]
+        chdir: "{{ rustfs_cutover_rustfs_compose_dir }}"
+      register: _consolidate_ls
+      until: >-
+        _consolidate_ls.rc == 0
+        and ((_consolidate_ls.stdout | object_store_newest_object).epoch | default(0) | int) > (cutover_stop.ended_epoch | int)
+      retries: "{{ ((rustfs_cutover_fresh_object_seconds | int) // 15) + 1 }}"
+      delay: 15
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: consolidate | the main writer is the working writer
+      ansible.builtin.assert:
+        that:
+          - ((_consolidate_ls.stdout | default('') | object_store_newest_object).epoch | default(0) | int) > (cutover_stop.ended_epoch | int)
+        fail_msg: >-
+          No RustFS object is newer than the stop of the second writer
+          ({{ cutover_stop.started_at }}). The site may have NO working audit writer. Start
+          the second writer again now: `docker start {{ rustfs_cutover_second_writer_container }}`.
+          Then read the main writer's log.
+        quiet: true
+
+    # Remove the second writer's container so that nothing starts it again. Its
+    # state directory and local tail stay: they are evidence of the overlap.
+    - name: consolidate | remove the second writer's container
+      ansible.builtin.command:
+        argv: [docker, compose, down]
+        chdir: "{{ rustfs_cutover_second_writer_compose_dir }}"
+      changed_when: true
+
+    - name: consolidate | record the stage
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [consolidate]}
+      vars:
+        cutover_patch:
+          stages:
+            consolidate:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              main_writer: "{{ cutover_main_probe }}"
+              second_writer_stop: "{{ cutover_stop }}"
+              both_on_rustfs_from: "{{ cutover_main_probe.started_at }}"
+              both_on_rustfs_until: "{{ 'not recorded: an earlier run stopped the second writer and was killed' if cutover_consolidate_resuming | bool else cutover_stop.started_at }}"
+              second_writer_kept: ["{{ rustfs_cutover_second_writer_state_dir }}", "{{ rustfs_cutover_second_writer_tail_dir }}"]
+
+    - name: consolidate | mark the stage for the rest of this run
+      ansible.builtin.set_fact:
+        cutover_consolidated: true

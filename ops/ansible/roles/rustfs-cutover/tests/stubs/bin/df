@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+# Stand-in for GNU `df -B1 --output=size,avail <mount>`, from world.json.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import world as W
+fs = W.load()["fs"]
+print(" 1B-blocks   Avail\n%d %d" % (fs["total"], fs["avail"]))

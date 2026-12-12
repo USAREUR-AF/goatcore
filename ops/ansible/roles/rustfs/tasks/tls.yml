@@ -1,0 +1,114 @@
+---
+# Native TLS for RustFS (ADR 1222), staged the way the minio role stages its
+# own (roles/minio/tasks/tls.yml): the leaf is verified against the site CA and
+# the service name on the controller before anything reaches the host.
+#
+# RustFS reads its pair from RUSTFS_TLS_PATH under fixed names, rustfs_cert.pem
+# and rustfs_key.pem. It exits at start on the MinIO names (public.crt,
+# private.key), so the names below are not a choice.
+
+- name: Validate RustFS TLS inputs
+  ansible.builtin.assert:
+    that:
+      - rustfs_service_host is match('^[A-Za-z0-9][A-Za-z0-9.-]+$')
+      - rustfs_tls_cert_src | length > 0
+      - rustfs_tls_key_src | length > 0
+      - rustfs_tls_ca_src | length > 0
+      - rustfs_s3_endpoint == 'https://' ~ rustfs_service_host ~ ':' ~ (rustfs_api_port | string)
+    fail_msg: >-
+      Native RustFS TLS requires one explicit service name (rustfs_service_host),
+      a certificate, key and CA issued by the organization (rustfs_tls_cert_src,
+      rustfs_tls_key_src, rustfs_tls_ca_src), and rustfs_s3_endpoint equal to
+      https://<rustfs_service_host>:<rustfs_api_port>. Nothing was changed.
+
+- name: Verify the RustFS certificate against the organization root and service name
+  ansible.builtin.command:
+    argv: [openssl, verify, -purpose, sslserver, -CAfile, "{{ rustfs_tls_ca_src }}", -verify_hostname, "{{ rustfs_service_host }}", "{{ rustfs_tls_cert_src }}"]
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Verify the RustFS private key matches the leaf certificate
+  ansible.builtin.shell: |
+    set -eu
+    cert_public=$(openssl x509 -in "$CERT_FILE" -pubkey -noout)
+    key_public=$(openssl pkey -in "$KEY_FILE" -pubout)
+    test "$cert_public" = "$key_public"
+  environment:
+    CERT_FILE: "{{ rustfs_tls_cert_src }}"
+    KEY_FILE: "{{ rustfs_tls_key_src }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  no_log: true
+
+# The storage CA file on the host is shared: the MinIO clients on this host
+# verify MinIO against it. RustFS takes a leaf from the same CA (ADR 1222), so
+# the file is installed only where it is absent, and a file that differs from
+# rustfs_tls_ca_src stops the play. Replacing it would break every HTTPS client
+# of the live MinIO.
+- name: Read the storage CA this play was given
+  ansible.builtin.stat:
+    path: "{{ rustfs_tls_ca_src }}"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: _rustfs_ca_src_stat
+
+- name: Read the storage CA host clients already trust
+  ansible.builtin.stat:
+    path: "{{ rustfs_client_ca_path }}"
+    checksum_algorithm: sha256
+  register: _rustfs_ca_host_stat
+
+- name: Refuse a storage CA that differs from the one host clients already trust
+  ansible.builtin.assert:
+    that:
+      - _rustfs_ca_src_stat.stat.exists
+      - not _rustfs_ca_host_stat.stat.exists
+        or _rustfs_ca_host_stat.stat.checksum == _rustfs_ca_src_stat.stat.checksum
+    fail_msg: >-
+      {{ rustfs_client_ca_path }} exists on this host and differs from
+      rustfs_tls_ca_src. The clients of the live MinIO verify it against that
+      file, so this role does not replace it. Issue the RustFS certificate from
+      the same storage CA as MinIO, or set rustfs_client_ca_path to a separate
+      file and give each RustFS consumer that path. Nothing was changed.
+    quiet: true
+
+- name: Create the protected RustFS TLS directory
+  ansible.builtin.file:
+    path: "{{ rustfs_tls_dir }}"
+    state: directory
+    owner: "{{ rustfs_uid }}"
+    group: "{{ rustfs_gid }}"
+    mode: "0750"
+
+- name: Install the RustFS leaf, key and trust bundle under the names RustFS reads
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ rustfs_tls_dir }}/{{ item.name }}"
+    owner: "{{ rustfs_uid }}"
+    group: "{{ rustfs_gid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: "{{ rustfs_tls_cert_src }}", name: rustfs_cert.pem, mode: '0644'}
+    - {src: "{{ rustfs_tls_key_src }}", name: rustfs_key.pem, mode: '0600'}
+    - {src: "{{ rustfs_tls_ca_src }}", name: ca.crt, mode: '0644'}
+  loop_control:
+    label: "{{ item.name }}"
+  register: _rustfs_tls_material
+  diff: false
+  no_log: true
+
+- name: Prepare the public storage trust directory
+  ansible.builtin.file:
+    path: "{{ rustfs_client_ca_path | dirname }}"
+    state: directory
+    mode: '0755'
+
+- name: Install the public storage CA for host clients where it is absent
+  ansible.builtin.copy:
+    src: "{{ rustfs_tls_ca_src }}"
+    dest: "{{ rustfs_client_ca_path }}"
+    mode: '0644'
+  when: not _rustfs_ca_host_stat.stat.exists

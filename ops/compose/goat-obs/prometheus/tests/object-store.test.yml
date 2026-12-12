@@ -1,0 +1,640 @@
+# promtool unit tests for rules/object-store.yml (ADR 1222).
+#
+#   promtool test rules ops/compose/goat-obs/prometheus/tests/object-store.test.yml
+#
+# What is pinned here: every rule fires on its fault, stays quiet on a healthy
+# store, and each guard fires when a rule's input is absent or stale. A rule
+# with no input reports no problem, so the absent cases are the point.
+#
+# Most cases assert on ALERTS{alertstate="firing"}: that checks the alert, its
+# labels and that nothing else fires, without restating every annotation. The
+# two paging rules an operator meets first (ObjectStoreDown, AuditWriterDown)
+# also pin their full annotation text.
+#
+# Series are written every 1m. The fixture `healthy` block below is repeated
+# in the cases that need a quiet background.
+rule_files:
+  - ../rules/object-store.yml
+
+evaluation_interval: 1m
+
+tests:
+
+  # ------------------------------------------------------------- healthy --
+  - name: healthy probe on both stores, both writers up, nothing fires
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x120'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x120'
+      # A timestamp that advances 60 s a minute from t=0 is never stale.
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x120'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_usage_interval_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '3600x120'
+      - series: 'goat_s3_bucket_usage_interval_seconds{store="minio",bucket="audit-integrity"}'
+        values: '3600x120'
+      - series: 'goat_s3_probe_check_success{store="rustfs",bucket="audit-integrity",check="quota"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '500+1x120'
+      - series: 'goat_s3_bucket_versions{store="rustfs",bucket="audit-integrity"}'
+        values: '50+1x120'
+      - series: 'goat_s3_bucket_delete_markers{store="rustfs",bucket="audit-integrity"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1000x120'
+      - series: 'goat_s3_bucket_quota_configured{store="rustfs",bucket="audit-integrity"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_quota_expected{store="rustfs",bucket="audit-integrity"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_default_retention_days{store="rustfs",bucket="audit-integrity"}'
+        values: '30x120'
+      - series: 'goat_s3_bucket_default_retention_expected_days{store="rustfs",bucket="audit-integrity"}'
+        values: '30x120'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="audit-integrity",mode="governance"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="audit-integrity",mode="compliance"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="audit-integrity",mode="none"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="audit-integrity",mode="governance"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="audit-integrity",mode="compliance"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="audit-integrity",mode="none"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_lifecycle_rules{store="rustfs",bucket="audit-integrity"}'
+        values: '2x120'
+      - series: 'goat_s3_bucket_lifecycle_expected{store="rustfs",bucket="audit-integrity"}'
+        values: '1x120'
+      # A bucket with no quota, no lock and no lifecycle, and none declared.
+      - series: 'goat_s3_bucket_quota_configured{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="scratch"}'
+        values: '900x120'
+      - series: 'goat_s3_bucket_quota_expected{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_days{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_expected_days{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="scratch",mode="none"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="scratch",mode="none"}'
+        values: '1x120'
+      - series: 'goat_s3_bucket_lifecycle_rules{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'goat_s3_bucket_lifecycle_expected{store="rustfs",bucket="scratch"}'
+        values: '0x120'
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303",store="minio"}'
+        values: '1x120'
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber-rustfs:9304",store="rustfs"}'
+        values: '1x120'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS
+        eval_time: 119m
+        exp_samples: []
+
+  # ----------------------------------------------------- never installed --
+  - name: a site with no probe, no store label and no writer stays quiet
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter",instance="host:9100"}'
+        values: '1x120'
+      # A writer scraped the old way, with no store label.
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303"}'
+        values: '1x120'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 119m
+        exp_samples: []
+
+  # ---------------------------------------------------------- store down --
+  - name: ObjectStoreDown fires after 5 minutes, per store, and clears
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x10 0x10 1x10'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x30'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x30'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x30'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x30'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x30'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x30'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x30'
+    alert_rule_test:
+      # Down from t=11m. for: 5m is not yet met at 15m.
+      - eval_time: 15m
+        alertname: ObjectStoreDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ObjectStoreDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: object-store
+              store: rustfs
+            exp_annotations:
+              summary: "object store rustfs does not answer a signed request"
+              description: |
+                The probe's signed request to the rustfs store has
+                failed for 5 minutes. The audit writer for this store is dropping
+                batches now (no on-disk spool).
+
+                Triage:
+                  - Which reason is 1:
+                    `goat_s3_probe_failure{store="rustfs"} == 1`
+                    tls = the certificate does not verify against the site CA;
+                    auth = the probe identity is refused; network = no answer.
+                  - `docker ps --filter name=rustfs` and
+                    `docker logs --tail 30 rustfs`.
+                  - `journalctl -u goat-s3-probe@rustfs -n 20`.
+                Runbook: docs/operations/object-store-monitoring.md#objectstoredown
+      - eval_time: 22m
+        alertname: ObjectStoreDown
+        exp_alerts: []
+    promql_expr_test:
+      # Nothing else fires while one store is down: the checks are skipped,
+      # not reported as failed settings.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 18m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreDown",alertstate="firing",component="object-store",severity="critical",store="rustfs"}'
+            value: 1
+
+  # --------------------------------------------------------- probe stale --
+  - name: ObjectStoreProbeStale fires when the timestamp stops advancing
+    interval: 1m
+    input_series:
+      # Runs to t=10m, then the file stays and the timestamp freezes at 600.
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x10 600x30'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x40'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x40'
+    promql_expr_test:
+      # Frozen at 600 s. Over 180 s old from t=14m; for: 5m met at 19m.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 18m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 19m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreProbeStale",alertstate="firing",component="object-store",severity="critical",store="rustfs"}'
+            value: 1
+
+  # -------------------------------------------------------- probe absent --
+  - name: ObjectStoreProbeAbsent fires for the store whose series disappear
+    interval: 1m
+    input_series:
+      # rustfs output is deleted after t=20m (the series end). minio stays.
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x20'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x20'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '990x20'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1000x20'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x20'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x60'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x60'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x60'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x60'
+    promql_expr_test:
+      # Last sample 20m, 5m lookback: absent from 26m. for: 10m met at 36m.
+      - expr: ALERTS{alertname="ObjectStoreProbeAbsent",alertstate="firing"}
+        eval_time: 34m
+        exp_samples: []
+      - expr: ALERTS{alertname="ObjectStoreProbeAbsent",alertstate="firing"}
+        eval_time: 37m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreProbeAbsent",alertstate="firing",component="object-store",severity="critical",store="rustfs"}'
+            value: 1
+      # The quota rule had a bucket at 99% and is now silent: the reason the
+      # guard exists.
+      - expr: ALERTS{alertname=~"ObjectStoreBucketQuota.*",alertstate="firing"}
+        eval_time: 50m
+        exp_samples: []
+
+  # ------------------------------------------------------- probe missing --
+  - name: ObjectStoreProbeMissing fires for a writer whose store has no probe
+    interval: 1m
+    input_series:
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber-rustfs:9304",store="rustfs"}'
+        values: '1x40'
+      # minio has a probe and a writer: quiet for minio.
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303",store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x40'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreProbeMissing",alertstate="firing",component="object-store",severity="critical",store="rustfs"}'
+            value: 1
+
+  # -------------------------------------------------------- check failing --
+  - name: a setting the probe cannot read fires ObjectStoreCheckFailing, not a false "missing"
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x40'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x40'
+      # The quota read fails from the start: the value series are absent.
+      - series: 'goat_s3_probe_check_success{store="rustfs",bucket="audit-integrity",check="quota"}'
+        values: '0x40'
+      - series: 'goat_s3_probe_check_success{store="rustfs",bucket="audit-integrity",check="lifecycle"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_quota_expected{store="rustfs",bucket="audit-integrity"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '990x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreCheckFailing",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity",check="quota"}'
+            value: 1
+
+  # --------------------------------------------------------------- quota --
+  - name: quota warning at 85 percent after 30m, critical at 95 percent after 15m
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x120'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x120'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x120'
+      # 84% to t=9m, 86% from 10m, 96% from 60m.
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '840x9 860x49 960x60'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1000x120'
+      # The same bucket name on the other store, half full: must stay quiet,
+      # and must not break the division (matching is on store and bucket).
+      - series: 'goat_s3_bucket_bytes{store="minio",bucket="audit-integrity"}'
+        values: '500x120'
+      - series: 'goat_s3_bucket_quota_bytes{store="minio",bucket="audit-integrity"}'
+        values: '1000x120'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x120'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x120'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x120'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 39m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 41m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreBucketQuotaHigh",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity"}'
+            value: 1
+      - expr: ALERTS{alertname="ObjectStoreBucketQuotaCritical",alertstate="firing"}
+        eval_time: 74m
+        exp_samples: []
+      - expr: ALERTS{alertname="ObjectStoreBucketQuotaCritical",alertstate="firing"}
+        eval_time: 76m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreBucketQuotaCritical",alertstate="firing",component="object-store",severity="critical",store="rustfs",bucket="audit-integrity"}'
+            value: 1
+
+  - name: quota removed, the quota rules lose their input and ObjectStoreBucketQuotaMissing says so
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x60'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x60'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x60'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x60'
+      # A bucket at 99%, and the quota is cleared at t=10m.
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '990x60'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1000x9 0x50'
+      - series: 'goat_s3_bucket_quota_configured{store="rustfs",bucket="audit-integrity"}'
+        values: '1x9 0x50'
+      - series: 'goat_s3_bucket_quota_expected{store="rustfs",bucket="audit-integrity"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 24m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 26m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreBucketQuotaMissing",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity"}'
+            value: 1
+
+  # ----------------------------------------------------------- retention --
+  - name: default retention removed, shortened, or changed in mode
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="a"}'
+        values: '0+60x40'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x40'
+      # Bucket a: retention removed at t=5m (days 0, mode none).
+      - series: 'goat_s3_bucket_default_retention_days{store="rustfs",bucket="a"}'
+        values: '30x4 0x35'
+      - series: 'goat_s3_bucket_default_retention_expected_days{store="rustfs",bucket="a"}'
+        values: '30x40'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="a",mode="governance"}'
+        values: '1x4 0x35'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="a",mode="none"}'
+        values: '0x4 1x35'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="a",mode="governance"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="a",mode="none"}'
+        values: '0x40'
+      # Bucket b: days right, mode changed from compliance to governance.
+      - series: 'goat_s3_bucket_default_retention_days{store="rustfs",bucket="b"}'
+        values: '90x40'
+      - series: 'goat_s3_bucket_default_retention_expected_days{store="rustfs",bucket="b"}'
+        values: '90x40'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="b",mode="governance"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="b",mode="compliance"}'
+        values: '0x40'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="b",mode="compliance"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="b",mode="governance"}'
+        values: '0x40'
+      # Bucket c: as declared. Quiet.
+      - series: 'goat_s3_bucket_default_retention_days{store="rustfs",bucket="c"}'
+        values: '30x40'
+      - series: 'goat_s3_bucket_default_retention_expected_days{store="rustfs",bucket="c"}'
+        values: '30x40'
+      - series: 'goat_s3_bucket_default_retention_mode{store="rustfs",bucket="c",mode="governance"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_default_retention_expected_mode{store="rustfs",bucket="c",mode="governance"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: count by (alertname, bucket) (ALERTS{alertstate="firing"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{alertname="ObjectStoreRetentionDrift",bucket="b"}'
+            value: 1
+      - expr: count by (alertname, bucket) (ALERTS{alertstate="firing"})
+        eval_time: 21m
+        exp_samples:
+          - labels: '{alertname="ObjectStoreRetentionDrift",bucket="a"}'
+            value: 1
+          - labels: '{alertname="ObjectStoreRetentionDrift",bucket="b"}'
+            value: 1
+
+  # ----------------------------------------------------------- lifecycle --
+  - name: lifecycle removed fires after 15m, only where the site declares one
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x40'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_lifecycle_rules{store="minio",bucket="audit-integrity"}'
+        values: '2x4 0x35'
+      - series: 'goat_s3_bucket_lifecycle_expected{store="minio",bucket="audit-integrity"}'
+        values: '1x40'
+      - series: 'goat_s3_bucket_lifecycle_rules{store="minio",bucket="scratch"}'
+        values: '0x40'
+      - series: 'goat_s3_bucket_lifecycle_expected{store="minio",bucket="scratch"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 19m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 21m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreLifecycleMissing",alertstate="firing",component="object-store",severity="warning",store="minio",bucket="audit-integrity"}'
+            value: 1
+
+  # --------------------------------------------------------------- usage --
+  - name: usage listing stops, ObjectStoreUsageStale fires after 2.5 intervals plus 15m
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x240'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x240'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x240'
+      # Last listing at t=10m (600 s); the old value is still written.
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x10 600x230'
+      - series: 'goat_s3_bucket_usage_interval_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '3600x240'
+      # A site that lists every 15 minutes: its bucket goes stale sooner.
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="telemetry-otlp"}'
+        values: '0+60x10 600x230'
+      - series: 'goat_s3_bucket_usage_interval_seconds{store="rustfs",bucket="telemetry-otlp"}'
+        values: '900x240'
+    promql_expr_test:
+      # 900 s interval: over 2250 s old from t=48m; for: 15m met at 63m.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 62m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 64m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreUsageStale",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="telemetry-otlp"}'
+            value: 1
+      # 3600 s interval: over 9000 s old from t=161m; for: 15m met at 176m.
+      - expr: count(ALERTS{alertstate="firing"})
+        eval_time: 175m
+        exp_samples:
+          - value: 1
+      - expr: count(ALERTS{alertstate="firing"})
+        eval_time: 177m
+        exp_samples:
+          - value: 2
+
+  - name: probe runs with no usage series, ObjectStoreUsageAbsent fires after 30m
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x60'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x60'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 29m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 31m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreUsageAbsent",alertstate="firing",component="object-store",severity="warning",store="rustfs"}'
+            value: 1
+
+  # ----------------------------------------------------------- telemetry --
+  - name: telemetry bucket growing 6 GB an hour fires, 1 GB an hour does not
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="telemetry-otlp"}'
+        values: '0+100000000x120'
+      - series: 'goat_s3_bucket_bytes{store="minio",bucket="telemetry-otlp"}'
+        values: '0+16000000x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="telemetry-otlp"}'
+        values: '0+60x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="telemetry-otlp"}'
+        values: '0+60x120'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 45m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreTelemetryBucketGrowingFast",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="telemetry-otlp"}'
+            value: 1
+
+  # ------------------------------------------------------------- writers --
+  - name: second writer on its own port and container name stops, AuditWriterDown fires in 5m
+    interval: 15s
+    input_series:
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303",store="minio"}'
+        values: '1x120'
+      # Stops at t=5m.
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber-rustfs:9304",store="rustfs"}'
+        values: '1x19 0x100'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x120'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x120'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+15x120'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+15x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+15x120'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+15x120'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AuditWriterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AuditWriterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: audit-subscriber
+              job: audit-subscriber
+              instance: audit-subscriber-rustfs:9304
+              store: rustfs
+            exp_annotations:
+              summary: "audit writer audit-subscriber-rustfs:9304 is down"
+              description: |
+                Prometheus has not been able to scrape the audit writer at
+                audit-subscriber-rustfs:9304 (store "rustfs") for
+                5 minutes. A stopped writer stores no audit events, and the
+                writer's own alerts cannot fire while it is down.
+
+                Triage:
+                  - `docker ps -a --filter name=audit-subscriber` (the second
+                    writer of a store move is audit-subscriber-rustfs).
+                  - `docker logs --tail 30 <container>`.
+                If the writer was stopped on purpose in a store move, this alert
+                was expected: see the silence table.
+                Runbook: docs/operations/object-store-monitoring.md#auditwriterdown
+
+  # A site that never opted in to the store move renders no store label on its
+  # writer. Merging the store move must not add a page there: AuditWriterDown
+  # stays silent for an unlabelled writer, even one that is down.
+  - name: a writer with no store label (a site that never opted in) does not page
+    interval: 1m
+    input_series:
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303"}'
+        values: '1x4 0x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: AuditWriterDown
+        exp_alerts: []
+
+  - name: the second writer was never added to the scrape targets (plan item H5)
+    interval: 1m
+    input_series:
+      - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303",store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x40'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+60x40'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+60x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+60x40'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="AuditWriterNotScraped",alertstate="firing",component="audit-subscriber",severity="warning",store="rustfs"}'
+            value: 1

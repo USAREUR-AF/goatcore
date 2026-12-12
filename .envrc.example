@@ -663,6 +663,9 @@ export ASSAY_VALUES=""
 # ops/scripts/rollback.sh
 export AT_POINTER=""
 
+# ops/ansible/roles/rustfs-cutover/files/audit_store_diff.py
+export AUDIT_STORE_DIFF_DOCKER=""
+
 # ops/scripts/austerity.sh
 export AUSTERITY_STATE=""
 
