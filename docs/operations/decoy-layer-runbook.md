@@ -29,7 +29,7 @@ A decoy was used. Nothing legitimate uses one, so treat the alert as an intrusio
    | `file` | Someone with write access on that host changed or replaced a planted file |
    | One request from a goatnet service's address | The goatnet's own tooling; see "A touch from our own tooling" |
 
-4. **Contain the source** as the goatnet's incident procedure says. The decoy layer changes no access; isolating the peer is done with the mesh access tools.
+4. **Contain the source** with the [containment runbook](edr-containment-runbook.md): isolate or revoke the peer. The decoy layer changes no access itself.
 5. **Find the entry point.** A touch on the responder began at a planted file. Run the deploy play (below) with no changes: it stops and names any planted file whose content was edited.
 
 The alert clears one hour after the last touch.
