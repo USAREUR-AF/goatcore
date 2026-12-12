@@ -126,7 +126,7 @@ Built and required through `ci-result`: two jobs beside `rust`, on the same cond
 
 cargo-nextest runs each test in its own process. Run locally from the archive on main at 3f3e7cd17, the tools workspace's first shard passed every test (1,411 run, 1,411 passed).
 
-`ci-result` takes `rust-build` and `rust-test` in place of `rust` (built), after the shards ran green in 37 to 39 merge groups on 2026-12-10; a failing shard fails the matrix job, so `ci-result` fails with it. `rust` still runs its full mode beside them, outside `ci-result`; a later change leaves it only its cache mode on `main` (designed, not built). The required checks themselves do not change: the ruleset names `ci-result`.
+`ci-result` takes `rust-build` and `rust-test` in place of `rust` (built), after the shards ran green in 37 to 39 merge groups on 2026-12-10; a failing shard fails the matrix job, so `ci-result` fails with it. `rust` runs only on a push to `main`, in its cache mode: it builds both workspaces and compiles their tests without running them, so the cache it saves holds what `rust-build` restores (built). On a pull request and in the merge queue it no longer runs beside the shards; that saved 63.2 runner-minutes per merged pull request (43.9 on pull requests, 19.3 in the queue), measured over every `ci.yml` run from 2026-12-11 17:00Z to 2026-12-12 17:00Z. The required checks themselves do not change: the ruleset names `ci-result`.
 
 ## Adding a required gate
 
@@ -323,7 +323,7 @@ establish a passing hosted recheck of an existing PR after merge.
 
 ## Rust formatting of the tools workspace
 
-The `rust` job in `ci.yml` runs `cargo fmt --check` in `crates/` (the `goat` and `goatbuilder` workspace) before it builds, with the toolchain every workflow pins ([ADR 0707](../adr/0707-rust-toolchain-pinning.md)) and rustfmt's default settings: there is no `rustfmt.toml`. Built. To fix a red step, run `cargo fmt` in `crates/` with that toolchain and commit the result.
+The `rust-build` job in `ci.yml` runs `cargo fmt --check` in `crates/` (the `goat` and `goatbuilder` workspace) before it builds, with the toolchain every workflow pins ([ADR 0707](../adr/0707-rust-toolchain-pinning.md)) and rustfmt's default settings: there is no `rustfmt.toml`. Built. To fix a red step, run `cargo fmt` in `crates/` with that toolchain and commit the result.
 
 ## Every ops/ci script is run by something
 
