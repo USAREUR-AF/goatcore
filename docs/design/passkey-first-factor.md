@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** Built: the role variables `ory_kratos_passwordless`, `ory_kratos_password_enabled` and `ory_self_service_recovery`, the configuration and identity schema they render, the role's two refusals before passwords go off, the render check and the probe of §3. Every other row of §5 is designed, not built. No goatnet has turned it on |
+| Status | **Built in part.** Built: the role variables `ory_kratos_passwordless`, `ory_kratos_password_enabled` and `ory_self_service_recovery`, the configuration and identity schema they render, the role's two refusals before passwords go off, the render check and the probe of §3; the deletion of stored password hashes, measured on one database; and the record of every recovery code minted. Every other row of §5 is designed, not built. No goatnet has turned it on |
 | Decision | ADR 1319 decision 11 (Accepted, goatcore #3145) |
 | Companions | [`identity-access-and-onboarding-reference.md`](identity-access-and-onboarding-reference.md) (the credential planes); [`phoenix-import.md`](phoenix-import.md) (the re-bind a rebuild uses) |
 | Audience | Whoever turns this on for a goatnet, whoever builds the remaining rows, and reviewers of the `ory` role |

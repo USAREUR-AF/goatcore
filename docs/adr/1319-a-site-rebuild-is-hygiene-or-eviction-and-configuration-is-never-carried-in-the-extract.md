@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-10). Designed, not built: passkeys as the first factor (decision 11), the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and recovery codes, the root-of-trust check, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
+| Status | Accepted (2026-12-10). Built in part: passkeys as the first factor (decision 11) in the `ory` role, off by default, with the deletion of stored password hashes built and measured on one database, and the recovery-code mint record built ([`passkey-first-factor.md`](../design/passkey-first-factor.md)); the mode signed into the extract with each passkey's `is_passwordless` ([`phoenix-site-extract.md`](../design/phoenix-site-extract.md)); and the root-of-trust check of decision 8 as `goatbuilder rebuild-check` ([`phoenix-root-of-trust.md`](../design/phoenix-root-of-trust.md)). Each design doc names its built and designed rows. Designed, not built: the per-goatnet switch, the import's handling of the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and the rest of the recovery-code rules, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
 | Date | 2026-12-10 |
 | Deciders | maintainer |
 | Repo scope | goat core (goatbuilder `extract` and `import`, the identity, mesh and workload-identity planes, the portal registry) |
