@@ -158,13 +158,15 @@ def main():
             # reason — carried for context, not alerted on.
             ar = deep.get("auth_reject")
             if isinstance(ar, dict):
-                # The last five are the reasons a client without the relay
-                # secret produces (intrusion-and-probing-observability.md E8).
+                # bad_signature to tls_failed are the reasons a client without
+                # the relay secret produces (intrusion-and-probing-observability.md
+                # E8). tls_closed_early is TLS then close with no HTTP, which the
+                # obs host's own blackbox tls_connect probe writes every scrape.
                 # A publisher that predates them omits the key; num(None)
                 # writes no sample rather than a false zero.
                 for reason in ("expired_token", "ws_upgrade_timeout", "ws_handoff_eof",
                                "bad_signature", "bad_token", "malformed_frame",
-                               "ws_upgrade_failed", "tls_failed"):
+                               "ws_upgrade_failed", "tls_failed", "tls_closed_early"):
                     metric(lines, "goat_relay_auth_reject_5m", num(ar.get(reason)),
                            {"relay": name, "reason": reason},
                            help_text="relay auth/handshake rejections in the last 5m of goat-relay logs, by reason")

@@ -194,6 +194,8 @@ var (
 	authRejectTokNotRe    = regexp.MustCompile(`expired auth token|invalid auth signature`)
 	authRejectMalformedRe = regexp.MustCompile(`handshake parse:|expected binary frame|deprecated Hello`)
 	authRejectUpgradeRe   = regexp.MustCompile(`WS upgrade failed`)
+	authRejectEarlyNotRe  = regexp.MustCompile(`Handshake not finished`)
+	authRejectEarlyRe     = regexp.MustCompile(`WS upgrade failed.*Handshake not finished`)
 	authRejectTLSRe       = regexp.MustCompile(`TLS handshake.*failed`)
 	authRejectAnyRe       = regexp.MustCompile(`handshake failed|handshake timed out|WS upgrade (failed|timed out)|hand-off failed`)
 	authRejectSourceRe    = regexp.MustCompile(`for (\[[0-9a-fA-F:.]+\]|[0-9.]+):[0-9]+`)
@@ -229,7 +231,8 @@ func authRejectBlockFromLogs(al string, windowMin int) AuthReject {
 		BadSignature:     countMatchingLines(al, authRejectSigRe),
 		BadToken:         countLinesExcept(al, authRejectValidatorRe, authRejectTokNotRe),
 		MalformedFrame:   countMatchingLines(al, authRejectMalformedRe),
-		WSUpgradeFailed:  countMatchingLines(al, authRejectUpgradeRe),
+		WSUpgradeFailed:  countLinesExcept(al, authRejectUpgradeRe, authRejectEarlyNotRe),
+		TLSClosedEarly:   countMatchingLines(al, authRejectEarlyRe),
 		TLSFailed:        countLinesExcept(al, authRejectTLSRe, authRejectEOFRe),
 		RejectSources:    rejectSources(al),
 		WindowMin:        windowMin,

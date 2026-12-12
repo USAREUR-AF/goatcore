@@ -80,7 +80,13 @@ ar_off_json=$(printf '%s\n' "$al" | grep -E 'validator rejected.*expired auth to
 arsig=$(printf '%s\n' "$al" | grep -cE 'validator rejected: invalid auth signature')
 artok=$(printf '%s\n' "$al" | grep -E 'validator rejected: ' | grep -cvE 'expired auth token|invalid auth signature')
 armal=$(printf '%s\n' "$al" | grep -cE 'handshake parse:|expected binary frame|deprecated Hello')
-arupg=$(printf '%s\n' "$al" | grep -cE 'WS upgrade failed')
+# A client that completes TLS and closes before sending any HTTP writes
+# "WS upgrade failed ... Handshake not finished". The obs host's blackbox
+# tls_connect probe does exactly that every scrape (one line per probe), so it
+# is its own reason, tls_closed_early, and not part of ws_upgrade_failed, which
+# keeps the HTTP requests that are not a WebSocket upgrade (scanners).
+arupg=$(printf '%s\n' "$al" | grep -E 'WS upgrade failed' | grep -cvE 'Handshake not finished')
+arearly=$(printf '%s\n' "$al" | grep -cE 'WS upgrade failed.*Handshake not finished')
 artls=$(printf '%s\n' "$al" | grep -E 'TLS handshake.*failed' | grep -cvE 'hand-off failed.*eof')
 arsrc=$(printf '%s\n' "$al" | grep -E 'handshake failed|handshake timed out|WS upgrade (failed|timed out)|hand-off failed' \
   | grep -vE 'hand-off failed.*eof' | grep -oE 'for (\[[0-9a-fA-F:.]+\]|[0-9.]+):[0-9]+' \
@@ -162,10 +168,10 @@ hist_json="[]"
 [ -s "$hfile" ] && hist_json=$(awk 'BEGIN{printf "["} {printf "%s[%s,%s,%s,%s,%s,%s]",(NR>1?",":""),$1,$2,$3,$4,$5,$6} END{printf "]"}' "$hfile")
 
 # --- assemble the deep JSON (identical shape to deep_probe) ---
-payload=$(printf '{"published_at":%s,"deep":{"rathole":"%s","watchdog":"%s","heals_1h":%s,"coturn_listen":%s,"relay_up":%s,"dataplane_listen":%s,"peers_recent":%s,"peers_window_min":%s,"cpu_pct":"%s","mem_pct":"%s","disk_pct":%s,"max_container_log_mb":%s,"rx_bps":%s,"tx_bps":%s,"rx_pps":%s,"tx_pps":%s,"auth_reject":{"expired_token":%s,"ws_upgrade_timeout":%s,"ws_handoff_eof":%s,"bad_signature":%s,"bad_token":%s,"malformed_frame":%s,"ws_upgrade_failed":%s,"tls_failed":%s,"reject_sources":%s,"window_min":%s,"top_offenders":[%s]},"delivery":{"drops":%s,"conns_quic":%s,"conns_ws":%s,"writer_death":%s,"evictions":%s,"datagram_too_large":%s,"window_min":%s},"history":%s}}' \
+payload=$(printf '{"published_at":%s,"deep":{"rathole":"%s","watchdog":"%s","heals_1h":%s,"coturn_listen":%s,"relay_up":%s,"dataplane_listen":%s,"peers_recent":%s,"peers_window_min":%s,"cpu_pct":"%s","mem_pct":"%s","disk_pct":%s,"max_container_log_mb":%s,"rx_bps":%s,"tx_bps":%s,"rx_pps":%s,"tx_pps":%s,"auth_reject":{"expired_token":%s,"ws_upgrade_timeout":%s,"ws_handoff_eof":%s,"bad_signature":%s,"bad_token":%s,"malformed_frame":%s,"ws_upgrade_failed":%s,"tls_closed_early":%s,"tls_failed":%s,"reject_sources":%s,"window_min":%s,"top_offenders":[%s]},"delivery":{"drops":%s,"conns_quic":%s,"conns_ws":%s,"writer_death":%s,"evictions":%s,"datagram_too_large":%s,"window_min":%s},"history":%s}}' \
   "$now" "${rh:-unknown}" "${wd:-unknown}" "${heals:-0}" "${coturn:-0}" "${relay_up:-0}" "${dp:-0}" \
   "${peers:-0}" "${PEERS_WINDOW_MIN:-30}" "${cpu:-?}" "${mem:-?}" "${disk:-0}" "${maxlog:-0}" "$rxbps" "$txbps" "$rxpps" "$txpps" \
-  "${arexp:-0}" "${arwst:-0}" "${areof:-0}" "${arsig:-0}" "${artok:-0}" "${armal:-0}" "${arupg:-0}" "${artls:-0}" "${arsrc:-0}" "${AUTH_WINDOW_MIN:-5}" "${ar_off_json:-}" \
+  "${arexp:-0}" "${arwst:-0}" "${areof:-0}" "${arsig:-0}" "${artok:-0}" "${armal:-0}" "${arupg:-0}" "${arearly:-0}" "${artls:-0}" "${arsrc:-0}" "${AUTH_WINDOW_MIN:-5}" "${ar_off_json:-}" \
   "${drops_json:-null}" "${conns_quic:-0}" "${conns_ws:-0}" "${wdeath:-0}" "${wevict:-0}" "${wtoobig:-0}" "${AUTH_WINDOW_MIN:-5}" "$hist_json")
 
 # --- POST to the site host ingest, forced through the relay's own rathole :443 ---

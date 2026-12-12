@@ -12,6 +12,12 @@
 # not parse, unbound, unsupported algorithm), malformed_frame (not a handshake),
 # ws_upgrade_failed (an HTTP request that is not a WebSocket upgrade, typically
 # a scanner), tls_failed (TLS failure other than the benign hand-off EOF).
+#
+# Not counted: tls_closed_early, a client that completes TLS and closes before
+# sending any HTTP. The obs host's blackbox tls_connect probe (job
+# blackbox-relay-tls, every 15 s) writes one such line per scrape, measured on a
+# goat-relay built from this tree: 20 lines per 5 minutes per probed relay,
+# which alone would meet this file's threshold.
 # expired_token is one device with a stale token: RelayPeerAuthRejected in
 # relay-auth-reject.yml owns it.
 #

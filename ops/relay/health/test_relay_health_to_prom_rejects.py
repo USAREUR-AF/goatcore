@@ -28,11 +28,12 @@ class RejectReasons(unittest.TestCase):
         lines = render(relay({
             "expired_token": 1, "ws_upgrade_timeout": 0, "ws_handoff_eof": 2,
             "bad_signature": 40, "bad_token": 3, "malformed_frame": 5,
-            "ws_upgrade_failed": 7, "tls_failed": 9, "reject_sources": 12,
+            "ws_upgrade_failed": 7, "tls_failed": 9, "tls_closed_early": 20, "reject_sources": 12,
             "window_min": 5, "top_offenders": []}))
         for reason, value in [("bad_signature", "40"), ("bad_token", "3"),
                               ("malformed_frame", "5"), ("ws_upgrade_failed", "7"),
-                              ("tls_failed", "9"), ("expired_token", "1")]:
+                              ("tls_failed", "9"), ("tls_closed_early", "20"),
+                              ("expired_token", "1")]:
             self.assertIn(f'goat_relay_auth_reject_5m{{relay="relay-a",reason="{reason}"}} {value}', lines)
         self.assertIn('goat_relay_reject_sources_5m{relay="relay-a"} 12', lines)
 

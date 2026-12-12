@@ -60,6 +60,7 @@ type AuthReject struct {
 	BadToken         int            `json:"bad_token"`
 	MalformedFrame   int            `json:"malformed_frame"`
 	WSUpgradeFailed  int            `json:"ws_upgrade_failed"`
+	TLSClosedEarly   int            `json:"tls_closed_early"`
 	TLSFailed        int            `json:"tls_failed"`
 	RejectSources    int            `json:"reject_sources"`
 	WindowMin        int            `json:"window_min"`
