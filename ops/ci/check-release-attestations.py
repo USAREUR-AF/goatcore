@@ -26,6 +26,11 @@ peering-fixtures.yml and ansible-collections.yml push CI fixture images only thi
 repository's own jobs pull, which no release ships and no goatnet runs: they are
 outside ADR 1318 (design section 1) and not checked.
 
+An attest, attest-image or gh attestation verify step counts only when nothing can
+switch it off or let it fail without failing its job: no step if:, and no
+continue-on-error on the step or its job other than a literal false. A step that
+does not count is named, and the workflow is refused.
+
 The granularity is the workflow: whether each asset a workflow names has its own
 attestation is checked when the workflow runs, by its gh attestation verify step.
 
@@ -78,10 +83,16 @@ def jobs_of(workflow):
 
 
 def steps_of(workflow):
+    for _, step in job_steps_of(workflow):
+        yield step
+
+
+def job_steps_of(workflow):
+    """Each step with the job it runs in."""
     for job in jobs_of(workflow).values():
         for step in (job or {}).get("steps") or []:
             if isinstance(step, dict):
-                yield step
+                yield job or {}, step
 
 
 def uses(step, prefix):
@@ -228,15 +239,27 @@ def required_ancestors(jobs, name):
     return seen
 
 
-def unconditional(step):
-    """An attest step counts only when nothing can switch it off: no step if:, and
+def unconditional(step, job):
+    """An attest or verify step counts only when nothing can switch it off or let it
+    fail unnoticed: no step if:, no continue-on-error on the step or its job (any
+    value but a literal false, since an expression may be true), and
     attest-asset-sbom's attest input left at its default or literally true."""
+    return why_conditional(step, job) is None
+
+
+def why_conditional(step, job):
+    """Why an attest or verify step does not count, or None when it does."""
     if "if" in step:
-        return False
+        return "an if:"
+    if "continue-on-error" in step and not falsy(step["continue-on-error"]):
+        return "continue-on-error on the step"
+    if "continue-on-error" in (job or {}) and not falsy(job["continue-on-error"]):
+        return "continue-on-error on its job"
     if uses(step, ASSET_SBOM):
         a = (step.get("with") or {}).get("attest", True)
-        return a is True or str(a).strip().lower() == "true"
-    return True
+        if not (a is True or str(a).strip().lower() == "true"):
+            return "an attest input that is not literally true"
+    return None
 
 
 def verify_kinds(step):
@@ -276,15 +299,23 @@ def publish_order_problems(name, workflow):
         dead = []
         for jn, js in before.items():
             for i, s in enumerate(js):
+                label = s.get("name") or s.get("uses") or "a step"
+                if verify_kinds(s):
+                    why = why_conditional(s, jobs.get(jn))
+                    if why:
+                        dead.append(f"{where} after a conditional gh attestation verify in '{jn}' "
+                                    f"('{label}': {why}), which counts as none")
+                    continue
                 kind = "provenance" if uses(s, PROVENANCE) else (
                     "sbom" if uses(s, ASSET_SBOM) or (uses(s, ATTEST) and (s.get("with") or {}).get("sbom-path")) else None)
                 if not kind or (uses(s, ASSET_SBOM) and falsy((s.get("with") or {}).get("attest", True))):
                     continue  # attest: false is the SBOM check alone, not an attestation
-                if unconditional(s):
+                why = why_conditional(s, jobs.get(jn))
+                if why is None:
                     att[kind] = att[kind] or (jn, i)
                 else:
                     dead.append(f"{where} after a conditional {kind} attestation in '{jn}' "
-                                f"('{s.get('name') or s.get('uses')}'), which counts as none")
+                                f"('{label}': {why}), which counts as none")
         out += dead
         for kind, spot in att.items():
             if spot is None:
@@ -295,7 +326,7 @@ def publish_order_problems(name, workflow):
         for kind, spot in att.items():
             if spot is None:
                 continue
-            if not any(kind in verify_kinds(s) and after(spot, jn, i)
+            if not any(kind in verify_kinds(s) and unconditional(s, jobs.get(jn)) and after(spot, jn, i)
                        for jn, js in before.items() for i, s in enumerate(js)):
                 out.append(f"{where} with no gh attestation verify of its {kind} attestation "
                            "(with --signer-workflow and --source-ref) between attesting and publishing")
@@ -322,8 +353,15 @@ def workflow_problems(name, text):
 
     problems += publish_order_problems(name, workflow)
 
-    if pushes_ghcr_image(text, workflow) and not any(uses(s, ATTEST_IMAGE) for s in steps):
-        problems.append(f"{name}: pushes a ghcr.io image without the attest-image action")
+    if pushes_ghcr_image(text, workflow):
+        images = [(j, s) for j, s in job_steps_of(workflow) if uses(s, ATTEST_IMAGE)]
+        if not images:
+            problems.append(f"{name}: pushes a ghcr.io image without the attest-image action")
+        for j, s in images:
+            why = why_conditional(s, j)
+            if why:
+                problems.append(f"{name}: pushes a ghcr.io image after a conditional attest-image step "
+                                f"('{s.get('name') or s.get('uses')}': {why}), which counts as none")
 
     for s in steps:
         label = s.get("name") or s.get("uses") or "a step"
