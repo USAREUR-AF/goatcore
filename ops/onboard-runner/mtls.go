@@ -55,6 +55,7 @@ func mtlsClient(certFile, keyFile, bundleFile string, expectedServerIDs []string
 		},
 		InsecureSkipVerify:    true, // DNS check only; replaced by the verifier below
 		MinVersion:            tls.VersionTLS13,
+		CurvePreferences:      runnerCurvePreferences,
 		VerifyPeerCertificate: serverSPIFFEIDVerifier(bundleFile, expectedServerIDs),
 
 		// ADR 1305 decision 5 step 2: SecP256r1MLKEM768 first, P-256 as the
@@ -66,6 +67,15 @@ func mtlsClient(certFile, keyFile, bundleFile string, expectedServerIDs []string
 		Transport: &http.Transport{TLSClientConfig: tlsCfg},
 	}, nil
 }
+
+// runnerCurvePreferences is the key exchange the runner offers the console
+// (ADR 1305 decision 5, step 2): SecP256r1MLKEM768, both of whose parts are
+// approved, then P-256. Go ignores the order of CurvePreferences and a Go
+// server picks X25519MLKEM768 before SecP256r1MLKEM768, so X25519MLKEM768 is
+// left out for the console to pick SecP256r1MLKEM768. The console's listener
+// (goat-id-console internal/spiffemtls, Go 1.26, no group list) accepts it; a
+// console that does not falls back to P-256.
+var runnerCurvePreferences = []tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}
 
 // loadBundlePool reads the SPIRE trust bundle into a fresh pool. Called per
 // handshake so an in-place bundle rotation is picked up without a restart.
