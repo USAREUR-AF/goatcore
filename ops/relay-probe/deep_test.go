@@ -294,3 +294,25 @@ func TestDeep_ProbeReasonKeysInJSON(t *testing.T) {
 		}
 	}
 }
+
+// The obs host's own probe sources are dropped before counting, so its
+// blackbox tls_connect leaves tls_closed_early at 0; an outside early close
+// still counts. Same fixed strings as metrics-publish.sh.
+func TestDropProbeSourceLines(t *testing.T) {
+	logs := "ws: WS upgrade failed for 192.0.2.50:6000: WebSocket protocol error: Handshake not finished\n" +
+		"ws: WS upgrade failed for 192.0.2.50:6001: WebSocket protocol error: Handshake not finished\n" +
+		"ws: WS upgrade failed for [2001:db8::9]:7000: WebSocket protocol error: Handshake not finished\n" +
+		"ws: WS upgrade failed for 192.0.2.5:6002: WebSocket protocol error: Handshake not finished\n" +
+		"ws: WS upgrade failed for 198.51.100.77:5000: WebSocket protocol error: Handshake not finished\n" +
+		// An outside client's frame text naming a probe address is not the source.
+		`ws: handshake failed for 198.51.100.78:5001: expected binary frame as handshake, got Text("for 192.0.2.50:1"); closing silently`
+	got := authRejectBlockFromLogs(dropProbeSourceLines(logs, "192.0.2.50, 2001:db8::9"), 5)
+	// 192.0.2.5 is not 192.0.2.50: the whole address is compared.
+	if got.TLSClosedEarly != 2 || got.RejectSources != 3 || got.MalformedFrame != 1 {
+		t.Errorf("TLSClosedEarly=%d RejectSources=%d MalformedFrame=%d, want 2, 3 and 1",
+			got.TLSClosedEarly, got.RejectSources, got.MalformedFrame)
+	}
+	if dropProbeSourceLines(logs, "") != logs {
+		t.Error("an empty source list must leave the log unchanged")
+	}
+}

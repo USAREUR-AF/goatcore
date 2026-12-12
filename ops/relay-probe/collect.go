@@ -240,6 +240,37 @@ func authRejectBlockFromLogs(al string, windowMin int) AuthReject {
 	}
 }
 
+// dropProbeSourceLines removes the log lines of this goatnet's own probes
+// (RELAY_PROBE_SOURCES, comma-separated addresses) before rejects are counted.
+// A line is dropped when its source, the first address on it (the one the
+// listener writes, as rejectSources reads it), is listed; an address inside
+// the error text, which can carry bytes the client sent, never drops a line.
+// The bash publisher's awk filter in metrics-publish.sh is the same.
+func dropProbeSourceLines(text, sources string) string {
+	listed := map[string]bool{}
+	for _, s := range strings.Split(sources, ",") {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, ":") {
+			s = "[" + s + "]"
+		}
+		listed[s] = true
+	}
+	if len(listed) == 0 {
+		return text
+	}
+	kept := make([]string, 0)
+	for _, line := range strings.Split(text, "\n") {
+		if m := authRejectSourceRe.FindStringSubmatch(line); m != nil && listed[m[1]] {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 // countLinesExcept counts lines matching re and not matching not, the bash
 // `grep -E re | grep -cvE not`.
 func countLinesExcept(text string, re, not *regexp.Regexp) int {
@@ -358,7 +389,7 @@ func setDeliveryMeasurements(deep *Deep, logs string, logErr error, stats *relay
 	if logErr != nil {
 		return
 	}
-	ar := authRejectBlockFromLogs(logs, windowMin)
+	ar := authRejectBlockFromLogs(dropProbeSourceLines(logs, os.Getenv("RELAY_PROBE_SOURCES")), windowMin)
 	ar.MeasuredAt = time.Now().Unix()
 	dv := deliveryBlock(logs, stats, windowMin)
 	deep.AuthReject, deep.Delivery = &ar, &dv
