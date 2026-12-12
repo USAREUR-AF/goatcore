@@ -22,6 +22,8 @@ OUTSIDE = {
     "fail-fast": "cancels a merge-group run at the first failed need; ci-result reports it",
     "rust": "its full mode runs beside rust-build and rust-test, which ci-result needs "
             "(docs/design/ci-discipline.md, \"The rust job in shards\")",
+    "python-tests": "runs beside python-tests-shards, which ci-result needs "
+                    "(docs/design/ci-discipline.md, \"python-tests in shards\")",
 }
 
 
@@ -41,15 +43,15 @@ def problems(ci: dict) -> list[str]:
 def self_test() -> int:
     base = {"jobs": {"changes": {}, "rust": {}, "fail-fast": {}, "python-tests": {},
                      "python-tests-shards": {"strategy": {"matrix": {"shard": [1, 2, 3]}}},
-                     "ci-result": {"if": "always()", "needs": ["changes", "python-tests", "python-tests-shards"]}}}
+                     "ci-result": {"if": "always()", "needs": ["changes", "python-tests-shards"]}}}
     cases = [
         ("every job a need or named", base, 0),
         ("a matrix job left out of the needs", {"jobs": {**base["jobs"], "ci-result": {
-            "if": "always()", "needs": ["changes", "python-tests"]}}}, 1),
+            "if": "always()", "needs": ["changes"]}}}, 1),
         ("a named job that is also a need", {"jobs": {**base["jobs"], "ci-result": {
-            "if": "always()", "needs": ["changes", "python-tests", "python-tests-shards", "rust"]}}}, 1),
+            "if": "always()", "needs": ["changes", "python-tests-shards", "rust"]}}}, 1),
         ("ci-result without if: always()", {"jobs": {**base["jobs"], "ci-result": {
-            "needs": ["changes", "python-tests", "python-tests-shards"]}}}, 1),
+            "needs": ["changes", "python-tests-shards"]}}}, 1),
     ]
     bad = 0
     for what, ci, want in cases:
