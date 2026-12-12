@@ -229,16 +229,13 @@ def summary(text: str) -> None:
 
 def main() -> int:
     env = os.environ
-    if not env.get("AGENT_APP_LOGIN"):
-        summary("agent-approval: not configured; supply the repository variable AGENT_APP_LOGIN. "
-                "The check fails closed.")
-        return 2
     repo = env.get("GITHUB_REPOSITORY", "")
-    app = env["AGENT_APP_LOGIN"]
     author = env.get("PR_AUTHOR", "")
     pr = None
     if not author and env.get("PR_NUMBER") and env.get("GITHUB_TOKEN"):
-        # A re-evaluation after a review carries no author in its event.
+        # A re-evaluation after a review carries no author or head in its
+        # event. Read them first, so every verdict below, a configuration
+        # error included, is posted on the pull request's head.
         try:
             pr = read_pr(repo, env["PR_NUMBER"], env["GITHUB_TOKEN"])
         except ApiError as e:
@@ -246,6 +243,12 @@ def main() -> int:
             return 2
         author = pr["user"]["login"]
         output(head=pr["head"]["sha"])
+    if not env.get("AGENT_APP_LOGIN"):
+        summary("agent-approval: not configured; supply the repository variable AGENT_APP_LOGIN. "
+                "The check fails closed.")
+        output(state="error", description="not configured: AGENT_APP_LOGIN")
+        return 2
+    app = env["AGENT_APP_LOGIN"]
     if author and author != app:
         # Decided from the author alone: no team token is needed, so a pull
         # request from a fork, whose runs get no secrets, is never held.

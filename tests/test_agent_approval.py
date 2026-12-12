@@ -115,6 +115,18 @@ def test_missing_configuration_fails_closed(monkeypatch, capsys):
     assert "not configured" in capsys.readouterr().out
 
 
+def test_missing_configuration_after_a_review_posts_error_on_the_head(monkeypatch, tmp_path):
+    _clear(monkeypatch)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(aa, "read_pr", lambda repo, n, tok: {"user": {"login": APP}, "head": {"sha": HEAD}})
+    assert aa.main() == 2
+    text = out.read_text()
+    assert f"head={HEAD}" in text and "state=error" in text
+
+
 def test_a_pull_request_from_someone_else_passes_without_a_token(monkeypatch, capsys):
     _clear(monkeypatch)
     monkeypatch.setenv("AGENT_APP_LOGIN", APP)
