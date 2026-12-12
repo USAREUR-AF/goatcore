@@ -378,12 +378,29 @@ FAKE_DOCKER = textwrap.dedent("""\
         sys.exit(0)
     if any("pg_ctl reload" in x for x in a):
         sys.exit(0)
+    # postgres-a has no capabilities (cap_drop: ALL): a file is read or
+    # written only by its owner (FAKE_OWNERS_FILE, path: uid), and only the OS user
+    # postgres (uid 26) can stat both files.
+    owners = json.loads(open(os.environ["FAKE_OWNERS_FILE"]).read())
+    user = a[a.index("-u") + 1] if "-u" in a else "postgres"
+    uid = "26" if user == "postgres" else user
+    if "stat" in a:
+        p = a[-1]
+        if uid != "26" or p in os.environ.get("FAKE_STAT_DENIED", "").split(":"):
+            sys.exit(f"stat: cannot statx '{p}': Permission denied")
+        if not os.path.exists(path(p)):
+            sys.exit(f"stat: cannot statx '{p}': No such file or directory")
+        print(owners[p])
+        sys.exit(0)
+    p = a[-1]
+    if uid != owners.get(p, "26"):
+        sys.exit(f"sh: line 1: {p}: Permission denied")
     if "cat > \\"$1\\"" in a:
-        open(path(a[-1]), "w").write(sys.stdin.read())
-    elif "sh" in a:
-        p = path(a[-1])
-        if os.path.exists(p):
-            sys.stdout.write(open(p).read())
+        open(path(p), "w").write(sys.stdin.read())
+        owners[p] = uid
+        open(os.environ["FAKE_OWNERS_FILE"], "w").write(json.dumps(owners))
+    elif "cat" in a:
+        sys.stdout.write(open(path(p)).read())
     """)
 
 
@@ -404,8 +421,16 @@ class StandIn(unittest.TestCase):
         self.ident.write_text(IDENT_BASE)
         self.log = self.tmp / "docker.log"
         self.log.write_text("")
+        # As the image has them: the hba_file is root's, the ident_file in
+        # $PGDATA the OS user postgres's.
+        self.owners_file = self.tmp / "owners.json"
+        self.set_owners({"/srv/hba/pg_hba.conf": "0", "/srv/ident/pg_ident.conf": "26"})
         self.env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
-                        FAKE_ROOT=str(self.root), FAKE_DOCKER_LOG=str(self.log), ANSIBLE_NOCOLOR="1")
+                        FAKE_ROOT=str(self.root), FAKE_DOCKER_LOG=str(self.log), ANSIBLE_NOCOLOR="1",
+                        FAKE_OWNERS_FILE=str(self.owners_file))
+
+    def set_owners(self, owners):
+        self.owners_file.write_text(json.dumps(owners))
 
     def calls(self):
         return [json.loads(l) for l in self.log.read_text().splitlines()]
@@ -435,6 +460,32 @@ class Script(StandIn):
         self.assertEqual(self.hba.read_text(), written)
         for line in APPENDED:
             self.assertEqual(written.splitlines().count(line), 1, line)
+
+    def users_of(self, calls, path):
+        return {c[c.index("-u") + 1] for c in calls if c and c[-1] == path}
+
+    def test_each_file_is_read_and_written_as_its_owner(self):
+        self.run_script({"blocks": [local_block(LOCAL_LINES, IDENT_LINES)]})
+        self.assertEqual(self.users_of(self.writes(), "/srv/hba/pg_hba.conf"), {"0"})
+        self.assertEqual(self.users_of(self.writes(), "/srv/ident/pg_ident.conf"), {"26"})
+        reads = [c for c in self.calls() if "cat" in c]
+        self.assertEqual(self.users_of(reads, "/srv/hba/pg_hba.conf"), {"0"})
+        self.assertEqual(self.users_of(reads, "/srv/ident/pg_ident.conf"), {"26"})
+        self.assertIn(IDENT_LINES[0], self.ident.read_text().splitlines())
+
+    def test_a_missing_ident_file_reads_as_empty_and_postgres_writes_it(self):
+        self.ident.unlink()
+        self.assertEqual(self.run_script({"blocks": [local_block(LOCAL_LINES, IDENT_LINES)]}),
+                         {"hba_changed": True, "ident_changed": True})
+        self.assertEqual(self.users_of(self.writes(), "/srv/ident/pg_ident.conf"), {"postgres"})
+        self.assertIn(IDENT_LINES[0], self.ident.read_text().splitlines())
+
+    def test_a_file_stat_cannot_see_fails_before_anything_is_written(self):
+        before = self.ident.read_text()
+        self.env["FAKE_STAT_DENIED"] = "/srv/ident/pg_ident.conf"
+        err = self.run_script({"blocks": [local_block(LOCAL_LINES, IDENT_LINES)]}, ok=False)
+        self.assertIn("Permission denied", err)
+        self.assertEqual((self.writes(), self.ident.read_text()), ([], before))
 
     def test_nothing_set_and_no_block_reads_and_checks_nothing_more(self):
         before = self.hba.read_text()
@@ -660,6 +711,11 @@ class Playbooks(unittest.TestCase):
                    if t.get("ansible.builtin.include_tasks") == "tasks/postgres-a-hba.yml"]
         self.assertEqual(len(include), 1, playbook)
         self.assertEqual(names.index(wait_name) + 1, include[0], playbook)
+        # Over TCP: on a new data directory the image's temporary init server
+        # answers on the Unix socket, then stops.
+        wait = dict(self.tasks_named(playbook))[wait_name]
+        self.assertEqual(wait["ansible.builtin.command"]["cmd"],
+                         "docker exec postgres-a pg_isready -U postgres -h 127.0.0.1", playbook)
 
     def test_mgmt_host_runs_the_writer_after_postgres_a_is_ready(self):
         self.check("mgmt-host.yml", "Wait for postgres-a ready")

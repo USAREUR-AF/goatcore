@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ops/ansible/files/postgres-a-hba.py against a postgres-spock image, on the
 # image's own postgresql.conf and pg_hba.conf as production runs them
-# (ops/compose/mgmt-host/docker-compose.yml). Checks:
+# (ops/compose/mgmt-host/docker-compose.yml: no capabilities), straight after
+# the playbooks' wait on a new data directory. Checks:
 #   - the local block and the ident block are written, Postgres reloads, and
 #     the script's own checks pass (no rule errors, the block above its
 #     anchor);
@@ -30,17 +31,23 @@ FAILS=0
 cleanup() { docker rm -fv "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-docker run -d --name "$NAME" -e POSTGRES_PASSWORD=unused "$IMAGE" \
+# With no capabilities, as compose runs postgres-a (cap_drop: ALL): root in the
+# container cannot enter $PGDATA, so the writer reads and writes each file as
+# its owner. The wait is the playbooks' (mgmt-host.yml, site-bootstrap.yml):
+# over TCP, which the image's temporary init server does not answer, and the
+# writer runs right after it, on this new data directory's first start.
+docker run -d --name "$NAME" --cap-drop ALL -e POSTGRES_PASSWORD=unused "$IMAGE" \
   postgres -c config_file=/etc/postgresql/postgresql.conf >/dev/null
-for _ in $(seq 1 90); do
-  if docker exec "$NAME" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-sleep 2
-for _ in $(seq 1 30); do
-  if docker exec "$NAME" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+ready() {
+  for _ in $(seq 1 90); do
+    if docker exec "$NAME" pg_isready -U postgres -h 127.0.0.1 -q; then return 0; fi
+    sleep 1
+  done
+  echo "FAIL postgres-a did not answer over TCP in 90 s" >&2
+  docker logs "$NAME" 2>&1 | tail -20 >&2
+  exit 1
+}
+ready
 
 q() { docker exec -u postgres "$NAME" psql -U postgres -d postgres -tAXq -c "$1"; }
 expect() { # expect <what> <got> <want>
@@ -104,10 +111,7 @@ writer "$REJECTED" "$MAP" >/dev/null 2>&1 && R=0 || R=$?
 expect "a line the server rejects fails the run" "$R" "1"
 expect "pg_hba.conf is back as it was" "$(docker exec "$NAME" cat "$HBA")" "$BOTH_HBA"
 docker restart "$NAME" >/dev/null
-for _ in $(seq 1 60); do
-  if docker exec "$NAME" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+ready
 expect "postgres-a starts after a restart" "$(q 'SELECT 1')" "1"
 
 APPENDED="host probe_app probe_app 192.0.2.0/24 scram-sha-256"
