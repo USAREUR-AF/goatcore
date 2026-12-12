@@ -189,11 +189,12 @@ def parse_client_version(v):
     """(major, minor, patch) for an exact MAJOR.MINOR.PATCH string, else None.
 
     Exact on purpose, the same test netbird-pq-mlkem-floor.yml applies before it
-    sets strict: a client reporting `development`, an empty string or a
-    hand-built suffix cannot be shown to carry the minimum, so it counts as
-    below it.
+    sets strict, a leading `v` removed as it removes one: a client reporting
+    `development`, an empty string or a hand-built suffix cannot be shown to
+    carry the minimum, so it counts as below it.
     """
-    parts = str(v or "").strip().split(".")
+    s = str(v or "").strip()
+    parts = (s[1:] if s.startswith("v") else s).split(".")
     if len(parts) != 3 or not all(x.isdigit() for x in parts):
         return None
     return tuple(int(x) for x in parts)

@@ -153,6 +153,8 @@ check("a newer major is not below", not below("1.0.0", "0.85.0"))
 check("no version counts as below", below("", "0.85.0") and below(None, "0.85.0"))
 check("`development` counts as below", below("development", "0.85.0"))
 check("a hand-built suffix counts as below", below("0.85.0-goat1", "0.85.0"))
+check("a leading v is removed, as netbird-pq-mlkem-floor.yml removes it",
+      not below("v0.85.0", "0.85.0") and below("v0.84.9", "0.85.0"))
 check("a label value is escaped", fns["prom_label"]('a"b\\c') == 'a\\"b\\\\c')
 
 

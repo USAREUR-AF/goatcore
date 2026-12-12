@@ -183,7 +183,7 @@ A management server that requires a capability only newer clients carry, such as
 | Part | What it is | Status |
 |---|---|---|
 | The minimum | `mesh_membership_reconcile_netbird_client_min_version` in the goatnet's group_vars, `MAJOR.MINOR.PATCH`. Empty by default: the goatnet declares no minimum, the leg is skipped and the run says so. The role refuses a value of any other shape at deploy time; the check refuses it at run time and skips the leg. | built |
-| Below the minimum | A peer whose reported version is older than the minimum, or is not an exact `MAJOR.MINOR.PATCH` (`development`, empty, a hand-built suffix). This is the test `netbird-pq-mlkem-floor.yml` applies before it sets strict. | built |
+| Below the minimum | A peer whose reported version, a leading `v` removed, is older than the minimum, or is not an exact `MAJOR.MINOR.PATCH` (`development`, empty, a hand-built suffix). This is the test `netbird-pq-mlkem-floor.yml` applies before it sets strict. | built |
 | Report | A `BELOW CLIENT MINIMUM` section in `last-run.txt`, connected peers first, with each peer's version and last-seen date. | built |
 | Metrics | Only when a valid minimum is declared: `mesh_membership_client_min_version_info{minimum}`, `mesh_membership_peers_below_client_min`, `mesh_membership_peers_below_client_min_connected`, and one `mesh_membership_peer_below_client_min{peer,version,connected}` series per peer below. With no minimum, none of them exists, so the alert cannot fire. | built |
 | Alert | `MeshPeerBelowClientMinimum`, warning, when `mesh_membership_peers_below_client_min > 0` for 1 hour. It ships in the role's rules file, so it exists only where the audit runs. | built |
