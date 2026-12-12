@@ -119,7 +119,7 @@ func Classify(stratum uint16, leapStatus uint16, rmsOffsetSec float64) NtpClass 
 }
 
 // ClassifySource maps a chrony RefID string and stratum to a SelectedSource.
-// This is heuristic for v1; v2 will use actual source-mode data from GetSources.
+// This is heuristic for v1; v2 will use actual source-mode data from chronyd.
 func ClassifySource(refID string, stratum uint16) SelectedSource {
 	if stratum >= 16 {
 		return SourceNone

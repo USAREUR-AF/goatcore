@@ -72,22 +72,6 @@ func (c *Client) ListPeers(ctx context.Context) ([]Peer, error) {
 	return peers, nil
 }
 
-// GetAccounts calls GET /api/accounts as a health check.
-// Returns the raw decoded JSON (typically a list of account objects).
-func (c *Client) GetAccounts(ctx context.Context) (any, error) {
-	body, err := c.get(ctx, "/api/accounts")
-	if err != nil {
-		return nil, fmt.Errorf("get accounts: %w", err)
-	}
-	defer body.Close()
-
-	var result any
-	if err := json.NewDecoder(body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("get accounts: decode: %w", err)
-	}
-	return result, nil
-}
-
 // get performs an authenticated GET request and returns the response body.
 // The caller must close the returned ReadCloser.
 func (c *Client) get(ctx context.Context, path string) (io.ReadCloser, error) {

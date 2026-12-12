@@ -719,12 +719,6 @@ func (a *Agent) Authorize(cn string) (generation.Authority, error) {
 		"Ask an org lead to name you as local authority for this pod, or ask someone who is.")
 }
 
-// MayChange reports whether cn may change rules.
-func (a *Agent) MayChange(cn string) bool {
-	_, err := a.Authorize(cn)
-	return err == nil
-}
-
 func (a *Agent) checkUntil(until *time.Time) error {
 	now := a.Now()
 	if until == nil || until.IsZero() {

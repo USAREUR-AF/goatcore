@@ -14,37 +14,20 @@
 //
 // Spawn wraps `go func(){ ... }()` with `defer recover()`. On panic it
 // logs a structured slog event with the panic value + full stack trace +
-// the caller-supplied name and increments a process-local atomic counter
-// (PanicTotal()) for any future /metrics endpoint to read. The wrapped
-// function does NOT re-panic; the goroutine returns normally and the
+// the caller-supplied name. The wrapped function does NOT re-panic; the goroutine returns normally and the
 // surrounding loop / caller is expected to either re-spawn or accept the
 // loss.
-//
-// No Prometheus dep is added because snitch does not yet expose /metrics.
-// If/when it does, swap PanicTotal() for a real CounterVec without
-// changing call sites.
 package safego
 
 import (
 	"log/slog"
 	"runtime/debug"
-	"sync/atomic"
 )
 
-var panicTotal atomic.Int64
-
-// PanicTotal returns the cumulative count of recovered panics across all
-// Spawn-and-Recover goroutines for the lifetime of the process. Suitable
-// for exposing through a future /metrics endpoint.
-func PanicTotal() int64 {
-	return panicTotal.Load()
-}
-
 // Spawn launches fn in a new goroutine guarded by a defer-recover. On
-// panic it logs the panic value + full stack trace + name via slog,
-// increments the process-local panic counter, and returns from the
-// goroutine without re-panicking. The caller is responsible for any
-// restart logic.
+// panic it logs the panic value + full stack trace + name via slog and
+// returns from the goroutine without re-panicking. The caller is
+// responsible for any restart logic.
 //
 // name should be a stable, low-cardinality descriptor of the goroutine's
 // purpose (e.g. "satlink-prober", "satlink-adhoc-probe"). It will
@@ -79,6 +62,5 @@ func Recover(name string) {
 			"panic", r,
 			"stack", string(stack),
 		)
-		panicTotal.Add(1)
 	}
 }
