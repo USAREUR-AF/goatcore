@@ -232,21 +232,6 @@ def _mgmt_hosts_children(inv):
     return out if seen else None
 
 
-def _group_hosts(inv, group):
-    """The host names listed under [<group>] in `inv` ([] when absent)."""
-    if not inv.is_file():
-        return []
-    out, inside = [], False
-    for line in inv.read_text().splitlines():
-        st = line.split("#", 1)[0].split(";", 1)[0].strip()
-        if st.startswith("["):
-            inside = st == f"[{group}]"
-            continue
-        if inside and st:
-            out.append(st.split()[0])
-    return out
-
-
 def check_first_host_name(group, v):
     """[first host] The stand-up limits the plays that run on a site's first
     host alone (SPIRE, the LAN services, the dashboard, the portal, grant-keyd)

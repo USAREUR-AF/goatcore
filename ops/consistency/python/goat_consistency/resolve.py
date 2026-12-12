@@ -829,10 +829,6 @@ def governed_vars_for(components, goatnet):
             if spec and spec.get("var") and not opted_out(spec, goatnet)}
 
 
-def governed_vars(components):
-    return {spec["var"] for spec in components.values() if spec and spec.get("var")}
-
-
 def artifact_type(spec):
     return (spec or {}).get("artifact_type") or DEFAULT_ARTIFACT_TYPE
 
