@@ -174,3 +174,18 @@ def test_a_presented_decoy_credential_is_a_credential_touch_and_the_limit_holds(
     assert codes.count(429) == 3 and state.counts["limited"] == 3          # burst 6, no refill
     m = state.metrics(1e12, 3600)
     assert 'goat_decoy_touches_total{kind="credential"} 1' in m and "goat_decoy_responder_up 1" in m
+
+
+def test_touches_are_counted_by_source_and_by_decoy_and_the_label_count_is_capped():
+    state = decoy.State(label_cap=2)
+    for i, src in enumerate(["100.127.0.5", "100.127.0.6", "100.127.0.7", "100.127.0.5"]):
+        state.touch(src, f"replica-{i}-abcdefgh.{ZONE}", "responder-http", 0, 10, 1000.0 + i)
+    state.touch("100.127.0.5", f"vault-1-abcdefgh.{ZONE}", "credential", 0, 10, 1010.0)
+    m = state.metrics(1011.0, 3600)
+    assert 'goat_decoy_source_touches_total{source="100.127.0.5",kind="responder-http"} 2' in m
+    assert 'goat_decoy_source_touches_total{source="100.127.0.5",kind="credential"} 1' in m
+    assert 'goat_decoy_source_touches_total{source="other",kind="responder-http"} 1' in m   # the third address
+    assert 'goat_decoy_name_touches_total{decoy="replica-0-abcdefgh",kind="responder-http"} 1' in m
+    assert 'goat_decoy_name_touches_total{decoy="other",kind="responder-http"} 2' in m
+    assert 'goat_decoy_name_touches_total{decoy="other",kind="credential"} 1' in m
+    assert m.count('goat_decoy_name_touches_total{decoy="replica-') == 2

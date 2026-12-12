@@ -300,9 +300,15 @@ def check(seed, text, doc=None):
 class State:
     """In memory only: per-source pacing and the depth of names this process has handed out."""
 
-    def __init__(self, cap=20000):
+    def __init__(self, cap=20000, label_cap=100):
         self.lock = threading.Lock()
         self.cap = cap
+        # Per-source and per-name counters for the dashboard. Each keeps at most label_cap
+        # distinct label values for the life of the process; later ones count under "other",
+        # so an intruder who follows thousands of names cannot grow the metrics file without bound.
+        self.label_cap = label_cap
+        self.by_source = {}            # (source, kind) -> touches
+        self.by_name = {}              # (decoy host label, kind) -> touches
         self.depth = OrderedDict()     # host -> depth at which it was first named
         self.sources = OrderedDict()   # source -> [last_ts, names_seen, tokens, bucket_ts]
         self.counts = {"responder-http": 0, "credential": 0, "untagged": 0, "limited": 0}
@@ -331,6 +337,8 @@ class State:
                 s[0], s[1] = now, s[1] + 1
                 self.counts[kind] += 1
                 self.last_touch = now
+                self._count(self.by_source, source, kind)
+                self._count(self.by_name, host.split(".")[0], kind)
             else:
                 self.counts["limited"] += 1
             self.sources[source] = s
@@ -338,6 +346,12 @@ class State:
             d = self.depth.get(host, 1)
             self.max_depth = max(self.max_depth, d)
             return allowed, d, interval, s[1]
+
+    def _count(self, table, label, kind):
+        labels = {k[0] for k in table}
+        if label not in labels and len(labels) >= self.label_cap:
+            label = "other"
+        table[(label, kind)] = table.get((label, kind), 0) + 1
 
     def metrics(self, now, window):
         with self.lock:
@@ -347,6 +361,14 @@ class State:
                 "# HELP goat_decoy_touches_total Uses of a decoy seen by the responder, by kind.\n"
                 "# TYPE goat_decoy_touches_total counter\n"
                 + "".join(f'goat_decoy_touches_total{{kind="{k}"}} {c[k]}\n' for k in ("responder-http", "credential"))
+                + "# HELP goat_decoy_source_touches_total Uses of a decoy by requesting address and kind.\n"
+                "# TYPE goat_decoy_source_touches_total counter\n"
+                + "".join(f'goat_decoy_source_touches_total{{source="{s}",kind="{k}"}} {n}\n'
+                          for (s, k), n in sorted(self.by_source.items()))
+                + "# HELP goat_decoy_name_touches_total Uses of a decoy by decoy host label and kind.\n"
+                "# TYPE goat_decoy_name_touches_total counter\n"
+                + "".join(f'goat_decoy_name_touches_total{{decoy="{d}",kind="{k}"}} {n}\n'
+                          for (d, k), n in sorted(self.by_name.items()))
                 + "# HELP goat_decoy_ignored_total Requests that were not counted as a touch, by reason.\n"
                 "# TYPE goat_decoy_ignored_total counter\n"
                 + "".join(f'goat_decoy_ignored_total{{reason="{k}"}} {c[k]}\n' for k in ("untagged", "limited"))
@@ -384,6 +406,7 @@ class Config:
         self.metrics_file = env.get("DECOY_METRICS_FILE", "")
         self.page_period = int(env.get("DECOY_PAGE_PERIOD_SECONDS", "3600"))
         self.trusted = [ipaddress.ip_network(n.strip()) for n in env.get("DECOY_TRUSTED_PROXIES", "").split(",") if n.strip()]
+        self.label_cap = max(1, int(env.get("DECOY_METRICS_LABEL_CAP", "100")))
 
 
 def make_handler(cfg, state, inflight, write_metrics):
@@ -480,7 +503,7 @@ def make_handler(cfg, state, inflight, write_metrics):
 
 def serve(env):
     cfg = Config(env)
-    state = State()
+    state = State(label_cap=cfg.label_cap)
     inflight = threading.BoundedSemaphore(cfg.max_inflight)
     wlock, last = threading.Lock(), [0.0]
 

@@ -12,7 +12,7 @@ A decoy was used. Nothing legitimate uses one, so treat the alert as an intrusio
    sudo journalctl -u goat-decoy-responder --since "-2h" -o cat | grep decoy_touch
    ```
 
-   Each line gives `source` (the requester's mesh address), `decoy_name`, `decoy_kind`, `depth`, `interval_ms` and `names_seen`.
+   Each line gives `source` (the requester's mesh address), `decoy_name`, `decoy_kind`, `depth`, `interval_ms` and `names_seen`. The goatnet's Grafana dashboard "Deception layer" shows the same touches over time by source, by decoy and by kind, and the captures (touches that presented a decoy credential).
 
 2. **Identify the source.** `goat who <mesh address>` names the peer and its owner.
 3. **Decide what the pattern is.**
@@ -48,7 +48,17 @@ python3 ops/decoy/decoy.py check --file notes.txt --json
 
 1. **Create the seed**: 32 or more random characters, stored in the goatnet's secret store. Add its reference to the goatnet's secret references so the deploy environment carries it.
 2. **Write the goatnet's templates** in its overlay; start from `ops/decoy/templates/example/` and change every word. Do not serve the examples.
-3. **Write `group_vars/<site>_hosts/deception.yml`** as in the design doc's declaration section, with `deception_enabled: true`. On the host that will run the responder also set `deception_responder_enabled`, the two `decoy_prometheus_*` values and the two `mesh_coredns_decoy_*` values.
+3. **Write `group_vars/<site>_hosts/deception.yml`** as in the design doc's declaration section, with `deception_enabled: true`. On the host that will run the responder also set `deception_responder_enabled`, the `decoy_prometheus_*` values and the two `mesh_coredns_decoy_*` values:
+
+   | Value | goat-obs stack on the responder's host | Separate obs host |
+   |---|---|---|
+   | `decoy_metrics_file` | `/opt/<site>-obs/expected-vendors/textfile/goat_decoy.prom` | the default, read by the host's node-exporter |
+   | `decoy_prometheus_host` | empty | the obs host's inventory name |
+   | `decoy_prometheus_rules_dir` | `/opt/<site>-obs/prometheus/rules` | that host's rules directory |
+   | `decoy_prometheus_container` | `<site>-obs-prometheus` | that host's Prometheus container |
+   | `decoy_prometheus_url` | `http://127.0.0.1:9192` | that Prometheus as seen from the obs host |
+
+   With `decoy_prometheus_url` set, the deploy fails unless that Prometheus has loaded `DecoyTouched` and holds the responder's series.
 4. **Check the declaration**:
 
    ```bash
@@ -62,10 +72,10 @@ python3 ops/decoy/decoy.py check --file notes.txt --json
    ../scripts/ansible-preflight.sh -i <inventory> decoy-deploy.yml -e target=<site>_hosts
    ```
 
-   The play plants the entry points, starts the responder, proves that the responder's user cannot open a connection, and installs the Traefik route and the alert rule.
+   The play plants the entry points, starts the responder, proves that the responder's user cannot open a connection, installs the Traefik route and the alert rule, and proves that Prometheus loaded the rule and reads the responder's series. The "Deception layer" dashboard arrives with the goatnet's other dashboards on its next observability run.
 
 6. **Apply the DNS stanza** by running the goatnet's mesh DNS play, which re-renders the CoreDNS configuration.
-7. **Prove it from a mesh peer.** Take a host name from a planted document and request it. Expected: an answer after the configured delay, one `decoy_touch` line in the journal, and a `DecoyTouched` page. This test pages the on-call operator; tell them first.
+7. **Prove it from a mesh peer.** Take a host name from a planted document and request it. Expected: an answer after the configured delay, one `decoy_touch` line in the journal, a `DecoyTouched` page, and the touch counted under the peer's address on the "Deception layer" dashboard. This test pages the on-call operator; tell them first.
 
 ## Turning it off
 

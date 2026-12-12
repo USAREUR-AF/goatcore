@@ -37,6 +37,7 @@ provisioning change.
 | `capacity-forecast` | Capacity & Forecast (7d) | Where are we heading — days-to-full | `predict_linear` across 5 resources | grounded |
 | `mesh-bandwidth-attribution` | Mesh Bandwidth Attribution | How full is each host's pipe, and what is filling it | two planes never summed, declared-capacity denominator, category drill-down | **built, not yet deployed** (ADR 1128) |
 | `incident-home` | Operations Home | One-glance cross-domain + drill-down portal | dashboard-links, headline-stat grid | grounded |
+| `deception-layer` | Deception layer | Has anyone used a decoy: touches by kind, source and decoy, captures, depth followed | `unless … offset` join so a series' first increment counts, range tables, `ALERTS` table | built (decoy responder textfile series, [deception-layer.md](deception-layer.md)) |
 
 "Defensive" = the PromQL is correct *if the series exists*, but the metric name
 isn't referenced anywhere in-repo yet, so it must be confirmed on first live
