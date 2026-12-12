@@ -8,6 +8,8 @@
   decoy.py lint    --declaration F    refuse a declaration that collides with real names
   decoy.py check   [TEXT | --file F]  which names in a text are this goatnet's decoys
   decoy.py respond-key                the responder's key, derived from the seed
+  decoy.py digest --value-env VAR     the keyed digest of a provider-issued value, for deception_issued
+  decoy.py issued-watch               one pass over NetBird's audit events for a decoy setup key
 
 Two keys come from one seed (HKDF-SHA-256, RFC 5869, no salt):
 
@@ -23,6 +25,9 @@ HMAC-SHA-256(responder key, "http\\0" + host + path); every name in an answer re
 A Zenoh query under DECOY_ZENOH_PREFIX is answered the same way from "zenoh\0" + key expression.
 The responder opens no outbound connection: for Zenoh it listens, and the goatnet's router dials it.
 Standard library only; the eclipse-zenoh package is imported only when the Zenoh queryable is on.
+
+`issued-watch` is the one subcommand that calls out: it reads the NetBird management API's audit
+events, runs under its own unit and user, and never in the responder's process.
 """
 import argparse
 import base64
@@ -35,7 +40,10 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import OrderedDict
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SEED_ENV = "GOAT_DECOY_SEED"
@@ -54,6 +62,10 @@ ROLES = ["operator", "auditor", "maintainer", "replication", "break-glass"]
 ZENOH_KIND = "responder-zenoh"
 ZENOH_PREFIX = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 PRESENTED = re.compile(r"(?:token|key|apikey|api_key)=([A-Za-z0-9_-]+)")
+ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# The provider-issued credential kinds render builds. The value comes from the environment
+# variable the entry names (value_env), never from the seed and never from a file in a tree.
+ISSUED_KINDS = ("netbird-setup-key",)
 
 
 class Refused(SystemExit):
@@ -97,6 +109,20 @@ def is_tagged(keys, name):
     """True when name is <body>-<tag> (or _<tag>) and one of the keys reproduces the tag."""
     m = TAGGED.match(name)
     return bool(m) and any(hmac.compare_digest(tag(k, m["body"]), m["tag"]) for k in keys)
+
+
+def issued_value(ep, env=None):
+    """The provider-issued value an entry plants, from the environment variable it names."""
+    env = os.environ if env is None else env
+    name = ep.get("value_env") or ""
+    if not ENV_NAME.match(name):
+        raise Refused(f"entry {ep.get('path')!r} ({ep.get('credential')}) needs value_env: the name of the "
+                      "environment variable that carries the issued value for this run")
+    value = env.get(name, "").strip()
+    if not value:
+        raise Refused(f"{name} is not set: resolve the decoy {ep.get('credential')} from the goatnet's secret store "
+                      "for this run")
+    return value
 
 
 def seed_from_env():
@@ -219,6 +245,7 @@ def render(doc, seed, templates, host_group):
     zone = doc.get("deception_service_zone") or ""
     if not zone:
         raise Refused("the declaration has no deception_service_zone")
+    issued = {str(d).lower() for d in doc.get("deception_issued") or []}
     out = []
     for ep in doc.get("deception_entry_points") or []:
         if ep.get("hosts") != host_group:
@@ -231,9 +258,17 @@ def render(doc, seed, templates, host_group):
             if ep.get("stop_notice"):
                 body = body.rstrip("\n") + "\n\n" + STOP_NOTICE + "\n"
         elif kind == "decoy-credential":
-            if ep.get("credential") != "responder-token":
-                raise Refused(f"credential kind {ep.get('credential')!r} is not built; only responder-token is")
-            body = fill(templates.named("cred", ep.get("template", "responder-token")), f)
+            cred = ep.get("credential")
+            if cred in ISSUED_KINDS:
+                value = issued_value(ep)
+                if issued_digest(rkey, value) not in issued:
+                    raise Refused(f"the keyed digest of {ep['value_env']} is not in deception_issued; record it "
+                                  f"first (decoy.py digest --value-env {ep['value_env']})")
+                f = dict(f, setup_key=value, management_url=ep.get("management_url", ""))
+            elif cred != "responder-token":
+                raise Refused(f"credential kind {cred!r} is not built; responder-token and "
+                              f"{', '.join(ISSUED_KINDS)} are")
+            body = fill(templates.named("cred", ep.get("template", cred)), f)
         else:
             raise Refused(f"entry point kind {kind!r} is not one of false-documentation, decoy-credential")
         out.append({"path": path, "dir": os.path.dirname(path), "mode": ep.get("mode", "0640"), "content": body,
@@ -263,6 +298,8 @@ def lint(doc, mesh_hosts_text):
         p = ep.get("path", "")
         if p.count("{tag}") != 1 or not os.path.isabs(p):
             problems.append(f"entry point path {p!r} must be absolute and carry {{tag}} once")
+        if ep.get("credential") in ISSUED_KINDS and not ENV_NAME.match(ep.get("value_env") or ""):
+            problems.append(f"entry point {p!r} ({ep.get('credential')}) needs value_env, an environment variable name")
         if (ep.get("hosts"), p) in seen:
             problems.append(f"entry point {p!r} is declared twice for {ep.get('hosts')}")
         seen.add((ep.get("hosts"), p))
@@ -698,12 +735,142 @@ def serve(env):
     httpd.serve_forever()
 
 
+# ---- issued-watch: a provider-issued decoy credential, seen at the provider ---------------------------
+# NetBird records a peer that joined with a setup key as activity code "peer.setupkey.add"
+# (activity.PeerAddedWithSetupKey). The event's initiator_id is the setup key's id and its
+# meta carries setup_key_name, the peer's name and its mesh address (ip).
+NB_SETUPKEY_ADD = "peer.setupkey.add"
+ISSUED_KIND = "setup-key"
+
+
+def prom_label(value):
+    """A label value escaped per the Prometheus text format: backslash, double quote, newline."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def event_time(stamp):
+    """Unix time of a NetBird event timestamp (RFC 3339), or None."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", str(stamp or ""))
+    if not m:
+        return None
+    frac = (m[2] or "0")[:6].ljust(6, "0")
+    tz = "+00:00" if m[3] in (None, "Z") else m[3]
+    try:
+        return datetime.fromisoformat(f"{m[1]}.{frac}{tz}").timestamp()
+    except ValueError:
+        return None
+
+
+class WatchConfig:
+    def __init__(self, env):
+        self.api_url = env.get("NB_API_URL", "").rstrip("/")
+        self.token = env.get("NB_API_TOKEN", "")
+        split = lambda k: [v.strip() for v in env.get(k, "").split(",") if v.strip()]  # noqa: E731
+        self.key_ids = set(split("DECOY_ISSUED_SETUP_KEY_IDS"))
+        self.key_names = set(split("DECOY_ISSUED_SETUP_KEY_NAMES"))
+        self.metrics_file = env.get("DECOY_ISSUED_METRICS_FILE", "")
+        self.state_file = env.get("DECOY_ISSUED_STATE_FILE", "")
+        self.timeout = float(env.get("DECOY_ISSUED_TIMEOUT_SECONDS", "20"))
+        missing = [k for k, v in (("NB_API_URL", self.api_url), ("NB_API_TOKEN", self.token),
+                                  ("DECOY_ISSUED_METRICS_FILE", self.metrics_file),
+                                  ("DECOY_ISSUED_STATE_FILE", self.state_file)) if not v]
+        if not (self.key_ids or self.key_names):
+            missing.append("DECOY_ISSUED_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES")
+        if missing:
+            raise Refused("issued-watch needs " + ", ".join(missing))
+
+
+def fetch_events(cfg, opener=urllib.request.urlopen):
+    """NetBird's audit events, newest first. /api/events/audit, or /api/events on a server without it."""
+    for path in ("/api/events/audit", "/api/events"):
+        req = urllib.request.Request(cfg.api_url + path, headers={
+            "Authorization": f"Token {cfg.token}", "Accept": "application/json"})
+        try:
+            with opener(req, timeout=cfg.timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and path.endswith("/audit"):
+                continue
+            raise
+        if not isinstance(data, list):
+            raise ValueError(f"{path} did not return a list")
+        return data
+    return []
+
+
+def issued_touches(events, key_ids, key_names):
+    """The events in which a peer joined with one of the decoy setup keys."""
+    out = []
+    for e in events:
+        if not isinstance(e, dict) or e.get("activity_code") != NB_SETUPKEY_ADD:
+            continue
+        meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+        if str(e.get("initiator_id", "")) in key_ids or str(meta.get("setup_key_name", "")) in key_names:
+            out.append(e)
+    return out
+
+
+def load_watch_state(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            st = json.load(fh)
+        return {"seen": [str(x) for x in st.get("seen", [])], "total": int(st.get("total", 0)),
+                "last_touch": float(st.get("last_touch", 0))}
+    except FileNotFoundError:
+        return {"seen": [], "total": 0, "last_touch": 0.0}
+
+
+def issued_metrics(st):
+    k = prom_label(ISSUED_KIND)
+    return ("# HELP goat_decoy_issued_touches_total Uses of a provider-issued decoy credential seen at the provider.\n"
+            "# TYPE goat_decoy_issued_touches_total counter\n"
+            f'goat_decoy_issued_touches_total{{kind="{k}"}} {st["total"]}\n'
+            "# HELP goat_decoy_issued_last_touch_timestamp_seconds Unix time the watch first saw the newest use; 0 when none.\n"
+            "# TYPE goat_decoy_issued_last_touch_timestamp_seconds gauge\n"
+            f'goat_decoy_issued_last_touch_timestamp_seconds{{kind="{k}"}} {st["last_touch"]:.0f}\n')
+
+
+def issued_watch(cfg, events, now, out=None):
+    """One pass: record each matching event not seen before, then rewrite the state and the metrics file."""
+    out = out or sys.stdout
+    st = load_watch_state(cfg.state_file)
+    seen = set(st["seen"])
+    for e in reversed(issued_touches(events, cfg.key_ids, cfg.key_names)):   # oldest first
+        eid = str(e.get("id", ""))
+        if not eid or eid in seen:
+            continue
+        meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+        seen.add(eid)
+        st["seen"].append(eid)
+        st["total"] += 1
+        st["last_touch"] = now
+        print(json.dumps({"ts": round(now, 3), "event": "decoy_touch", "decoy_kind": ISSUED_KIND,
+                          "decoy_name": str(meta.get("setup_key_name", "")), "setup_key_id": str(e.get("initiator_id", "")),
+                          "peer_name": str(meta.get("name", "")), "peer_ip": str(meta.get("ip", "")),
+                          "peer_id": str(e.get("target_id", "")), "event_id": eid,
+                          "event_time": str(e.get("timestamp", "")), "event_ts": event_time(e.get("timestamp"))},
+                         separators=(",", ":")), file=out, flush=True)
+    st["seen"] = st["seen"][-1000:]
+    tmp = cfg.state_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+    os.replace(tmp, cfg.state_file)
+    # The collector's directory belongs to root; the role creates this one file for the watch's
+    # user, so it is rewritten in place with a single write.
+    with open(cfg.metrics_file, "w", encoding="utf-8") as fh:
+        fh.write(issued_metrics(st))
+    return st
+
+
 # ---- command line ------------------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="decoy.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
     sub.add_parser("respond-key")
+    sub.add_parser("issued-watch")
+    dg = sub.add_parser("digest")
+    dg.add_argument("--value-env", required=True)
     for name in ("render", "lint", "check"):
         p = sub.add_parser(name)
         p.add_argument("--declaration", required=name != "check")
@@ -720,6 +887,18 @@ def main(argv=None):
 
     if a.cmd == "serve":
         serve(os.environ)
+        return 0
+    if a.cmd == "issued-watch":
+        cfg = WatchConfig(os.environ)
+        try:
+            events = fetch_events(cfg)
+        except (OSError, ValueError) as e:   # URLError and HTTPError are OSErrors
+            print(json.dumps({"event": "decoy_issued_watch_error", "error": str(e)[:300]}), flush=True)
+            return 1
+        issued_watch(cfg, events, time.time())
+        return 0
+    if a.cmd == "digest":
+        print(issued_digest(recognition_key(seed_from_env()), issued_value({"value_env": a.value_env, "credential": "value"})))
         return 0
     if a.cmd == "respond-key":
         print(respond_key(seed_from_env()).hex())

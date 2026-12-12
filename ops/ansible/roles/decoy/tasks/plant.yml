@@ -24,9 +24,19 @@
     mode: "0600"
     content: >-
       {{ {'deception_service_zone': deception_service_zone,
+          'deception_issued': deception_issued | default([]),
           'deception_entry_points': deception_entry_points} | to_json }}
   changed_when: false
   when: _decoy_groups | length > 0
+
+# A provider-issued credential (netbird-setup-key) is read on the control
+# machine from the environment variable its entry names, like the seed, and
+# reaches the host only inside the planted file.
+- name: decoy | the variables that carry provider-issued values
+  ansible.builtin.set_fact:
+    _decoy_value_envs: >-
+      {{ deception_entry_points | selectattr('hosts', 'in', _decoy_groups)
+         | selectattr('value_env', 'defined') | map(attribute='value_env') | unique | list }}
 
 - name: decoy | render this host's entry points
   delegate_to: localhost
@@ -42,8 +52,10 @@
       - "{{ item }}"
       - --templates
       - "{{ deception_templates_dir }}"
-  environment:
-    GOAT_DECOY_SEED: "{{ deception_seed }}"
+  environment: "{{ {'GOAT_DECOY_SEED': deception_seed} | combine(_decoy_value_env) }}"
+  vars:
+    # An unset variable reads as empty here, and the renderer refuses it by name.
+    _decoy_value_env: "{{ dict(_decoy_value_envs | zip(query('env', *_decoy_value_envs))) if _decoy_value_envs else {} }}"
   loop: "{{ _decoy_groups }}"
   register: _decoy_rendered
   changed_when: false
@@ -99,6 +111,7 @@
   loop: "{{ _decoy_files | map(attribute='dir') | unique | list }}"
 
 - name: decoy | plant
+  diff: false
   ansible.builtin.copy:
     dest: "{{ item.path }}"
     content: "{{ item.content }}"

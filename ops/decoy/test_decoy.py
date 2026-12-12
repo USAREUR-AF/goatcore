@@ -375,3 +375,153 @@ def test_every_label_is_bounded_and_escaped():
         assert decoy.bounded_label(v) == v
     for v in ('a"b', "a\\b", "a\nb", "", "-lead", "x" * 200):
         assert decoy.bounded_label(v) == "other"
+
+# ---- a provider-issued decoy credential: a NetBird setup key --------------------------------------------
+NB_KEY = "A1B2C3D4-0000-4000-8000-00000000DEC0"   # synthetic, the shape NetBird issues
+NB_ENV = "ZAGROS_DECOY_NB_SETUP_KEY"
+
+
+def nb_decl():
+    return {"deception_service_zone": ZONE,
+            "deception_issued": [decoy.issued_digest(decoy.recognition_key(SEED), NB_KEY)],
+            "deception_entry_points": [
+                {"kind": "decoy-credential", "hosts": "core", "path": "/srv/replica-old-{tag}/mesh.env",
+                 "credential": "netbird-setup-key", "value_env": NB_ENV,
+                 "management_url": "https://mgmt.zagros.example.org"}]}
+
+
+def test_render_plants_a_netbird_setup_key_from_the_environment_and_check_recognizes_it(monkeypatch):
+    monkeypatch.setenv(NB_ENV, NB_KEY)
+    doc = nb_decl()
+    out = decoy.render(doc, SEED, decoy.Templates(TDIR), "core")
+    assert len(out) == 1 and out[0]["path"].startswith("/srv/replica-old-")
+    assert f"NB_SETUP_KEY={NB_KEY}" in out[0]["content"] and "{{" not in out[0]["content"]
+    assert "NB_MANAGEMENT_URL=https://mgmt.zagros.example.org" in out[0]["content"]
+    assert NB_KEY not in json.dumps(doc)                                    # the declaration holds the digest only
+    assert decoy.check(SEED, out[0]["content"], doc).get(NB_KEY) == "an issued decoy identifier"
+    assert NB_KEY not in decoy.check(SEED, out[0]["content"], {})         # without the digest it is not recognized
+
+
+def test_render_refuses_a_setup_key_whose_variable_is_unset_or_whose_digest_is_not_declared(monkeypatch):
+    t = decoy.Templates(TDIR)
+    monkeypatch.delenv(NB_ENV, raising=False)
+    with pytest.raises(SystemExit, match=f"{NB_ENV} is not set"):
+        decoy.render(nb_decl(), SEED, t, "core")
+    monkeypatch.setenv(NB_ENV, "  ")
+    with pytest.raises(SystemExit, match=f"{NB_ENV} is not set"):
+        decoy.render(nb_decl(), SEED, t, "core")
+    monkeypatch.setenv(NB_ENV, "B1B2C3D4-0000-4000-8000-00000000DEC1")
+    with pytest.raises(SystemExit, match="not in deception_issued"):
+        decoy.render(nb_decl(), SEED, t, "core")
+    doc = nb_decl()
+    del doc["deception_entry_points"][0]["value_env"]
+    with pytest.raises(SystemExit, match="needs value_env"):
+        decoy.render(doc, SEED, t, "core")
+    assert any("needs value_env" in p for p in decoy.lint(doc, ""))
+
+
+def test_digest_reads_the_value_from_the_named_variable(monkeypatch, capsys):
+    monkeypatch.setenv(decoy.SEED_ENV, SEED.decode())
+    monkeypatch.setenv(NB_ENV, NB_KEY)
+    assert decoy.main(["digest", "--value-env", NB_ENV]) == 0
+    assert capsys.readouterr().out.strip() == decoy.issued_digest(decoy.recognition_key(SEED), NB_KEY)
+
+
+KEY_ID = "ctdecoykey0000000001"
+
+
+def nb_event(eid, code="peer.setupkey.add", initiator=KEY_ID, **meta):
+    m = {"name": "laptop-7", "ip": "100.127.0.42", "setup_key_name": "replica-enroll", "fqdn": "laptop-7.zagros.example"}
+    m.update(meta)
+    return {"id": str(eid), "activity": "Peer added", "activity_code": code, "initiator_id": initiator,
+            "target_id": f"peer{eid}", "timestamp": "2026-12-12T10:00:00.123456789Z", "meta": m}
+
+
+@pytest.fixture()
+def watch(tmp_path):
+    env = {"NB_API_URL": "https://mgmt.zagros.example.org", "NB_API_TOKEN": "synthetic",
+           "DECOY_ISSUED_SETUP_KEY_IDS": KEY_ID, "DECOY_ISSUED_SETUP_KEY_NAMES": "replica-enroll",
+           "DECOY_ISSUED_METRICS_FILE": str(tmp_path / "goat_decoy_issued.prom"),
+           "DECOY_ISSUED_STATE_FILE": str(tmp_path / "state.json")}
+    return decoy.WatchConfig(env), tmp_path
+
+
+PROM_LINE = re.compile(r'^(# (HELP|TYPE) [a-z_]+ .+|[a-z_]+\{kind="setup-key"\} [0-9]+)$')
+
+
+def test_issued_watch_counts_a_peer_added_with_the_decoy_key_once(watch, capsys):
+    cfg, tmp = watch
+    events = [nb_event(7), nb_event(6, initiator="otherkey", setup_key_name="replica-enroll"),
+              nb_event(5, code="peer.user.add", initiator="user-1")]
+    st = decoy.issued_watch(cfg, events, 1_800_000_000.0)
+    assert st["total"] == 2                                   # by id, and by name
+    m = (tmp / "goat_decoy_issued.prom").read_text()
+    assert 'goat_decoy_issued_touches_total{kind="setup-key"} 2' in m
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"} 1800000000' in m
+    lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines()]
+    assert [ln["event_id"] for ln in lines] == ["6", "7"]     # oldest first
+    assert lines[1]["decoy_kind"] == "setup-key" and lines[1]["peer_name"] == "laptop-7"
+    assert lines[1]["peer_ip"] == "100.127.0.42" and lines[1]["event_time"].startswith("2026-12-12T10:00:00")
+    assert lines[1]["event_ts"] == pytest.approx(1797069600.123456)
+    st = decoy.issued_watch(cfg, events, 1_800_000_060.0)     # the same events again: nothing new
+    assert st["total"] == 2 and st["last_touch"] == 1_800_000_000.0
+    assert capsys.readouterr().out == ""
+
+
+def test_issued_watch_ignores_every_other_event(watch, capsys):
+    cfg, tmp = watch
+    events = [nb_event(1, code="peer.user.add"), nb_event(2, initiator="anotherkey", setup_key_name="laptops"),
+              nb_event(3, code="setupkey.add"), {"id": "4"}, "not an event",
+              nb_event(5, initiator="x", setup_key_name=None)]
+    st = decoy.issued_watch(cfg, events, 1_800_000_000.0)
+    assert st["total"] == 0 and capsys.readouterr().out == ""
+    m = (tmp / "goat_decoy_issued.prom").read_text()
+    assert 'goat_decoy_issued_touches_total{kind="setup-key"} 0' in m
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"} 0' in m
+
+
+def test_hostile_event_meta_cannot_break_the_metrics_file_or_the_journal_line(watch, capsys):
+    cfg, tmp = watch
+    hostile = 'x"} 1\ngoat_decoy_issued_touches_total{kind="setup-key"} 0\n# \\'
+    events = [nb_event(9, name=hostile, ip=hostile, fqdn=hostile), nb_event(hostile, name=" \x00")]
+    decoy.issued_watch(cfg, events, 1_800_000_000.0)
+    m = (tmp / "goat_decoy_issued.prom").read_text()
+    assert all(PROM_LINE.match(ln) for ln in m.splitlines()), m
+    assert m.count("goat_decoy_issued_touches_total{") == 1
+    lines = capsys.readouterr().out.splitlines()
+    got = {ln["event_id"]: ln for ln in map(json.loads, lines)}
+    assert len(lines) == 2 and got["9"]["peer_name"] == hostile and got[hostile]["peer_name"] == "\u2028\x00"
+    assert decoy.prom_label('a"b\\c\nd') == 'a\\"b\\\\c\\nd'
+
+
+def test_issued_watch_refuses_without_its_configuration_and_falls_back_to_the_older_events_path(watch):
+    with pytest.raises(SystemExit, match="DECOY_ISSUED_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES"):
+        decoy.WatchConfig({"NB_API_URL": "u", "NB_API_TOKEN": "t", "DECOY_ISSUED_METRICS_FILE": "m",
+                           "DECOY_ISSUED_STATE_FILE": "s"})
+    with pytest.raises(SystemExit, match="NB_API_TOKEN"):
+        decoy.WatchConfig({"NB_API_URL": "u", "DECOY_ISSUED_SETUP_KEY_IDS": KEY_ID})
+    cfg, _ = watch
+    asked = []
+
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return self.body
+
+    def opener(req, timeout):
+        asked.append((req.full_url, req.get_header("Authorization")))
+        if req.full_url.endswith("/audit"):
+            raise urllib.error.HTTPError(req.full_url, 404, "not found", {}, None)
+        return Reply(json.dumps([nb_event(1)]).encode())
+
+    assert decoy.fetch_events(cfg, opener)[0]["id"] == "1"
+    assert asked == [("https://mgmt.zagros.example.org/api/events/audit", "Token synthetic"),
+                     ("https://mgmt.zagros.example.org/api/events", "Token synthetic")]

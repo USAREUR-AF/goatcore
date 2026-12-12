@@ -6,10 +6,12 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # No touch: the responder reports 0 and nothing fires.
+  # No touch: the responder and the issued watch report 0 and nothing fires.
   - interval: 1m
     input_series:
       - series: 'goat_decoy_last_touch_timestamp_seconds{instance="core"}'
+        values: '0x120'
+      - series: 'goat_decoy_issued_last_touch_timestamp_seconds{instance="mgmt", kind="setup-key"}'
         values: '0x120'
       - series: 'goat_decoy_responder_up{instance="core"}'
         values: '1x120'
@@ -34,7 +36,7 @@ tests:
               instance: core
             exp_annotations:
               summary: "A decoy was used on core"
-              description: "Nothing legitimate uses a decoy. Treat this as an intrusion until the source is explained: read the responder's journal (journalctl -u goat-decoy-responder) for the source, the names and the pace. Runbook: docs/operations/decoy-layer-runbook.md."
+              description: "Nothing legitimate uses a decoy. Treat this as an intrusion until the source is explained: read the responder's journal (journalctl -u goat-decoy-responder) for the source, the names and the pace; with kind setup-key, a peer joined the mesh with a decoy setup key: read journalctl -u goat-decoy-issued-watch for the peer. Runbook: docs/operations/decoy-layer-runbook.md."
       - eval_time: 75m
         alertname: DecoyTouched
         exp_alerts: []
@@ -59,3 +61,54 @@ tests:
             exp_annotations:
               summary: "The decoy responder on core stopped reporting"
               description: "Its metrics file has not changed for five minutes. Check systemctl status goat-decoy-responder on the host."
+
+  # A peer joins with the decoy setup key; the issued watch sees it at minute
+  # 10 (t=600s). DecoyTouched fires with kind="setup-key" and clears an hour later.
+  - interval: 1m
+    input_series:
+      - series: 'goat_decoy_issued_last_touch_timestamp_seconds{instance="mgmt", kind="setup-key"}'
+        values: '0x9 600x200'
+      - series: 'goat_decoy_last_touch_timestamp_seconds{instance="core"}'
+        values: '0x210'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DecoyTouched
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DecoyTouched
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: mgmt
+              kind: setup-key
+            exp_annotations:
+              summary: "A decoy was used on mgmt"
+              description: "Nothing legitimate uses a decoy. Treat this as an intrusion until the source is explained: read the responder's journal (journalctl -u goat-decoy-responder) for the source, the names and the pace; with kind setup-key, a peer joined the mesh with a decoy setup key: read journalctl -u goat-decoy-issued-watch for the peer. Runbook: docs/operations/decoy-layer-runbook.md."
+      - eval_time: 75m
+        alertname: DecoyTouched
+        exp_alerts: []
+
+  # The issued watch's file stops changing at minute 5 (t=300s): stale past
+  # ten minutes from minute 15, firing after ten more. The responder's stale
+  # rule does not match the issued watch's file.
+  - interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{instance="mgmt", file="/textfile/goat_decoy_issued.prom"}'
+        values: '0 60 120 180 240 300x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DecoyIssuedWatchStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: DecoyIssuedWatchStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: mgmt
+              file: /textfile/goat_decoy_issued.prom
+            exp_annotations:
+              summary: "The decoy issued watch on mgmt stopped reporting"
+              description: "Its metrics file has not changed for ten minutes, so a use of a decoy setup key would not page. Check journalctl -u goat-decoy-issued-watch on the host for decoy_issued_watch_error (the NetBird URL or token)."
+      - eval_time: 30m
+        alertname: DecoyResponderStale
+        exp_alerts: []
