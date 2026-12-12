@@ -102,6 +102,7 @@ jobs:
             ops/ansible/inventory/doors*          # read by env-door.sh, which rc.sh and deploy-component.sh run
             ops/ansible/group_vars/**             # overlay.py writes them; rc.sh, ansible-preflight.sh and endstate.py read all.yml
             ops/ansible/release-archive-play.yml  # deploy-component.sh
+            ops/ansible/tasks/teardown-result.yml # included by the teardown plays hermetic.sh runs
             ops/ansible/mgmt-host.yml             # read by ansible-preflight.sh
             ops/ansible/one-role.yml
             ops/ansible/one-role-roles.txt
