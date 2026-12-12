@@ -7,6 +7,15 @@ rows name in their fifth column. goat ships none; a deployment supplies its own.
 A row without enroll_host= probes the goatnet's site_enrollment_dns from
 ops/ansible/group_vars/<goatnet>_hosts/; a goatnet that declares none must set
 enroll_host= on every row.
+
+Each relay's :33073 gets a TLS handshake, not only a TCP connect. The relay's
+certificate must chain to a trusted root and have at least RELAY_HC_MIN_DAYS
+(default 25) days left; with tls_name=<fqdn> on its row it must also be issued
+for that name. NetBird clients refuse a relay whose certificate fails any of
+these, while its port stays open, so a connect alone reports such a relay
+healthy. The roots are the system's, or the PEM bundle RELAY_HC_CA_FILE names.
+Enrollment pool addresses keep the TCP connect: they serve the relays'
+certificates, not the pool name's.
 """
 
 import argparse
@@ -17,8 +26,10 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import subprocess
 import sys
+import time
 
 PORT = 33073
 REPO = Path(__file__).resolve().parents[2]
@@ -110,8 +121,14 @@ def load_fleet(environment, directory=INVENTORY):
             )
         ):
             raise ValueError(f"{location}: missing or invalid enroll_host")
+        tls_name = options.get("tls_name")
+        if tls_name is not None and not HOSTNAME.fullmatch(tls_name):
+            raise ValueError(f"{location}: invalid tls_name")
         names.add(name)
-        relays.append({"name": name, "ip": address, "host": host})
+        relay = {"name": name, "ip": address, "host": host}
+        if tls_name is not None:
+            relay["tls_name"] = tls_name
+        relays.append(relay)
     if not relays:
         raise ValueError(f"{environment}: empty relay inventory")
     return relays
@@ -141,7 +158,33 @@ def probe_tcp(address, timeout):
         return "FILTERED"
 
 
-def check_fleets(fleets, timeout, regions=None):
+def probe_tls(address, timeout, name=None, min_days=25, cafile=None):
+    """The relay's TLS state on :PORT: OPEN when the handshake verifies (the
+    chain, and the name when one is given) and the certificate has at least
+    min_days left; EXPIRES_IN_<n>D when it verifies but has fewer; UNTRUSTED
+    when verification fails (expired, wrong name, untrusted chain); REFUSED
+    or FILTERED as for a TCP connect."""
+    context = ssl.create_default_context(cafile=cafile)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if name is None:
+        context.check_hostname = False
+    try:
+        with (
+            socket.create_connection((address, PORT), timeout=timeout) as raw,
+            context.wrap_socket(raw, server_hostname=name) as tls,
+        ):
+            not_after = tls.getpeercert()["notAfter"]
+    except ssl.SSLCertVerificationError:
+        return "UNTRUSTED"
+    except ConnectionRefusedError:
+        return "REFUSED"
+    except (OSError, ssl.SSLError):
+        return "FILTERED"
+    days = int((ssl.cert_time_to_seconds(not_after) - time.time()) // 86400)
+    return "OPEN" if days >= min_days else f"EXPIRES_IN_{max(days, 0)}D"
+
+
+def check_fleets(fleets, timeout, regions=None, min_days=25, cafile=None):
     checks = []
     for environment, relays in fleets.items():
         for relay in relays:
@@ -153,7 +196,10 @@ def check_fleets(fleets, timeout, regions=None):
                     "environment": environment,
                     "relay": relay["name"],
                     "target": relay["ip"],
-                    "result": probe_tcp(relay["ip"], timeout),
+                    "tls_name": relay.get("tls_name"),
+                    "result": probe_tls(
+                        relay["ip"], timeout, relay.get("tls_name"), min_days, cafile
+                    ),
                 }
             )
         for host in sorted({relay["host"] for relay in relays}):
@@ -197,6 +243,12 @@ def main(argv=None):
         timeout = float(os.environ.get("RELAY_HC_TIMEOUT", "6"))
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("RELAY_HC_TIMEOUT must be a positive finite number")
+        min_days = os.environ.get("RELAY_HC_MIN_DAYS", "25")
+        if not min_days.isdigit():
+            raise ValueError("RELAY_HC_MIN_DAYS must be a whole number of days")
+        cafile = os.environ.get("RELAY_HC_CA_FILE") or None
+        if cafile is not None and not Path(cafile).is_file():
+            raise ValueError(f"RELAY_HC_CA_FILE: no such file {cafile}")
         environments = FLEETS if args.environment == "all" else [args.environment]
         fleets = {env: load_fleet(env) for env in environments}
         requested = None
@@ -214,7 +266,7 @@ def main(argv=None):
                 raise ValueError(
                     "--regions leaves an environment empty; select --environment explicitly"
                 )
-        result = check_fleets(fleets, timeout, requested)
+        result = check_fleets(fleets, timeout, requested, int(min_days), cafile)
     except (OSError, ValueError, OverflowError) as exc:
         print(f"relay-fleet-healthcheck: {exc}", file=sys.stderr)
         return 2
@@ -227,9 +279,9 @@ def main(argv=None):
                 f"{row['environment']:<12} {row.get('relay', '-'):<8} {row['tier']:<6} {row['target']:<60} {row['result']}"
             )
         print(
-            "RESULT: all relays + pool members serve :33073 — healthy."
+            "RESULT: all relays serve a trusted certificate on :33073 and all pool members answer — healthy."
             if result["healthy"]
-            else "RESULT: FAIL — one or more relay listeners or DNS pools are unavailable."
+            else "RESULT: FAIL — a relay listener, its certificate or a DNS pool is not healthy."
         )
     return 0 if result["healthy"] else 1
 

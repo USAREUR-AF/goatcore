@@ -3226,6 +3226,12 @@ export RELAY_DNS_NAME=""
 export RELAY_DNS_NAMES=""
 
 # ops/scripts/relay-fleet-healthcheck.py
+export RELAY_HC_CA_FILE=""
+
+# ops/scripts/relay-fleet-healthcheck.py
+export RELAY_HC_MIN_DAYS=""
+
+# ops/scripts/relay-fleet-healthcheck.py
 export RELAY_HC_TIMEOUT=""
 
 # ops/relay/health/goatnet-summary-publish.sh
