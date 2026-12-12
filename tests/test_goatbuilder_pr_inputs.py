@@ -10,6 +10,7 @@ import importlib.util
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -167,6 +168,16 @@ class GoatbuilderPrInputs(unittest.TestCase):
             self.assertIn("ops/lifecycle/validate.py", out)  # HERE.parent / 'lifecycle' / ...
             self.assertIn("ops/lists/l_*.sh", out)         # a glob of files read ...
             self.assertNotIn("ops/lists/inner.sh", out)    # ... is not followed into them
+
+    def test_case_arms_drop_fast_and_still_match(self):
+        gpi = load("gpi_case", SCRIPT)
+        for arm in ("  docs/*) ;;", "  ops/ci/a.sh|ops/ci/b.sh) continue ;;", "(x | y)", "*)"):
+            self.assertTrue(gpi.CASE_ARM.match(arm), arm)
+        for line in ("bash ops/scripts/x.sh", "f() { echo; }"):
+            self.assertFalse(gpi.CASE_ARM.match(line), line)
+        start = time.monotonic()
+        gpi.strip_shell("!|" * 26)  # a pattern that backtracks takes seconds here
+        self.assertLess(time.monotonic() - start, 1.0)
 
     def test_not_run_leaves_a_path_out_only_where_its_file_names_it(self):
         with tempfile.TemporaryDirectory() as d:

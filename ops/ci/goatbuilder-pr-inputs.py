@@ -119,7 +119,7 @@ PATH_RX = re.compile(
 )
 MKDIR_SH = re.compile(r"\bmkdir\b[^;&|\n]*")
 CREATE_DIR_RS = re.compile(r"\b(?:create_dir(?:_all)?|Regex::new)\s*\(")
-CASE_ARM = re.compile(r"^\s*\(?[^\s()]+(?:\s*\|\s*[^\s()]+)*\)(?:\s|$)")
+CASE_ARM = re.compile(r"^\s*\(?[^\s()|]+(?:\s*\|\s*[^\s()|]+)*\)(?:\s|$)")
 SHELL_MESSAGE = re.compile(r"^\s*(?:echo|printf|die|warn|log|fail|info|note|usage|say|err)\b")
 DISCOVER_RX = re.compile(r"discover\s+-s\s+(\S+)\s+-p\s+['\"]?([^'\"\s]+)")
 CARGO_RX = re.compile(r"\bcargo\s+(?:\+\S+\s+)?(test|check|clippy|build|run)\b([^\n;&|)]*)")
