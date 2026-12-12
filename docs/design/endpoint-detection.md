@@ -346,7 +346,7 @@ A host's tier comes from its kernel, measured on the host at every deploy by `op
 
 The no-BTF tier is an interim state. It exists for the Jetsons until they are replaced, and gains no work of its own beyond the two sensors above.
 
-Built: the measurement and its metrics, and auditd on both tiers (`goat-auditd` reads the host's own syscall table, so its rules render for aarch64 Tegra as for x86). Designed, not built: the Falco role skips a host with no BTF, prints that it did and why, and writes `goat_falco_skipped{reason="no-btf"} 1`, so the dashboard lists every host without runtime detection. osquery on the no-BTF tier is not measured: no osquery binary has been run on the Thor (aarch64, glibc 2.39).
+Built: the measurement and its metrics, and auditd on both tiers (`goat-auditd` reads the host's own syscall table, so its rules render for aarch64 Tegra as for x86). Designed, not built: the Falco role skips a host with no BTF, prints that it did and why, and writes `goat_falco_skipped{reason="no-btf"} 1`, so the dashboard lists every host without runtime detection. osquery on the no-BTF tier is measured to run: osquery 5.24.1's official aarch64 build (checksum verified against the release) ran on the Thor from a temporary path, with no install, and answered `os_version` and `kernel_info`. Its scheduled queries and file events there are not measured.
 
 ## Sequence
 
