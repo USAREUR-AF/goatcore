@@ -119,6 +119,14 @@ def workflow_name(run) -> str:
     return os.path.basename(run.get("path", "")).split("@")[0] or run["name"]
 
 
+def evenly(items: list, k: int) -> list:
+    """k items spread evenly over the whole list: item i is the middle of the
+    i-th of k equal slices, so the first slice and the last are both sampled
+    (all of the list when k is not smaller than it)."""
+    n = len(items)
+    return [items[(2 * i + 1) * n // (2 * k)] for i in range(min(k, n))] if k < n else list(items)
+
+
 def pr_rows(api: Api, pr: dict):
     """Yield (trigger, workflow, job, minutes) for one pull request."""
     suites = {}
@@ -183,8 +191,7 @@ def main() -> int:
             ap.error("--since and --until, or --pr")
         allprs = api.pr_list(a.since, a.until)
         merged_count = len(allprs)
-        step = max(1, len(allprs) // a.sample)
-        prs = allprs[step // 2::step][: a.sample]
+        prs = evenly(allprs, a.sample)
 
     per_pr = []                       # (number, {trigger: minutes})
     by_wf = defaultdict(float)        # (trigger, workflow) -> minutes over sample
