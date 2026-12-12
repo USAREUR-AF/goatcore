@@ -205,7 +205,7 @@ jobs:
           sbom: false
           context: signal-server
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=signal-server
@@ -216,8 +216,8 @@ jobs:
         run: echo "image=$REGISTRY_IMAGE" >> "$GITHUB_OUTPUT"
 
   # Signed provenance and per-platform SBOMs for an index published from main
-  # or a tag, the refs a pin may name (ADR 1318 decision 4). An index pushed
-  # from any other ref (a workflow_dispatch on a branch) is never attested.
+  # or a tag, the refs a pin may name (ADR 1318 decision 4). No other ref
+  # (a workflow_dispatch on a branch) pushes an image.
   # The action's steps run in this job, so the certificate names this
   # workflow as the signer.
   attest:
