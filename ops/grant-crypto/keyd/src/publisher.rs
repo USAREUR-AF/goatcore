@@ -12,6 +12,8 @@
 //! an async runtime, matching the daemon's simple poll-and-publish loop.
 
 use grant_crypto::service::{BundlePublisher, ServiceError};
+
+use crate::daemon::GenerationStore;
 use zenoh::{Session, Wait};
 
 /// A `BundlePublisher` backed by a live Zenoh session.
@@ -54,6 +56,22 @@ impl ZenohBundlePublisher {
         Ok(out)
     }
 
+    /// Whether storage answers for exactly `topic`. Any reply counts, whatever
+    /// its payload: the question is whether a put would replace something.
+    pub fn holds(&self, topic: &str) -> Result<bool, ServiceError> {
+        let replies = self
+            .session
+            .get(topic.to_string())
+            .wait()
+            .map_err(|e| ServiceError::Publish(format!("get {topic}: {e}")))?;
+        while let Ok(Some(reply)) = replies.recv_timeout(std::time::Duration::from_secs(10)) {
+            if reply.result().is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Close the session, flushing any in-flight publications.
     pub fn close(self) -> Result<(), ServiceError> {
         self.session
@@ -69,5 +87,11 @@ impl BundlePublisher for ZenohBundlePublisher {
             .put(topic.to_string(), payload.to_vec())
             .wait()
             .map_err(|e| ServiceError::Publish(format!("put {topic}: {e}")))
+    }
+}
+
+impl GenerationStore for ZenohBundlePublisher {
+    fn holds(&self, topic: &str) -> Result<bool, ServiceError> {
+        ZenohBundlePublisher::holds(self, topic)
     }
 }

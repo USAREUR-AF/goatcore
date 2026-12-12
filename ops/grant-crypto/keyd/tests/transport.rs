@@ -141,3 +141,24 @@ fn bundle_survives_a_live_router_and_the_read_cut_holds() {
     let _ = publisher.close();
     let _ = consumer.close().wait();
 }
+
+#[test]
+fn holds_answers_whether_storage_has_the_topic() {
+    let port: u16 = 47452;
+    // A queryable standing in for the router's `keys/**` storage: it answers for
+    // generation 1 of one release-set and nothing else.
+    let storage = zenoh::open(peer_listen(port)).wait().expect("open storage");
+    let _q = storage
+        .declare_queryable("keys/rs/1")
+        .callback(|query| {
+            let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
+        })
+        .wait()
+        .expect("declare queryable");
+    let publisher = ZenohBundlePublisher::connect(peer_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(publisher.holds("keys/rs/1").expect("ask storage"));
+    assert!(!publisher.holds("keys/rs/2").expect("ask storage"));
+    assert!(!publisher.holds("keys/other/1").expect("ask storage"));
+}

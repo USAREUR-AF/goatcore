@@ -219,7 +219,7 @@ impl Metrics {
                 } => {
                     match stage {
                         FailureStage::Resolve => &self.resolve_errors,
-                        FailureStage::Rotate => &self.rotate_errors,
+                        FailureStage::Rotate | FailureStage::Stored => &self.rotate_errors,
                     }
                     .fetch_add(1, Ordering::Relaxed);
                     sets.entry(release_set.clone()).or_default().failures += 1;
