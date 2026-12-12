@@ -3708,6 +3708,12 @@ export SUDO_USER=""
 # ops/netbird/netbird-boot-selfheal.sh
 export SUSTAINED_CHECKS=""
 
+# ops/ansible/roles/goat-logship/files/vector-svid-restart.sh, ops/ansible/roles/obs-log-receiver/files/vector-svid-restart.sh
+export SVID_DIR=""
+
+# ops/ansible/roles/goat-logship/files/vector-svid-restart.sh, ops/ansible/roles/obs-log-receiver/files/vector-svid-restart.sh
+export SVID_POLL_SECONDS=""
+
 # ops/bootstrap/rebuild.sh
 export T1_BUCKET=""
 
