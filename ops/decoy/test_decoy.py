@@ -923,12 +923,17 @@ def test_a_recorded_placement_is_retired_only_inside_a_marked_directory():
     assert all(f["root"] != "/etc" for f in later["issued_placements"].get("700", []))
 
 
-def test_planted_directories_never_displace_a_real_name_from_the_draw():
-    names = [f"n{i:03d}" for i in range(200)]
-    facts = dict(RFACTS, dirs={p: list(names) for p in decoy.DIR_PARENTS})
-    first = _plan(facts=facts)
-    again = _plan(facts=_plant_dirs(first, facts))
-    assert [f["path"] for f in again["plant"]] == [f["path"] for f in first["plant"]]
+def test_planted_directories_never_displace_a_real_name_from_the_draw(tmp_path):
+    parent = tmp_path / "opt"
+    parent.mkdir()
+    for i in range(200):
+        (parent / f"n{i:03d}").mkdir()
+    rkey, words = decoy.recognition_key(SEED), decoy.Templates(TDIR).words
+    stems = lambda: decoy._stems(decoy.host_facts([str(parent)], ""), str(parent), words, rkey)  # noqa: E731
+    before = stems()
+    # A planted directory whose name sorts ahead of every real one.
+    os.mkdir(decoy.draw_dir(decoy.Draw(SEED, "zagros-a/x", 700), rkey, "0:0", [str(parent)], {"dirs": {}}, ["aaa"]))
+    assert stems() == before
 
 
 def test_one_plan_reserves_directories_across_every_group_of_the_host():
