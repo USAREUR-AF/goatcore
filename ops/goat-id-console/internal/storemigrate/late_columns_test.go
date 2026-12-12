@@ -11,15 +11,15 @@ import (
 
 // prePatchOnboardSchema is the onboarding SQLite schema as a checkpoint
 // written before any late column existed: without the two GHSA-3m4r added
-// (offboard_requested_by_identity, offboard_operator_audit) and the three of
-// the departure record (ADR 1272).
+// (offboard_requested_by_identity, offboard_operator_audit), the departure
+// record (ADR 1272), and queued security-notice approvals.
 func prePatchOnboardSchema(t *testing.T) string {
 	t.Helper()
 	s := Onboard.SQLiteSchema
 	for _, col := range []string{"offboard_requested_by_identity", "offboard_operator_audit",
 		"offboard_reason_class", "offboard_reason_text", "offboard_effective",
 		"offboard_finished_at", "offboard_finished_by", "offboard_finish_outcome",
-		"offboard_finish_summary"} {
+		"offboard_finish_summary", "security_advance_pending"} {
 		re := regexp.MustCompile(`(?m)^\s*` + col + ` [^\n]*\n`)
 		stripped := re.ReplaceAllString(s, "")
 		if stripped == s || strings.Contains(stripped, col+" TEXT") || strings.Contains(stripped, col+" INTEGER") {

@@ -112,17 +112,11 @@ type Proposal struct {
 	// the welcome package renders it as a link (portal base + this path). '' when
 	// absent (legacy rows / browse tier with no fabric cert).
 	BundlePath string `db:"bundle_path" json:"bundle_path,omitempty"`
-	// RepoGrantsJSON is the JSON array of GitHub repo-collaborator grants
-	// attempted at provision ({owner, repo, permission, outcome}), recorded
-	// fail-open so the welcome package can surface them. "[]" when none / feature
-	// off (docs/design/onboarding-github-repo-grants.md).
-	RepoGrantsJSON string `db:"repo_grants" json:"repo_grants,omitempty"`
-	// RepoOverridesJSON is the JSON object of per-onboardee repo-grant OVERRIDES
-	// (the "audible" layer): {add:[{repo,permission}], remove:[{repo}]}. Set at
-	// sponsor-approve / admin-approve / provision; the effective grant set is the
-	// on-rails policy composed with these (docs/design/onboarding-github-repo-grants.md
-	// §2). "{}" when none / on pre-column rows.
-	RepoOverridesJSON string `db:"repo_overrides" json:"repo_overrides,omitempty"`
+	// Legacy grant history and explicit security-notice outcomes. General policy
+	// overrides remain retired. Only the dedicated admin action appends grants.
+	RepoGrantsJSON         string `db:"repo_grants" json:"-"`
+	RepoOverridesJSON      string `db:"repo_overrides" json:"-"`
+	SecurityAdvancePending string `db:"security_advance_pending" json:"-"`
 	// CollabAccount is the collaboration-environment account the runner provisioned
 	// (collab.enabled), written back on the onboarded result. Recorded read-only for
 	// mesh-plane awareness (the mesh tracks who has collab access, never governs it).
@@ -876,51 +870,6 @@ func (s *Store) SetProposalResult(ctx context.Context, id, status, setupKey, han
 	return nil
 }
 
-// SetProposalRepoGrants persists the JSON array of GitHub repo-collaborator
-// grant outcomes recorded at provision (fail-open — this never gates the
-// onboard). A blank value is normalized to "[]". Returns ErrNotFound when id is
-// unknown.
-func (s *Store) SetProposalRepoGrants(ctx context.Context, id, repoGrantsJSON string) error {
-	if strings.TrimSpace(repoGrantsJSON) == "" {
-		repoGrantsJSON = "[]"
-	}
-	// With a site configured only the owner site records them (owner.go).
-	owned, args := s.ownerFilter("owner_site", []any{repoGrantsJSON, id})
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE onboard_proposals SET repo_grants = $1 WHERE id = $2`+owned, args...)
-	if err != nil {
-		return fmt.Errorf("set proposal repo grants: %w", err)
-	}
-	n, raErr := res.RowsAffected()
-	_ = raErr // The driver's RowsAffected error is best-effort; unknown row count falls through as "not found".
-	if n == 0 {
-		return s.noRowErr(ctx, "onboard_proposals", id, ErrNotFound)
-	}
-	return nil
-}
-
-// SetProposalRepoOverrides persists the JSON object of per-onboardee repo-grant
-// overrides (the "audible" layer). A blank value is normalized to "{}". Returns
-// ErrNotFound when id is unknown.
-func (s *Store) SetProposalRepoOverrides(ctx context.Context, id, repoOverridesJSON string) error {
-	if strings.TrimSpace(repoOverridesJSON) == "" {
-		repoOverridesJSON = "{}"
-	}
-	// With a site configured only the owner site records them (owner.go).
-	owned, args := s.ownerFilter("owner_site", []any{repoOverridesJSON, id})
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE onboard_proposals SET repo_overrides = $1 WHERE id = $2`+owned, args...)
-	if err != nil {
-		return fmt.Errorf("set proposal repo overrides: %w", err)
-	}
-	n, raErr := res.RowsAffected()
-	_ = raErr // The driver's RowsAffected error is best-effort; unknown row count falls through as "not found".
-	if n == 0 {
-		return s.noRowErr(ctx, "onboard_proposals", id, ErrNotFound)
-	}
-	return nil
-}
-
 // ClaimProposal atomically transitions an approved proposal to onboarding
 // (claimed), guarding on the current status in the UPDATE so two concurrent
 // runners can't both claim the same proposal — exactly one wins. Returns
@@ -1088,7 +1037,7 @@ func (s *Store) RestoreProposal(ctx context.Context, id, actor string) (bool, er
 	}
 	return s.reenterApproved(ctx, id, ProposalArchived,
 		emptyHeld+`UPDATE onboard_proposals SET status = $1, manifest_json = $2, setup_key = '', bundle_path = '',
-		        restored_by = $3, restored_at = $4
+		        restored_by = $3, restored_at = $4, security_advance_pending = ''
 		   WHERE id = $5 AND status = $6`,
 		func(manifest string) []any {
 			return []any{ProposalApproved, manifest, strings.TrimSpace(actor), time.Now().Unix(), id, ProposalArchived}
@@ -1134,6 +1083,30 @@ func (s *Store) reenterApproved(ctx context.Context, id, from, update string, ar
 	}
 	if err := ValidateProvisioningManifest(manifest); err != nil {
 		return false, err
+	}
+	if from == ProposalArchived && row.SecurityAdvancePending != "" {
+		// Restore cancels delivery but keeps the account binding. A GitHub
+		// write may have succeeded before its local outcome was committed.
+		var intent map[string]json.RawMessage
+		var history []json.RawMessage
+		if err := json.Unmarshal([]byte(row.SecurityAdvancePending), &intent); err != nil || intent == nil {
+			return false, errors.New("cannot preserve the archived GitHub invitation")
+		}
+		intent["state"] = json.RawMessage(`"unresolved"`)
+		record, err := json.Marshal(intent)
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal([]byte(row.RepoGrantsJSON), &history); err != nil {
+			return false, fmt.Errorf("read archived GitHub grant history: %w", err)
+		}
+		encoded, err := json.Marshal(append(history, record))
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE onboard_proposals SET repo_grants=$1 WHERE id=$2`, string(encoded), id); err != nil {
+			return false, err
+		}
 	}
 	res, err := tx.ExecContext(ctx, update, args(manifest)...)
 	if err != nil {

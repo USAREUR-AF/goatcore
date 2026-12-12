@@ -164,6 +164,7 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		{"onboard_proposals", "bundle_path", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "repo_grants", `TEXT COLLATE "C" NOT NULL DEFAULT '[]'`},
 		{"onboard_proposals", "repo_overrides", `TEXT COLLATE "C" NOT NULL DEFAULT '{}'`},
+		{"onboard_proposals", "security_advance_pending", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_name", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_approved_by", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_approved_at", "BIGINT NOT NULL DEFAULT 0"},
