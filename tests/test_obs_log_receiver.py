@@ -213,6 +213,7 @@ class Restart(unittest.TestCase):
         (self.tmp / "svid/receiver.crt").write_text("one")
         stand_in = self.tmp / "bin/vector"
         stand_in.write_text("#!/bin/sh\n"
+                            f"echo \"$VECTOR_GRACEFUL_SHUTDOWN_LIMIT_SECS\" > {self.tmp}/limit\n"
                             f"echo \"$*\" > {self.tmp}/args\n"
                             f"trap 'echo term > {self.tmp}/signal; exit 7' TERM\n"
                             "while :; do sleep 0.1; done\n")
@@ -235,6 +236,11 @@ class Restart(unittest.TestCase):
         (self.tmp / "svid/receiver.crt").write_text("two")
         self.assertEqual(self.p.wait(timeout=10), 0)
         self.assertEqual((self.tmp / "signal").read_text().strip(), "term")
+
+    def test_vector_gets_a_10_s_shutdown_limit_in_place_of_its_60_s_default(self):
+        # A sink that cannot drain to a peer already on the new bundle would
+        # otherwise hold the restart for 60 s.
+        self.assertEqual((self.tmp / "limit").read_text().strip(), "10")
 
     def test_a_stop_reaches_vector_and_its_status_is_the_scripts(self):
         self.p.terminate()
@@ -445,12 +451,15 @@ class Stream(unittest.TestCase):
                 shutil.copy(t / src / "bundle.crt", t / side / "bundle.crt")
             restarts = lambda n: int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", n],
                                                     capture_output=True, text=True).stdout.strip() or 0)
+            # One poll (1 s here) and Vector's shutdown, at most 10 s.
             for _ in range(30):
                 if restarts(recv) >= 1 and restarts(send) >= 1:
                     break
                 time.sleep(1)
-            self.assertGreaterEqual(restarts(recv), 1, "the receiver did not restart on its new SVID")
-            self.assertGreaterEqual(restarts(send), 1, "the sender did not restart on its new SVID")
+            tail = lambda n: subprocess.run(["docker", "logs", "--tail", "20", n],
+                                            capture_output=True, text=True).stderr[-2500:]
+            self.assertGreaterEqual(restarts(recv), 1, "the receiver did not restart on its new SVID:\n" + tail(recv))
+            self.assertGreaterEqual(restarts(send), 1, "the sender did not restart on its new SVID:\n" + tail(send))
             before = self.received(m).count(m)
             for _ in range(20):
                 if self.received(m).count(m) > before:

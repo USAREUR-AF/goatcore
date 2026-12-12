@@ -13,12 +13,20 @@
 # every new connection between them is refused. Vector stops gracefully on
 # SIGTERM, and its disk buffers and source checkpoints survive the restart.
 #
+# A sink still retrying with the old certificate, against a peer that has
+# already restarted with the new bundle, can never drain; Vector would wait its
+# default 60 s graceful shutdown limit for it. The limit here is 10 s, the time
+# `docker stop` gives a container before it kills it anyway. Events not yet
+# delivered stay in the sinks' disk buffers.
+#
 # The entrypoint of both Vector containers: vector-svid-restart.sh <vector args>.
 #   SVID_DIR           the helper's output directory (default /svid)
 #   SVID_POLL_SECONDS  how often the files are compared (default 15)
+#   VECTOR_GRACEFUL_SHUTDOWN_LIMIT_SECS  Vector's own; 10 unless set
 set -u
 dir="${SVID_DIR:-/svid}"
 poll="${SVID_POLL_SECONDS:-15}"
+export VECTOR_GRACEFUL_SHUTDOWN_LIMIT_SECS="${VECTOR_GRACEFUL_SHUTDOWN_LIMIT_SECS:-10}"
 
 svid_sum() {
   cat "$dir"/* 2>/dev/null | cksum

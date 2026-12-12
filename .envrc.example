@@ -3879,6 +3879,9 @@ export USER_NAME=""
 # ops/scripts/secrets-session
 export VAULT_ADDR=""
 
+# ops/ansible/roles/goat-logship/files/vector-svid-restart.sh, ops/ansible/roles/obs-log-receiver/files/vector-svid-restart.sh
+export VECTOR_GRACEFUL_SHUTDOWN_LIMIT_SECS=""
+
 # ops/ansible/group_vars/all.yml
 export VEGA_C_MINIO_ROOT_USER=""
 
