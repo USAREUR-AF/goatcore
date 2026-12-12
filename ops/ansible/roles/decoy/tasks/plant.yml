@@ -13,7 +13,7 @@
 
 - name: decoy | what a drawn placement imitates on this host
   ansible.builtin.script:
-    cmd: "{{ (playbook_dir ~ '/../decoy/decoy.py') | quote }} host-facts --parents {{ _decoy_parents | join(',') | quote }} --exclude-user {{ decoy_user | quote }}"
+    cmd: "{{ (playbook_dir ~ '/../decoy/decoy.py') | quote }} host-facts --parents {{ _decoy_parents | join(',') | quote }} --exclude-user {{ decoy_user | quote }} --issued-ports-file {{ decoy_issued_ports_file | quote }}"
     executable: python3
   register: _decoy_facts_raw
   changed_when: false
@@ -168,6 +168,9 @@
     _decoy_listeners: "{{ (_decoy_planned.results | map(attribute='stdout') | map('from_json') | map(attribute='listeners') | flatten | unique) }}"
     _decoy_retire_units: "{{ (_decoy_planned.results | map(attribute='stdout') | map('from_json') | map(attribute='retire_units') | flatten | unique) }}"
     _decoy_epoch: "{{ (_decoy_planned.results[0].stdout | from_json).epoch }}"
+    _decoy_issued_ports: >-
+      {{ _decoy_planned.results | map(attribute='stdout') | map('from_json')
+         | map(attribute='issued_ports', default={}) | select | first | default({}) }}
   no_log: true
 
 - name: decoy | read what is planted now, and what earlier periods planted
@@ -258,3 +261,23 @@
   loop_control:
     label: "{{ item.path }}"
   no_log: true
+
+# The ports this run planted, per period, kept on the responder host: the next run rebuilds an
+# earlier period's content from them, so a port a real service takes later is no false touch.
+- name: decoy | where the record of issued ports is kept
+  ansible.builtin.file:
+    path: "{{ decoy_issued_ports_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: _decoy_issued_ports | length > 0
+
+- name: decoy | record the ports this run planted
+  ansible.builtin.copy:
+    dest: "{{ decoy_issued_ports_file }}"
+    content: "{{ _decoy_issued_ports | to_json }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: _decoy_issued_ports | length > 0
