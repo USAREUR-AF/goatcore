@@ -75,6 +75,10 @@ class RustInputs(unittest.TestCase):
             "ops/relay-auth-probe/src/main.rs",               # event_protos.rs walks the root for .rs
             "docs/tutorials/00-goatlite.md",
             "ops/errors/catalog.yaml",
+            "ops/bootstrap/build-image-karbon.sh",            # a family's `builder:`, checked to exist
+            ".config/nextest.toml", "crates/.config/nextest.toml",   # absent today
+            "rustfmt.toml", "crates/rustfmt.toml", "crates/.cargo/config.toml",
+            "rust-toolchain.toml", "crates/rust-toolchain",
         ):
             self.assertTrue(self.starts(p), p)
         for p in (
@@ -115,6 +119,32 @@ class RustInputs(unittest.TestCase):
                         missed.append(f"{f}: {p}")
         self.assertGreater(len(named), 100)
         self.assertEqual(sorted(set(missed)), [])
+
+    def test_every_path_a_test_requires_to_exist_is_an_input(self):
+        """phases.rs and legibility.rs require each `read:` of the phase
+        catalog to exist, targets.rs each family's `builder:` and
+        `directions:`, and legibility.rs each docs/ path the tool prints,
+        `///` lines (clap's --help) included."""
+        import yaml
+        need = set()
+        for ph in yaml.safe_load((ROOT / "ops/phases/catalog.yaml").read_text())["phases"]:
+            need.add(str(ph.get("read", "")).split("#")[0].split()[0] if ph.get("read") else "")
+        for fam in sorted((ROOT / "ops/goatbuilder/families").glob("*.yaml")):
+            models = (yaml.safe_load(fam.read_text()) or {}).get("models") or {}
+            for m in (models.values() if isinstance(models, dict) else []):
+                for k in ("builder", "directions"):
+                    v = (m or {}).get(k) or ""
+                    if v and not v.startswith("none: "):
+                        need.add(v)
+        doc = re.compile(r"(?:^|[^A-Za-z0-9_-])(docs/[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.md)")
+        for f in self.sources:
+            if "/src/" in f:
+                for line in (ROOT / f).read_text().splitlines():
+                    if line.lstrip().startswith("///"):
+                        need |= set(doc.findall(line))
+        need = {p for p in need if p in self.files}
+        self.assertGreater(len(need), 20)
+        self.assertEqual(sorted(p for p in need if not self.starts(p)), [])
 
     def test_follows_both_workspaces_and_the_calls_that_read(self):
         with tempfile.TemporaryDirectory() as d:
@@ -160,17 +190,60 @@ class RustInputs(unittest.TestCase):
                       "ops/after.yaml",       # after a pattern holding `\(`: brackets in strings are not counted
                       "proto/a.proto",        # walk(&root) with root = repo_root(): every .proto
                       "docs/read.md",         # a document the code opens
+                      "docs/guide.md",        # a document a message prints
                       ".github/workflows/ci.yml"):
                 self.assertTrue(starts(p), p)
             for p in ("ops/go-only.sh",       # another job's step
                       "clippy.toml",          # no step runs clippy
                       "ops/prefix/x.yaml",    # a prefix compared, not read
                       "ops/gone.yaml",        # a file removed, not read
-                      "docs/guide.md",        # a document named in a message
                       "TOP.md", "NOTE.md",    # removed from, or joined onto, a temporary directory
                       "docs/x.md"):           # the crate's own docs/, under the crate
                 self.assertFalse(starts(p), p)
             self.assertNotIn("proto/**", out)  # a tuple in a loop is not a list of directories walked
+
+    def test_follows_checked_data_printed_docs_and_absent_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            write_tree(r, {
+                ".github/workflows/ci.yml":
+                    "jobs:\n  rust:\n    steps:\n"
+                    "      - working-directory: tools\n        run: |\n"
+                    "          cargo fmt --check\n          cargo clippy --workspace\n"
+                    "          cargo nextest archive --workspace --archive-file a.tar.zst\n",
+                "tools/Cargo.toml": "[workspace]\nmembers = [\"cli\"]\n",
+                "tools/Cargo.lock": "",
+                "clippy.toml": "", "tools/clippy.toml": "",
+                "tools/cli/Cargo.toml": "[package]\nname = \"cli\"\n",
+                "tools/cli/src/main.rs":
+                    "/// Rotate the keys (docs/design/rotate.md).\n"
+                    "// docs/design/plain-comment.md\n"
+                    "struct Rotate;\n"
+                    "fn families() -> PathBuf { repo().join(\"ops/families\") }\n"
+                    "fn check() { for m in models { for path in [&m.builder, &m.directions] {\n"
+                    "    assert!(repo().join(path).exists()); } } }\n",
+                "ops/families/a.yaml": "models:\n  x:\n    builder: ops/build/x.sh\n"
+                    "    directions: docs/ops/x.md\n    notes: see ops/build/unchecked.sh\n",
+                "ops/build/x.sh": "", "ops/build/unchecked.sh": "",
+                "docs/ops/x.md": "", "docs/design/rotate.md": "", "docs/design/plain-comment.md": "",
+            })
+            out = sorted(load("rust_inputs_fixture2", SCRIPT).derive(r))
+
+            def starts(p):
+                return bool(CP.matches([p], out))
+            for p in ("ops/build/x.sh", "docs/ops/x.md",  # the keys the existence check reads
+                      "docs/design/rotate.md",              # a /// line clap prints
+                      "tools/.cargo/config.toml", ".cargo/config.toml", "tools/rust-toolchain.toml",
+                      "rust-toolchain",                     # absent: cargo and rustup look upward
+                      "tools/rustfmt.toml", ".rustfmt.toml",  # absent: cargo fmt runs
+                      "tools/.config/nextest.toml",         # absent: nextest runs in tools
+                      "tools/clippy.toml", "tools/.clippy.toml"):  # up to the first clippy.toml found
+                self.assertTrue(starts(p), p)
+            for p in ("ops/build/unchecked.sh",             # a key the check does not read
+                      "docs/design/plain-comment.md",       # a // comment, never printed
+                      ".config/nextest.toml",               # not a workspace nextest runs in
+                      "clippy.toml"):                       # above the clippy.toml clippy finds
+                self.assertFalse(starts(p), p)
 
     def test_not_run_leaves_a_path_out_only_where_its_file_names_it(self):
         ri = load("rust_inputs_table", SCRIPT)

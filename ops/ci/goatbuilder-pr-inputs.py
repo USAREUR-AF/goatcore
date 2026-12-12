@@ -28,9 +28,12 @@ What it follows:
     dependencies, dev-dependencies of the crates checked or tested, and the
     `[patch]` copies Cargo.lock uses: each crate directory whole. Then the
     workspace manifest and lock, each Cargo.toml above a package up to its
-    workspace root, the `.cargo/config.toml` files cargo reads
-    from the steps' directory upward, the `clippy.toml` clippy finds above
-    each crate a `cargo clippy` lints, and any `rust-toolchain` file.
+    workspace root. Configuration is listed whether or not the file exists
+    today, since adding one changes the build: `.cargo/config.toml` and
+    `rust-toolchain(.toml)` in each directory a cargo command runs in and
+    above it; `clippy.toml` and `rustfmt.toml` above each crate a
+    `cargo clippy` or `cargo fmt` reads, up to the first one present; and
+    `.config/nextest.toml` at a workspace `cargo nextest` builds.
   - Rust sources. In every crate of that closure: every `include_str!`,
     `include_bytes!` and `include!` target, every rust-embed `#[folder]`, and
     every repository path a string literal names in `src/` and `build.rs`
@@ -43,8 +46,13 @@ What it follows:
     without running them. Literals in comments, in calls that make or
     remove a directory or file (`create_dir_all`, `remove_file`), in
     `Regex::new` (a pattern) and in prefix and suffix comparisons
-    (`starts_with`, `strip_prefix`) are dropped, and so is a Markdown file
-    named in the text of a message in `src/` (a literal holding other words);
+    (`starts_with`, `strip_prefix`) are dropped;
+    a `///` doc comment in `src/` is text clap prints as `--help`, so a
+    `docs/` path in one is an input (legibility.rs requires each docs/ path
+    the tool prints to exist); where a Rust file checks that a path joined
+    from a value exists (`root.join(path).exists()`), the values of the keys
+    it reads just before (`p.read`, `m.builder`) in the data files it names
+    are inputs (`ops/phases/catalog.yaml`, `ops/goatbuilder/families/*`);
     a name joined onto a directory other than the root or the crate (a
     temporary home) is not a repository path, and a path joined onto
     `CARGO_MANIFEST_DIR` is under the crate; `#[cfg(test)]` blocks count only in crates whose unit tests run.
@@ -133,6 +141,12 @@ NARROW = {
 CARGO_CONFIGS = (".cargo/config.toml", ".cargo/config")
 TOOLCHAIN_FILES = ("rust-toolchain.toml", "rust-toolchain")
 CLIPPY_FILES = ("clippy.toml", ".clippy.toml")
+RUSTFMT_FILES = ("rustfmt.toml", ".rustfmt.toml")
+DATA_EXT = (".yaml", ".yml", ".json", ".toml")
+EXISTS_VAR_RX = re.compile(r"\.join\(\s*&?\s*[a-z_][\w.]*\s*\)\s*\.(?:exists|is_file|is_dir)\(\)")
+# Printed paths a test requires to exist: crates/goatbuilder/tests/legibility.rs
+# (check_d) requires each docs/ path the tool prints, its --help included, to be a file.
+PRINTED_DOCS = ("docs/",)
 SCRIPT_EXT = (".sh", ".bash", ".py")
 SKIP_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv"}
 
@@ -849,6 +863,14 @@ def rust_file(inp: Inputs, f: str, crate_dir: str, literals: bool, cfg_test: boo
         inp.add(resolve(tree, m.group(1), [crate_dir]), f)
     if not literals:
         return
+    if not follow:
+        # A `///` doc comment in src/ is text the tool prints: clap makes it
+        # the `--help` of the item it documents, and a test requires every
+        # docs/ path the tool prints to exist (PRINTED_DOCS).
+        for m in re.finditer(r"(?m)^[ \t]*///(?!/)(.*)$", text):
+            for pm in PATH_RX.finditer(m.group(1)):
+                if pm.group(2).startswith(PRINTED_DOCS):
+                    inp.add(resolve(tree, pm.group(2), [""]), f, follow=False)
     skip = [(m.start(), paren_end(src, m.end() - 1)) for m in NOT_READ_RS.finditer(src)]
     if not cfg_test:
         for m in CFG_TEST_RX.finditer(src):
@@ -860,12 +882,9 @@ def rust_file(inp: Inputs, f: str, crate_dir: str, literals: bool, cfg_test: boo
         lit = lit.replace("\\\n", "")
         if re.match(r"^/(?:\.\./)+", lit):  # concat!(env!("CARGO_MANIFEST_DIR"), "/../../ops/...")
             lit = lit[1:]
-        prose = re.search(r"\s", lit) is not None
         for m in PATH_RX.finditer(lit):
             if "/" not in m.group(2).rstrip("/"):
                 continue
-            if prose and not follow and re.search(r"\.md\b", m.group(2)):
-                continue  # a document named in the code's message text, for a reader
             inp.add(resolve(tree, m.group(2), bases if m.group(2).startswith("..") else ["", crate_dir]), f, follow)
     for m in RUST_JOIN_RX.finditer(src):
         if any(a <= m.start() < b for a, b in skip):
@@ -891,6 +910,17 @@ def rust_file(inp: Inputs, f: str, crate_dir: str, literals: bool, cfg_test: boo
         inp.walks(src, f)
     while inp.plays:
         inp.ansible(*inp.plays.pop())
+
+
+def ancestors(d: str) -> list[str]:
+    """d and each directory above it, the root ("") last."""
+    out = []
+    d = "" if d in (".", "./") else d
+    while True:
+        out.append(d)
+        if not d:
+            return out
+        d = posixpath.dirname(d)
 
 
 def workspace_root(tree: Tree, d: str) -> str | None:
@@ -927,6 +957,9 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
     workspaces: set[str] = set()
     run_bins: set[str] = set()
     step_dirs = {default_wd} if default_wd else set()
+
+    fmt_roots: set[str] = set()      # workspaces `cargo fmt` checks
+    nextest_roots: set[str] = set()  # workspaces `cargo nextest` builds or runs
 
     def fresh() -> dict:
         return {"dev": False, "tests": set(), "all_tests": False, "lib_tests": False, "clippy": False}
@@ -972,6 +1005,8 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
                 root = workspace_root(tree, re.sub(r"^\.$", "", posixpath.normpath(posixpath.join(wd, cds[-1]))) if cds else wd)
                 if root is not None:
                     workspaces.add(root)
+                if verb == "test" and m.group(0).split()[1].startswith("nextest") and root is not None:
+                    nextest_roots.add(root)
                 pkgs, tests, sel, all_t = [], set(), False, False
                 for i, a in enumerate(args):
                     if a in ("-p", "--package") and i + 1 < len(args):
@@ -999,9 +1034,14 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
                         if not sel:
                             w["all_tests"] = True
             run_bins |= set(BIN_RX.findall(body))
+            for m in re.finditer(r"\bcargo\s+(?:\+\S+\s+)?(fmt|nextest)\b", body):
+                root = workspace_root(tree, wd)
+                if root is not None:
+                    (fmt_roots if m.group(1) == "fmt" else nextest_roots).add(root)
     inp.drain()
 
     crates: dict[str, str] = {}
+    crate_sources: set[str] = set()
     for cargo_dir in sorted(workspaces):
         ws = tomllib.loads(tree.text(posixpath.join(cargo_dir, "Cargo.toml")) or "")
         for m in ws.get("workspace", {}).get("members", []):
@@ -1021,14 +1061,16 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
         crates.update(found)
         for f in ("Cargo.toml", "Cargo.lock"):
             inp.add(resolve(tree, posixpath.join(cargo_dir, f), [""]), WORKFLOW, follow=False)
-    for wd in sorted(step_dirs):
-        d = wd
-        while True:
+    # Configuration is listed whether or not the file exists today: adding one
+    # changes what the jobs do. Cargo and rustup read theirs from each
+    # directory a command runs in, upward to the root; nextest reads
+    # .config/nextest.toml at the workspace root.
+    for wd in sorted(step_dirs | workspaces):
+        for d in ancestors(wd):
             for c in CARGO_CONFIGS + TOOLCHAIN_FILES:
-                inp.add(resolve(tree, posixpath.join(d, c) if d else c, [""]), "cargo", follow=False)
-            if not d:
-                break
-            d = posixpath.dirname(d)
+                inp.add(posixpath.join(d, c), "cargo", follow=False)
+    for root in sorted(nextest_roots):
+        inp.add(posixpath.join(root, ".config/nextest.toml"), "nextest", follow=False)
     for name, d in sorted(crates.items()):
         inp.add(f"{d}/**" if f"{d}/Cargo.toml" in tree.files else None, "cargo", follow=False, walk=True)
         # Cargo reads each Cargo.toml above a package up to its workspace root.
@@ -1043,16 +1085,20 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
                 break
             up = posixpath.dirname(up)
         w = wanted.get(name)
-        if w and w["clippy"]:
-            c = d
-            while True:
-                hit = [posixpath.join(c, x) if c else x for x in CLIPPY_FILES if (posixpath.join(c, x) if c else x) in tree.files]
-                if hit:
-                    inp.add(hit[0], "clippy", follow=False)
+        # clippy uses the first clippy.toml above the crate and rustfmt the
+        # first rustfmt.toml above each file: every place one could be added
+        # up to that one (the crate directory itself is listed whole).
+        for tool, names, runs in (("clippy", CLIPPY_FILES, bool(w and w["clippy"])),
+                                  ("rustfmt", RUSTFMT_FILES, workspace_root(tree, d) in fmt_roots)):
+            if not runs:
+                continue
+            for c in ancestors(posixpath.dirname(d)):
+                found = False
+                for x in names:
+                    inp.add(posixpath.join(c, x), tool, follow=False)
+                    found |= posixpath.join(c, x) in tree.files
+                if found:
                     break
-                if not c:
-                    break
-                c = posixpath.dirname(c)
         lib_tests = bool(w and w["lib_tests"])
         runtime = [f for f in tree.under(d) if f.endswith(".rs") and (f.startswith(f"{d}/src/") or f == f"{d}/build.rs")]
         tests = rust_test_files(tree, d, None if (w and w["all_tests"]) else (w["tests"] if w else set())) if w else []
@@ -1063,7 +1109,36 @@ def derive_jobs(repo: Path, workflow: str, keep, why: dict | None = None,
             rust_file(inp, f, d, literals=True, cfg_test=lib_tests)
         for f in tests:
             rust_file(inp, f, d, literals=True, cfg_test=True, follow=True)
+        crate_sources |= set(runtime) | set(tests)
     inp.drain()
+    # A data file the Rust code reads names paths it may require to exist:
+    # where a Rust file checks a path joined from a value
+    # (`root.join(path).exists()`), the values of the keys it reads just
+    # before (`p.read`, `m.builder`, `m.directions`) in the data files it
+    # names are inputs, not followed (ops/phases/catalog.yaml's `read:`, a
+    # family's `builder:` and `directions:`).
+    for f in sorted(crate_sources):
+        src = rust_lex(tree.text(f))[0]
+        keys = set()
+        for m in EXISTS_VAR_RX.finditer(src):
+            before = src[max(0, src.rfind("\n", 0, max(0, m.start() - 1200))):m.start()]
+            keys |= set(re.findall(r"\.([a-z_][a-z0-9_]*)\b(?!\s*\()", before))
+        if not keys:
+            continue
+        data = set()
+        for p, bys in list(inp.named.items()):
+            if f not in bys:
+                continue
+            if p.endswith("/**"):
+                data |= {x for x in tree.under(p[:-3]) if x.endswith(DATA_EXT) and x.count("/") - p.count("/") <= 1}
+            elif p.endswith(DATA_EXT) and p in tree.files:
+                data.add(p)
+        key_rx = re.compile(r"(?m)^\s*-?\s*[\"']?(" + "|".join(sorted(keys)) + r")[\"']?\s*:\s*[\"']?([^\"'#\n]+)")
+        for df in sorted(data):
+            for m in key_rx.finditer(tree.text(df)):
+                for pm in PATH_RX.finditer(m.group(2)):
+                    if "/" in pm.group(2).rstrip("/") and "*" not in pm.group(2):
+                        inp.add(resolve(tree, pm.group(2), ["", posixpath.dirname(df)]), df, follow=False)
 
     if why is not None:
         why.update(inp.named)
