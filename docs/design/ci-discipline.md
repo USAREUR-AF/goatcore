@@ -407,13 +407,13 @@ To move another job: give it the canonical `runs-on`, keep S2 to S4, and check t
 
 ## Runner minutes per merged pull request
 
-`ops/ci/ci-minutes/ci-minutes.py` adds up the job durations GitHub Actions spent on a sample of pull requests merged in a date window, per trigger (`pull_request` on every head the pull request had, `merge_group` and `push` on the commit that landed, and the window's scheduled runs shared across its merged pull requests), per workflow and per job. It reads job durations from the commits' check runs, so a pull request costs a handful of API calls, and it caches every answer, so a second run with the same arguments makes none. Built. The measured baselines are in the same directory, one file per window:
+`ops/ci/ci-minutes/ci-minutes.py` adds up the job durations GitHub Actions spent on a sample of pull requests merged in a date window, per trigger (`pull_request` on every head the pull request had, `merge_group` and `push` on the commit that landed, and the window's scheduled runs shared across its merged pull requests), per workflow and per job. The sample is one pull request from the middle of each of k equal slices of the window by merge time, so it spans the whole window. It reads job durations from the commits' check runs, so a pull request costs a handful of API calls, and it caches every answer, so a second run with the same arguments makes none. Built. The measured baselines are in the same directory, one file per window:
 
 | File | Window | Median minutes per merged pull request | Mean |
 |---|---|---|---|
-| `baseline-2026-11-23-to-2026-12-06.md` | two weeks; the merge queue started on 2 December, so its first half has no `merge_group` runs | 461 | 824 |
-| `baseline-2026-12-03-to-2026-12-06.md` | merge queue on every merge | 629 | 755 |
-| `baseline-2026-12-11-to-2026-12-12.md` | `ci-result` takes `rust-build`, `rust-test` and `python-tests-shards` (#3135, #3139, #3288) | 878 | 1,023 |
+| `baseline-2026-11-23-to-2026-12-06.md` | two weeks; the merge queue started on 2 December, so its first half has no `merge_group` runs | 486 | 606 |
+| `baseline-2026-12-03-to-2026-12-06.md` | merge queue on every merge | 620 | 858 |
+| `baseline-2026-12-11-to-2026-12-12.md` | `ci-result` takes `rust-build`, `rust-test` and `python-tests-shards` (#3135, #3139, #3288); the 93 pull requests merged from 11 December to 08:17Z on 12 December, when the list was read | 1,007 | 1,162 |
 
 A change meant to save minutes is measured against the newest file with the same command over a later window.
 
