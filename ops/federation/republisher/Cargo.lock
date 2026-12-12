@@ -4152,7 +4152,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-webpki",
  "secrecy",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "time",
  "tls-listener",
  "tokio",
