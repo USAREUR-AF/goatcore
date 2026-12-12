@@ -185,6 +185,7 @@ on:
       - 'ops/federation/standup/preflight_live.py'
       - 'ops/federation/standup/probe_leaf_material.py'
       - 'ops/goatbuilder/endstate/endstate.py'
+      - 'ops/goatbuilder/endstate/baseline.txt'
       - 'ops/scripts/goatnet-facts.py'
       - 'ops/scripts/netbird-policy-posture.py'
       - 'ops/scripts/served-payloads.py'
