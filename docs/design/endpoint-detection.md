@@ -105,8 +105,9 @@ Example, as the Falco adapter would emit it on the synthetic goatnet `zagros`:
 ```json
 {
   "schema": "goat.edr.event/v1",
-  "id": "01JEXAMPLE0000000000000000",
+  "id": "01JEX4MP1E0000000000000000",
   "time": "2026-01-01T00:00:00.000000000Z",
+  "kind": "event",
   "area": "file",
   "action": "open",
   "sensor": {"name": "falco", "version": "0.45.0", "adapter": "1"},
