@@ -812,6 +812,26 @@ def key_exposures(policies, auto_group_ids):
     return out
 
 
+def route_exposures(routes, groups, auto_group_ids):
+    """Each (route, network, "distribution", group) where a network route reaches a decoy key's peer
+    with no access-control group: a route distributed to `All` or the key's group, with
+    access_control_groups empty, gives the peer the routed network with no policy involved. Route
+    groups are ids; `groups` (GET /api/groups) maps the `All` id."""
+    names = {str(g.get("id")): str(g.get("name", "")) for g in groups if isinstance(g, dict)} \
+        if isinstance(groups, list) else {}
+    reach = set(auto_group_ids) | {gid for gid, n in names.items() if n == ALL_GROUP}
+    out = []
+    for r in routes if isinstance(routes, list) else []:
+        if not isinstance(r, dict) or r.get("access_control_groups"):
+            continue
+        for gid in r.get("groups") or []:
+            if isinstance(gid, str) and gid in reach:
+                where = r.get("network") or ",".join(r.get("domains") or []) or str(r.get("network_id", ""))
+                out.append((f"route {r.get('network_id') or r.get('id', '')}", str(where), "distribution",
+                            names.get(gid, gid)))
+    return out
+
+
 def fetch_keys(cfg, opener=urllib.request.urlopen):
     """The declared decoy keys as NetBird holds them (id, name, expires, valid, auto_groups)."""
     keys = []
@@ -827,9 +847,12 @@ def exposure_refusal(exposures):
     """The catalog error a run prints when a decoy key would grant access, or None."""
     if not exposures:
         return None
-    named = "; ".join(f"policy {p!r} rule {r!r} {s} {g!r}" for p, r, s, g in exposures[:5])
+    named = "; ".join((f"{p} to {r} {s} {g!r}" if p.startswith("route ") else f"policy {p!r} rule {r!r} {s} {g!r}")
+                      for p, r, s, g in exposures[:5])
     return (f"{EXPOSED_CODE}: a decoy setup key would grant access: an access rule names the {ALL_GROUP} group "
-            f"or the key's own group ({named}). Remove the group from the rule, or revoke the decoy key.")
+            f"or the key's own group, or a network route is distributed to one of them with no access-control "
+            f"group ({named}). Remove the group from the rule or route, give the route an access-control group, "
+            f"or revoke the decoy key.")
 
 
 def fetch_events(cfg, opener=urllib.request.urlopen):
@@ -969,7 +992,8 @@ def main(argv=None):
         try:
             keys = fetch_keys(cfg)
             groups = {g for k in keys for g in (k.get("auto_groups") or []) if isinstance(g, str)}
-            exposures = key_exposures(fetch_json(cfg, "/api/policies"), groups)
+            exposures = (key_exposures(fetch_json(cfg, "/api/policies"), groups)
+                         + route_exposures(fetch_json(cfg, "/api/routes"), fetch_json(cfg, "/api/groups"), groups))
             events = fetch_events(cfg) if a.cmd == "issued-watch" else []
         except (OSError, ValueError) as e:   # URLError and HTTPError are OSErrors
             print(json.dumps({"event": "decoy_issued_watch_error", "error": str(e)[:300]}), flush=True)

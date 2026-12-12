@@ -554,7 +554,8 @@ def test_the_watch_records_touches_while_it_refuses_and_reports_expiry_validity_
             {"id": "ctnoexpiry000000000002", "valid": False, "expires": "0001-01-01T00:00:00Z", "auto_groups": []}]
     pols = [nb_policy("open", [("gall", "All")], [("g2", "core")])]
     answers = {f"/api/setup-keys/{KEY_ID}": keys[0], "/api/setup-keys/ctnoexpiry000000000002": keys[1],
-               "/api/policies": pols, "/api/events/audit": [nb_event(7)]}
+               "/api/policies": pols, "/api/events/audit": [nb_event(7)], "/api/routes": [],
+               "/api/groups": [{"id": "gall", "name": "All"}]}
     monkeypatch.setattr(decoy, "fetch_json", lambda c, path, opener=None: answers[path])
     monkeypatch.setattr(decoy, "fetch_events", lambda c, opener=None: answers["/api/events/audit"])
     cfg.key_ids.add("ctnoexpiry000000000002")
@@ -586,3 +587,30 @@ def test_a_test_key_touch_is_labelled_test_and_kept_apart(tmp_path, capsys):
     assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="true"} 1800000000' in m
     assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="false"} 0' in m
     assert json.loads(capsys.readouterr().out.splitlines()[0])["test"] is True
+
+
+def test_a_route_distributed_to_all_or_the_keys_group_without_access_control_is_an_exposure(watch, monkeypatch, capsys):
+    groups = [{"id": "gall", "name": "All"}, {"id": "gdecoy", "name": "replica-sync"}, {"id": "gops", "name": "ops"}]
+    route = lambda rid, dist, acg=None, **kw: {"id": rid, "network_id": rid, "network": "192.0.2.0/24",  # noqa: E731
+                                               "groups": dist, "enabled": True, **({"access_control_groups": acg} if acg is not None else {}), **kw}
+    safe = [route("r-ops", ["gops"]), route("r-acl", ["gall"], ["gops"])]
+    assert decoy.route_exposures(safe, groups, {"gdecoy"}) == []
+    for r in (route("r-all", ["gops", "gall"]), route("r-own", ["gdecoy"], []),
+              route("r-dns", ["gall"], network=None, domains=["svc.zagros.example"])):
+        got = decoy.route_exposures(safe + [r], groups, {"gdecoy"})
+        assert len(got) == 1 and got[0][0] == f"route {r['id']}", got
+        msg = decoy.exposure_refusal(got)
+        assert msg.startswith("X-DECOY-001: ") and f"route {r['id']}" in msg and "network route" in msg
+    assert decoy.route_exposures([None, {"groups": "gall"}], "x", set()) == []
+    # Through the watch's own path: a route alone refuses the run and pages.
+    cfg, tmp = watch
+    answers = {f"/api/setup-keys/{KEY_ID}": {"id": KEY_ID, "valid": True, "expires": "0001-01-01T00:00:00Z",
+                                             "auto_groups": ["gdecoy"]},
+               "/api/policies": [], "/api/routes": [route("r-all", ["gall"])], "/api/groups": groups}
+    monkeypatch.setattr(decoy, "fetch_json", lambda c, path, opener=None: answers[path])
+    monkeypatch.setattr(decoy, "fetch_events", lambda c, opener=None: [])
+    monkeypatch.setattr(decoy, "WatchConfig", lambda env: cfg)
+    assert decoy.main(["issued-exposure-check"]) == 2
+    assert "route r-all" in capsys.readouterr().err
+    assert decoy.main(["issued-watch"]) == 2
+    assert 'goat_decoy_issued_key_exposed{kind="setup-key"} 1' in (tmp / "goat_decoy_issued.prom").read_text()

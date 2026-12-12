@@ -103,13 +103,14 @@ python3 ops/decoy/decoy.py check --file notes.txt --json
 
 A setup key planted in a file, which grants nothing and pages when a peer joins with it. The goat command has no verb that mints one; it is minted through the NetBird management API with the goatnet's `netbird-infra` token (`<SITE>_NB_API_TOKEN`). The commands use the example goatnet zagros.
 
-1. **Check that `All` grants nothing.** NetBird puts every peer in its `All` group. The deploy checks this on every run and the issued watch on every pass (`X-DECOY-001`, `DecoyIssuedKeyExposed`); look first, so the key is not minted for nothing:
+1. **Check that `All` grants nothing.** NetBird puts every peer in its `All` group. No access rule may name `All`, and no network route may be distributed to `All` without an access-control group. The deploy checks both on every run and the issued watch on every pass (`X-DECOY-001`, `DecoyIssuedKeyExposed`); look first, so the key is not minted for nothing:
 
    ```bash
    curl -sS -H "Authorization: Token $ZAGROS_NB_API_TOKEN" https://mgmt.zagros.example.org/api/policies
+   curl -sS -H "Authorization: Token $ZAGROS_NB_API_TOKEN" https://mgmt.zagros.example.org/api/routes
    ```
 
-   If one names `All`, the key would grant that rule's access: change the rule first.
+   If a rule names `All`, or a route lists the `All` group's id in `groups` with an empty `access_control_groups`, the key would grant that access: change the rule or route first.
 2. **Create a group with no members and no rule** under a plausible name, and keep its `id`:
 
    ```bash
