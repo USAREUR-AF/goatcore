@@ -60,8 +60,11 @@ TLS on SPIFFE certificates from the site's SPIRE; the receiver listens on the ob
 host's site LAN address alone and writes to OpenObserve there
 (`roles/obs-log-receiver`, goat-logship's `templates/vector-obs-sink.yaml.j2`).
 Receiver and sink: built, off by default, measured by
-`tests/test_obs_log_receiver.py`. goat-logship reading the sink file with its own
-spiffe-helper: designed.
+`tests/test_obs_log_receiver.py`. goat-logship loads the sink file as a second
+Vector configuration and takes its SVID from its own spiffe-helper, with a SPIRE
+entry under the host's agent, when a site sets `logship_obs_receivers`
+(`roles/goat-logship/tasks/obs-sink.yml`): built, measured by
+`roles/goat-logship/tests/render.sh` and `tests/test_obs_log_receiver.py`.
 
 ## Signals (all proven in F-263, not invented)
 

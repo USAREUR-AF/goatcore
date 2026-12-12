@@ -53,4 +53,13 @@ in CI by [`ops/ci/check-logship-dictionary.sh`](../../../../ci/check-logship-dic
 every `metadata.dictionary_id` a transform emits must map to a row in
 [`ops/logging/goat-logship/dictionary.yaml`](../../../../logging/goat-logship/dictionary.yaml).
 
+The sinks to the obs hosts' log receivers (ADR 1331): `render.sh`'s `obs-sink`
+case sets two receivers and checks that Vector loads the sink file as a second
+`--config`, mounts the SVID directory read-only and maps each receiver's DNS
+name to its address; that the spiffe-helper runs as the collector's uid:gid
+with no network and a digest-pinned image; and that every sink input is a
+component of `vector.yaml`. With no receivers there is no helper, sink file or
+SVID mount. `tests/test_obs_log_receiver.py` runs the sender's tasks and
+`vector validate` on both files in the pinned image.
+
 Run: `./syntax-check.sh`.

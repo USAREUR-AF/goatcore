@@ -110,6 +110,56 @@ if case not in ("bind-all", "no-counter", "no-ct"):
           and 'iifname != "br-0123456789ab" meta l4proto tcp ct original ip daddr 172.17.0.1 ct original proto-dst 9598 counter drop' in nft,
           "exposure guard admits the gateway binding only from the scraper's bridge")
 
+# 6. The sinks to the obs hosts' log receivers (ADR 1331). Case obs-sink sets
+#    two receivers; every other case sets none.
+helper = svc.get("goat-logship-spiffe-helper")
+if case == "obs-sink":
+    check(vec.get("command") == ["--config", "/etc/vector/vector.yaml", "--config", "/etc/vector/obs-sink.yaml"],
+          f"Vector loads vector.yaml and the sink file ({vec.get('command')})")
+    check("/opt/goat-logship/obs-sink.yaml:/etc/vector/obs-sink.yaml:ro" in vec.get("volumes", []),
+          "the sink file is mounted read-only where Vector loads it")
+    check("/opt/goat-logship/svid:/svid:ro" in vec.get("volumes", []),
+          "Vector mounts the SVID directory read-only")
+    check(sorted(vec.get("extra_hosts", [])) == ["obs-log-receiver.obs-a:192.0.2.20",
+                                                 "obs-log-receiver.obs-b:192.0.2.21"],
+          f"each receiver's DNS name resolves to its LAN address ({vec.get('extra_hosts')})")
+    check("goat-logship-spiffe-helper" in vec.get("depends_on", [])
+          and "goat-logship-docker-proxy" in vec.get("depends_on", []),
+          f"Vector starts after the helper and the proxy ({vec.get('depends_on')})")
+    check(helper is not None, "spiffe-helper service rendered")
+    check(helper is not None and str(helper.get("user")) == str(vec.get("user")),
+          "the helper runs as the collector's uid:gid, so its 0600 key is Vector's alone")
+    check(helper is not None and helper.get("network_mode") == "none" and "ports" not in helper
+          and helper.get("cap_drop") == ["ALL"],
+          "the helper has no network, no port and no capabilities")
+    check(helper is not None and str(helper.get("image", "")).endswith("@sha256:" + "1" * 64),
+          "the helper image is the digest-pinned one")
+    check(helper is not None and "/run/spire/sockets:/run/spire/sockets:ro" in helper.get("volumes", [])
+          and "/opt/goat-logship/svid:/svid" in helper.get("volumes", []),
+          "the helper reads the agent socket and writes the SVID directory")
+    with open(f"{d}/obs-sink.yaml") as sink_file:
+        sinks = yaml.safe_load(sink_file)["sinks"]
+    check(sorted(sinks) == ["obs_lan_1", "obs_lan_2"], f"one sink per receiver ({sorted(sinks)})")
+    check(not (set(sinks) & set(vector.get("sinks", {}))), "the sink file adds names vector.yaml does not use")
+    inputs = set(vector.get("sources", {})) | set(vector.get("transforms", {}))
+    check(all(set(s["inputs"]) <= inputs for s in sinks.values()),
+          "every sink input is a component of vector.yaml")
+    check(sinks["obs_lan_2"]["address"] == "obs-log-receiver.obs-b:6001", "the receiver's port is used")
+    tls = sinks["obs_lan_1"]["tls"]
+    check(tls.get("verify_certificate") is True and tls.get("verify_hostname") is True
+          and tls.get("crt_file") == "/svid/logship.crt" and tls.get("key_file") == "/svid/logship.key"
+          and tls.get("ca_file") == "/svid/bundle.crt",
+          "mutual TLS with the helper's files, the receiver's certificate and name verified")
+    with open(f"{d}/spiffe-helper.conf") as helper_conf:
+        conf = helper_conf.read()
+    check('svid_file_name        = "logship.crt"' in conf and 'svid_key_file_name    = "logship.key"' in conf
+          and 'svid_bundle_file_name = "bundle.crt"' in conf and 'cert_dir              = "/svid"' in conf,
+          "the helper writes the file names the sinks read")
+else:
+    check(vec.get("command") == ["--config", "/etc/vector/vector.yaml"], "no receivers: Vector loads vector.yaml alone")
+    check(helper is None and "extra_hosts" not in vec, "no receivers: no spiffe-helper and no extra hosts")
+    check(not any(":/svid" in v for v in vec.get("volumes", [])), "no receivers: no SVID mount")
+
 if case == "no-counter":
     with open(f"{d}/logship-expose-guard.nft") as guard_file:
         nft = guard_file.read()

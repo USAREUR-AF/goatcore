@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Writes goat-logship's SVID and the site bundle for its sinks to the obs
+# hosts' log receivers (ADR 1331), and rewrites them at each rotation. Vector
+# reads the files at each new connection. Runs as the collector's user, so the
+# 0600 key it writes is Vector's to read.
+agent_address         = "/run/spire/sockets/agent.sock"
+cmd                   = ""
+cmd_args              = ""
+cert_dir              = "/svid"
+svid_file_name        = "logship.crt"
+svid_key_file_name    = "logship.key"
+svid_bundle_file_name = "bundle.crt"
+renew_signal          = ""
