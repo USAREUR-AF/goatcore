@@ -5,10 +5,17 @@
 //! Driven through the built binary (`goat topic ls`, whose first request is
 //! `GET /api/catalog`) against a local stub portal.
 
-use wiremock::matchers::{method, path};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn ls(portal_endpoint: &str) -> std::process::Output {
+    goat(portal_endpoint, &["topic", "ls"]).await
+}
+
+async fn goat(portal_endpoint: &str, args: &[&str]) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let context = dir.path().join("contexts/fixture");
     std::fs::create_dir_all(&context).unwrap();
@@ -22,18 +29,18 @@ async fn ls(portal_endpoint: &str) -> std::process::Output {
         std::time::Duration::from_secs(20),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_goat"))
             .env_clear()
+            .env("RUST_LOG", "off")
             .args([
                 "--profile-dir",
                 dir.path().to_str().unwrap(),
                 "--context",
                 "fixture",
-                "topic",
-                "ls",
             ])
+            .args(args)
             .output(),
     )
     .await
-    .expect("the listing must finish")
+    .expect("the command must finish")
     .unwrap()
 }
 
@@ -153,4 +160,164 @@ async fn no_answer_at_all_is_still_unreachable_exit_4() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(4), "{stderr}");
     assert!(stderr.contains("code: E_PORTAL_UNREACHABLE"), "{stderr}");
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicCreateFixture {
+    name: String,
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Value,
+    api_code: String,
+    cli_code: String,
+    exit: i32,
+    guidance: String,
+    input_key: Option<String>,
+    input_format: Option<String>,
+    request_id: Option<String>,
+}
+
+#[tokio::test]
+async fn topic_create_renders_shared_error_fixtures() {
+    const KEY: &str = "zagros/weather/observations";
+    const PATH: &str = "/api/orgs/zagros/topics";
+    let fixtures: Vec<TopicCreateFixture> = serde_json::from_str(include_str!(
+        "../../../ops/goat-zenoh-portal/web/e2e/fixtures/topic-create-errors.json"
+    ))
+    .unwrap();
+    for mut fixture in fixtures {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/orgs"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let fields = fixture.body["field_errors"].as_array();
+        let correct_and_retry = fields.is_some_and(|fields| fields.len() == 2);
+        if correct_and_retry {
+            Mock::given(method("POST"))
+                .and(path(PATH))
+                .and(body_partial_json(
+                    json!({"format": "json", "description": "Corrected"}),
+                ))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                    "id": 7, "org_prefix": "zagros", "key_pattern": KEY
+                })))
+                .with_priority(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let content_type = fixture.headers.remove("Content-Type").unwrap();
+        let mut response = ResponseTemplate::new(fixture.status)
+            .set_body_raw(fixture.body.to_string(), &content_type);
+        for (name, value) in fixture.headers {
+            response = response.insert_header(name.as_str(), value.as_str());
+        }
+        Mock::given(method("POST"))
+            .and(path(PATH))
+            .respond_with(response)
+            .with_priority(2)
+            .expect(if correct_and_retry { 2 } else { 1 })
+            .mount(&server)
+            .await;
+
+        let long_format = format!("protobuf:{}", "a".repeat(24));
+        let long_description = "a".repeat(2001);
+        let (format, description) = if correct_and_retry {
+            (long_format.as_str(), long_description.as_str())
+        } else {
+            (
+                fixture.input_format.as_deref().unwrap_or("json"),
+                "Description",
+            )
+        };
+        let languages = if correct_and_retry {
+            &["en", "es"][..]
+        } else {
+            &["en"]
+        };
+        for lang in languages {
+            let out = goat(
+                &server.uri(),
+                &[
+                    "--lang",
+                    lang,
+                    "topic",
+                    "create",
+                    "--format",
+                    format,
+                    "--description",
+                    description,
+                    fixture.input_key.as_deref().unwrap_or(KEY),
+                ],
+            )
+            .await;
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_answer(
+                out.status.code().unwrap_or(-1),
+                &stderr,
+                fixture.exit,
+                &fixture.cli_code,
+                &[&format!("api-code: {}", fixture.api_code)],
+            );
+            assert!(out.stdout.is_empty(), "{} reported success", fixture.name);
+            assert!(
+                stderr
+                    .to_lowercase()
+                    .contains(&fixture.guidance.to_lowercase()),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("operator-key collect"), "{stderr}");
+            if let Some(request_id) = fixture.request_id.as_deref() {
+                assert!(
+                    stderr.contains(&format!("request-id: {request_id}")),
+                    "{stderr}"
+                );
+            }
+            if let Some(action) = fixture.body["recovery"]["action"].as_str() {
+                assert!(
+                    stderr.contains(&format!("recovery-action: {action}")),
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(&format!("goat topic show -- '{KEY}'")),
+                    action == "inspect_existing_topic",
+                    "{stderr}"
+                );
+            }
+            for field in fields.into_iter().flatten() {
+                let expected = format!(
+                    "field: {} ({}): {}",
+                    field["field"].as_str().unwrap(),
+                    field["code"].as_str().unwrap(),
+                    field["message"].as_str().unwrap(),
+                );
+                assert!(stderr.contains(&expected), "{stderr}");
+            }
+        }
+        if correct_and_retry {
+            let out = goat(
+                &server.uri(),
+                &[
+                    "topic",
+                    "create",
+                    "--format",
+                    "json",
+                    "--description",
+                    "Corrected",
+                    KEY,
+                ],
+            )
+            .await;
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("created topic"));
+        }
+    }
 }
