@@ -246,7 +246,6 @@ dependencies = [
  "aws-lc-rs",
  "rcgen",
  "rustls",
- "rustls-pki-types",
 ]
 
 [[package]]
