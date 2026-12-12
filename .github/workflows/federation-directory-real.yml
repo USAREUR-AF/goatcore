@@ -20,6 +20,8 @@ on:
       - 'tests/test_saltlick_pin.py'
       - '.github/workflows/federation-directory-real.yml'
   merge_group:
+  # The weekly path-filtered run starts it on main (ops/ci/weekly-path-filtered.py).
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
