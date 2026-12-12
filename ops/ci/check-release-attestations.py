@@ -12,6 +12,12 @@ check. For every workflow under .github/workflows/ this refuses:
   - a workflow that pushes a ghcr.io image without the composite action
     .github/actions/attest-image, which attests provenance and one SBOM per
     platform. A job that calls _image-build.yml is covered through it;
+  - an image pushed on a run that is neither on main nor on a tag: a job that
+    pushes has the job if: MAIN_OR_TAG (or `(MAIN_OR_TAG) && ...`), or else every
+    pushing step in it has that step if: or, for docker/build-push-action, that
+    push: with outputs that do not push. The attest-image job needs every other
+    push job, and its if: is absent, MAIN_OR_TAG, or
+    `(MAIN_OR_TAG) && needs.<a job it needs>.outputs.<x> != ''`;
   - a registry-bound image build that leaves BuildKit's attestations on: a
     docker/build-push-action step that may push (a `push` other than false, or
     `outputs` naming a registry or push=true) without `provenance: false`, or with
@@ -165,19 +171,152 @@ def buildx_push_problems(step):
             yield "`docker buildx build` pushes without `--provenance=false`"
 
 
+def step_pushes(step):
+    """A step that may push an image: a registry-bound docker/build-push-action, or
+    a run with docker push, buildx imagetools create, crane, oras, skopeo, or a
+    docker buildx build that pushes."""
+    if uses(step, BUILD_PUSH) and registry_bound(step):
+        return True
+    run = str(step.get("run", ""))
+    return bool(SHELL_PUSH.search(run)) or any(
+        re.search(r"\bdocker\s+buildx\s+build\b.*(--push\b|type=registry|push=true)", line)
+        for line in joined_lines(run)
+    )
+
+
 def pushes_ghcr_image(text, workflow):
-    if "ghcr.io" not in text:
-        return False
-    for step in steps_of(workflow):
-        if uses(step, BUILD_PUSH) and registry_bound(step):
-            return True
-        run = str(step.get("run", ""))
-        if SHELL_PUSH.search(run) or any(
-            re.search(r"\bdocker\s+buildx\s+build\b.*(--push\b|type=registry|push=true)", line)
-            for line in joined_lines(run)
-        ):
+    return "ghcr.io" in text and any(step_pushes(s) for s in steps_of(workflow))
+
+
+def pushing_jobs(workflow):
+    """The jobs with a step that may push an image, each with those steps."""
+    out = {}
+    for name, job in jobs_of(workflow).items():
+        steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict) and step_pushes(s)]
+        if steps:
+            out[name] = steps
+    return out
+
+
+# The condition that only a run on main or on a tag meets (G); a push job or step
+# and an attest-image job are held to it.
+MAIN_OR_TAG = "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')"
+
+
+def matching_paren(s, i):
+    """The index of the parenthesis closing the one at s[i], or -1; quoted strings
+    ('...', with '' for a quote) are skipped."""
+    depth, quoted = 0, False
+    for k in range(i, len(s)):
+        ch = s[k]
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def top_level_or(s):
+    depth, quoted = 0, False
+    for k, ch in enumerate(s):
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and s.startswith("||", k):
             return True
     return False
+
+
+def normalised(cond):
+    """An if: or push: value as an expression: ${{ }} removed, whitespace runs
+    made one space, parentheses around the whole removed."""
+    s = str(cond).strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", s, re.S)
+    if m:
+        s = m.group(1)
+    s = " ".join(s.split())
+    while s.startswith("(") and matching_paren(s, 0) == len(s) - 1:
+        s = s[1:-1].strip()
+    return s
+
+
+def after_main_or_tag(cond):
+    """For a condition that is MAIN_OR_TAG, or `(MAIN_OR_TAG) && <more>` with no
+    top-level || in <more>: <more> ('' for the first). Otherwise None."""
+    s = normalised(cond)
+    if s == MAIN_OR_TAG:
+        return ""
+    head = f"({MAIN_OR_TAG}) && "
+    if s.startswith(head) and s[len(head):] and not top_level_or(s[len(head):]):
+        return s[len(head):]
+    return None
+
+
+def main_or_tag_only(cond):
+    return after_main_or_tag(cond) is not None
+
+
+def why_step_ungated(step):
+    """Why a pushing step can push on a run that is neither on main nor on a tag,
+    or None: its if: is MAIN_OR_TAG first, or, for docker/build-push-action, its
+    push: is MAIN_OR_TAG first and its outputs do not push."""
+    if "if" in step and main_or_tag_only(step["if"]):
+        return None
+    if uses(step, BUILD_PUSH):
+        w = step.get("with") or {}
+        if re.search(r"type=registry|push=true", str(w.get("outputs", ""))):
+            return "its outputs push and its if: is not the main-or-tag condition"
+        if "push" in w and main_or_tag_only(w["push"]):
+            return None
+        return "neither its if: nor its push: is the main-or-tag condition"
+    return "its if: is not the main-or-tag condition"
+
+
+def image_gate_problems(name, workflow):
+    """Who may push and when the push is attested:
+      - every job with the attest-image action requires (needs, transitively, to
+        succeed) every other job that pushes an image;
+      - such a job's if: is absent, MAIN_OR_TAG, or
+        `(MAIN_OR_TAG) && needs.<a job it requires>.outputs.<x> != ''`;
+      - a job that pushes has the job if: MAIN_OR_TAG or `(MAIN_OR_TAG) && ...`,
+        or else every pushing step in it is held to MAIN_OR_TAG (why_step_ungated)."""
+    jobs = jobs_of(workflow)
+    pushers = pushing_jobs(workflow)
+    out = []
+    for aname, ajob in jobs.items():
+        if not any(isinstance(s, dict) and uses(s, ATTEST_IMAGE) for s in (ajob or {}).get("steps") or []):
+            continue
+        ancestors = required_ancestors(jobs, aname)
+        missing = sorted(set(pushers) - ancestors - {aname})
+        if missing:
+            out.append(f"{name}: attest-image job '{aname}' can run without the push job(s) "
+                       f"{', '.join(missing)} succeeding: it must need each of them")
+        if "if" in (ajob or {}):
+            more = after_main_or_tag(ajob["if"])
+            m = re.fullmatch(r"needs\.([A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+ != ''", more or "")
+            if more != "" and not (m and m.group(1) in ancestors):
+                out.append(f"{name}: attest-image job '{aname}' has the if: '{normalised(ajob['if'])}': only the "
+                           "main-or-tag condition, alone or with `&& needs.<a job it needs>.outputs.<x> != ''`, is allowed")
+    for pname, steps in pushers.items():
+        if "if" in (jobs[pname] or {}) and main_or_tag_only(jobs[pname]["if"]):
+            continue
+        for s in steps:
+            why = why_step_ungated(s)
+            if why:
+                out.append(f"{name}: job '{pname}' pushes in '{s.get('name') or s.get('uses') or 'a step'}' "
+                           f"on a run that is neither on main nor on a tag: {why}, and the job's if: is not either")
+    return out
 
 
 def pushed_image_names(text, workflow):
@@ -362,6 +501,7 @@ def workflow_problems(name, text):
             if why:
                 problems.append(f"{name}: pushes a ghcr.io image after a conditional attest-image step "
                                 f"('{s.get('name') or s.get('uses')}': {why}), which counts as none")
+        problems += image_gate_problems(name, workflow)
 
     for s in steps:
         label = s.get("name") or s.get("uses") or "a step"

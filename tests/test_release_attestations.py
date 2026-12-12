@@ -3,8 +3,8 @@
 
 ops/ci/check-release-attestations.py refuses a workflow that attaches release
 files without a provenance step and an SBOM step, one that pushes a ghcr.io image
-without the attest-image action, a registry-bound image build that leaves
-BuildKit's attestations on, and a fleet-pins row with image_workflow: null whose
+without the attest-image action, an image push that a run off main and every
+tag can make, a registry-bound image build that leaves BuildKit's attestations on, and a fleet-pins row with image_workflow: null whose
 image a goatcore workflow pushes (ADR 1318, docs/design/sbom-and-provenance.md
 section 6). These cases run its rules on small workflows, then the checker on
 this tree."""
@@ -44,10 +44,25 @@ ATTEST_IMAGE = """
           image: ghcr.io/example-org/tool"""
 
 
-def workflow(*steps):
+G = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))"
+
+
+def workflow(*steps, job_if=None):
     """A one-job workflow; each step is YAML already indented as a step of `steps:`."""
     body = "".join(s.lstrip("\n") + "\n" for s in steps)
-    return "name: t\non: push\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n" + body
+    gate = f"    if: {job_if}\n" if job_if else ""
+    return ("name: t\non: push\npermissions:\n  contents: read\njobs:\n  j:\n" + gate
+            + "    runs-on: ubuntu-24.04\n    steps:\n" + body)
+
+
+def gated(*steps):
+    """A one-job workflow that runs only on main or a tag."""
+    return workflow(*steps, job_if=G)
+
+
+def step_if(step, cond):
+    return step.replace("      - uses:", f"      - if: {cond}\n        uses:", 1).replace(
+        "      - run:", f"      - if: {cond}\n        run:", 1)
 
 
 def release(files="dist/*"):
@@ -214,18 +229,18 @@ class PublishOrder(unittest.TestCase):
 class Images(unittest.TestCase):
     def test_a_ghcr_push_needs_attest_image(self):
         push = run("docker push ghcr.io/example-org/tool:sha-abc")
-        got = check({"i.yml": workflow(push)})
+        got = check({"i.yml": gated(push)})
         self.assertEqual(len(got), 1, got)
         self.assertIn("attest-image", got[0])
-        self.assertEqual(check({"i.yml": workflow(push, ATTEST_IMAGE)}), [])
+        self.assertEqual(check({"i.yml": gated(push, ATTEST_IMAGE)}), [])
 
     def test_a_conditional_attest_image_is_refused(self):
         push = run("docker push ghcr.io/example-org/tool:sha-abc")
         for key in ("if: false", "continue-on-error: true"):
             step = ATTEST_IMAGE.replace("      - uses:", f"      - {key}\n        uses:")
-            got = check({"i.yml": workflow(push, step)})
+            got = check({"i.yml": gated(push, step)})
             self.assertTrue(has(got, "conditional attest-image step"), (key, got))
-        job = workflow(push, ATTEST_IMAGE).replace("    runs-on:", "    continue-on-error: true\n    runs-on:")
+        job = gated(push, ATTEST_IMAGE).replace("    runs-on:", "    continue-on-error: true\n    runs-on:")
         self.assertTrue(has(check({"i.yml": job}), "conditional attest-image step", "continue-on-error on its job"))
 
     def test_a_push_elsewhere_is_not_a_ghcr_push(self):
@@ -233,21 +248,21 @@ class Images(unittest.TestCase):
 
     def test_a_registry_bound_build_must_turn_provenance_off(self):
         on = build_push(push="true", tags="ghcr.io/example-org/tool:1")
-        got = check({"i.yml": workflow(on, ATTEST_IMAGE)})
+        got = check({"i.yml": gated(on, ATTEST_IMAGE)})
         self.assertEqual(len(got), 1, got)
         self.assertIn("provenance: false", got[0])
         off = build_push(push="true", provenance="false", sbom="false", tags="ghcr.io/example-org/tool:1")
-        self.assertEqual(check({"i.yml": workflow(off, ATTEST_IMAGE)}), [])
+        self.assertEqual(check({"i.yml": gated(off, ATTEST_IMAGE)}), [])
 
     def test_an_expression_push_and_a_registry_output_are_registry_bound(self):
         expr = build_push(push="${{ github.event_name != 'pull_request' }}", tags="ghcr.io/example-org/tool:1")
-        self.assertEqual(len(check({"i.yml": workflow(expr, ATTEST_IMAGE)})), 1)
+        self.assertEqual(len(check({"i.yml": gated(expr, ATTEST_IMAGE)})), 1)
         out = build_push(outputs="type=image,name=ghcr.io/example-org/tool,push-by-digest=true,push=true")
-        self.assertEqual(len(check({"i.yml": workflow(out, ATTEST_IMAGE)})), 1)
+        self.assertEqual(len(check({"i.yml": gated(out, ATTEST_IMAGE)})), 1)
 
     def test_sbom_on_is_refused(self):
         on = build_push(push="true", provenance="false", sbom="true", tags="ghcr.io/example-org/tool:1")
-        got = check({"i.yml": workflow(on, ATTEST_IMAGE)})
+        got = check({"i.yml": gated(on, ATTEST_IMAGE)})
         self.assertEqual(len(got), 1, got)
         self.assertIn("sbom", got[0])
 
@@ -259,16 +274,86 @@ class Images(unittest.TestCase):
 
     def test_buildx_build_push_must_turn_provenance_off(self):
         on = run("docker buildx build --platform linux/amd64 \\\n  --push -t ghcr.io/example-org/tool:1 .")
-        got = check({"i.yml": workflow(on, ATTEST_IMAGE)})
+        got = check({"i.yml": gated(on, ATTEST_IMAGE)})
         self.assertEqual(len(got), 1, got)
         self.assertIn("--provenance=false", got[0])
         off = run("docker buildx build --provenance=false --sbom=false \\\n  --push -t ghcr.io/example-org/tool:1 .")
-        self.assertEqual(check({"i.yml": workflow(off, ATTEST_IMAGE)}), [])
+        self.assertEqual(check({"i.yml": gated(off, ATTEST_IMAGE)}), [])
 
     def test_ci_fixture_workflows_are_outside(self):
         push = run("docker push ghcr.io/example-org/peering-fixture-a:1")
-        self.assertEqual(check({"peering-fixtures.yml": workflow(push)}), [])
-        self.assertEqual(len(check({"other.yml": workflow(push)})), 1)
+        self.assertEqual(check({"peering-fixtures.yml": gated(push)}), [])
+        self.assertEqual(len(check({"other.yml": gated(push)})), 1)
+
+
+class ImageGate(unittest.TestCase):
+    """Only a run on main or a tag pushes an image, and the job that attests it
+    needs every job that pushes (design section 6)."""
+    PUSH = run("docker push ghcr.io/example-org/tool:sha-abc")
+
+    def two_jobs(self, push_if=G, attest_if=None, push=None, needs="[push]"):
+        def gate(cond):
+            return f"    if: {cond}\n" if cond is not None else ""
+        steps = (push or self.PUSH).lstrip("\n") + "\n"
+        return ("name: t\non: push\npermissions:\n  contents: read\njobs:\n"
+                "  push:\n" + gate(push_if) + "    runs-on: ubuntu-24.04\n"
+                "    outputs:\n      digest: ${{ steps.p.outputs.digest }}\n    steps:\n" + steps
+                + "  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+                "  attest:\n" + (f"    needs: {needs}\n" if needs else "") + gate(attest_if)
+                + "    runs-on: ubuntu-24.04\n    steps:\n" + ATTEST_IMAGE.lstrip("\n") + "\n")
+
+    def test_the_attest_job_passes_with_no_if_the_gate_or_the_gate_and_a_pushed_digest(self):
+        for cond in (None, G, "${{ %s }}" % G, "${{ %s && needs.push.outputs.digest != '' }}" % G):
+            self.assertEqual(check({"i.yml": self.two_jobs(attest_if=cond)}), [], cond)
+
+    def test_an_attest_job_if_that_can_skip_or_diverge_is_refused(self):
+        for cond in ("false", "${{ always() }}",
+                     "${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}",
+                     "${{ github.ref_type == 'tag' }}",
+                     "${{ %s && needs.other.outputs.digest != '' }}" % G,
+                     "${{ %s && github.event_name == 'push' }}" % G):
+            got = check({"i.yml": self.two_jobs(attest_if=cond)})
+            self.assertTrue(has(got, "attest-image job 'attest' has the if:"), (cond, got))
+
+    def test_an_attest_job_that_does_not_need_the_push_job_is_refused(self):
+        for needs in (None, "[other]"):
+            got = check({"i.yml": self.two_jobs(needs=needs)})
+            self.assertTrue(has(got, "can run without the push job(s) push"), (needs, got))
+
+    def test_a_push_job_without_the_gate_is_refused(self):
+        for cond in (None, "github.event_name != 'pull_request'",
+                     "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request'",
+                     "%s && github.event_name != 'pull_request' || github.event_name == 'workflow_dispatch'" % G):
+            got = check({"i.yml": self.two_jobs(push_if=cond)})
+            self.assertTrue(has(got, "job 'push' pushes in"), (cond, got))
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if="%s && github.event_name != 'pull_request'" % G)}), [])
+
+    def test_the_step_form_passes(self):
+        step = step_if(self.PUSH, "%s && github.event_name != 'pull_request'" % G)
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=step)}), [])
+        bp = build_push(push="${{ %s && github.event_name != 'pull_request' }}" % G, provenance="false",
+                        tags="ghcr.io/example-org/tool:1")
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=bp)}), [])
+
+    def test_a_push_step_without_the_gate_is_refused(self):
+        step = step_if(self.PUSH, "github.event_name != 'pull_request'")
+        got = check({"i.yml": self.two_jobs(push_if=None, push=step)})
+        self.assertTrue(has(got, "job 'push' pushes in", "its if: is not the main-or-tag condition"), got)
+
+    def test_a_build_push_action_push_true_without_the_gate_is_refused(self):
+        bp = build_push(push="true", provenance="false", tags="ghcr.io/example-org/tool:1")
+        got = check({"i.yml": self.two_jobs(push_if=None, push=bp)})
+        self.assertTrue(has(got, "neither its if: nor its push: is the main-or-tag condition"), got)
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=step_if(bp, G))}), [])
+
+    def test_a_build_push_action_pushing_through_outputs_needs_the_gate_on_its_step(self):
+        out = "type=image,name=ghcr.io/example-org/tool,push-by-digest=true,push=true"
+        for bp in (build_push(provenance="false", outputs=out),
+                   build_push(push="${{ %s }}" % G, provenance="false", outputs=out)):
+            got = check({"i.yml": self.two_jobs(push_if=None, push=bp)})
+            self.assertTrue(has(got, "its outputs push and its if: is not the main-or-tag condition"), got)
+        bp = step_if(build_push(provenance="false", outputs=out), "%s && github.event_name != 'pull_request'" % G)
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=bp)}), [])
 
 
 class Pins(unittest.TestCase):
@@ -292,6 +377,7 @@ class Pins(unittest.TestCase):
           IMAGE_NAME: own-tool
         jobs:
           j:
+            if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
             runs-on: ubuntu-24.04
             steps:
               - run: echo "REGISTRY_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_ENV"
