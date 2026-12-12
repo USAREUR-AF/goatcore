@@ -14,7 +14,8 @@
 #     -i inventory/<site>-network-jump.ini spire-agent-deploy.yml \
 #     -e target=<site>_network_jump_hosts -l <machine> \
 #     -e spire_agent_ca_holder=<server> \
-#     -e 'spire_agent_server_address={{ hostvars["<server>"].spire_server_bind_address }}'
+#     -e 'spire_agent_server_address={{ hostvars["<server>"].spire_server_bind_address }}' \
+#     -e 'spire_agent_server_port={{ hostvars["<server>"].spire_server_host_port }}'
 
 - name: Deploy an agent-only SPIRE node
   hosts: "{{ target | mandatory }}"
@@ -29,9 +30,17 @@
     # join-node attests a network-jump machine to (joinnode.rs spire_agent_values, GB-483):
     # the host of <site>_hosts whose router_role is A, else that group's only host when it
     # declares no router_role. Its address and host port are the ones it declares
-    # (spire_server_bind_address, spire_server_host_port), which tasks/server-bind.yml
-    # accepts only as an IPv4 address, not 0.0.0.0, not 127.x (GB-490). A value the caller
-    # passes, or one host_vars set, is kept.
+    # (spire_server_bind_address, spire_server_host_port). The server binds what
+    # roles/spire/tasks/server-bind.yml:13-17 accepts: an IPv4 address other than 0.0.0.0,
+    # loopback included (its default, which only the server's own agent reaches). This play
+    # also refuses a 127.x address: an agent on another host cannot reach the server's
+    # loopback (GB-490). It takes server-bind.yml's mesh rule too (server-bind.yml:22-28):
+    # with the server's spire_server_bind_on_mesh, its own mesh_ip_a and nothing else;
+    # without it, never its mesh_ip_a when that lies in NetBird's 100.64.0.0/10 (a goatlite's
+    # mesh_ip_a is its LAN address, and a bind there is the LAN path). join-node also reads
+    # the live NetBird policy on the mesh path (GB-491); this play does not. An address the
+    # caller passes, or one host_vars set, is kept with its port; a port set without an
+    # address gives way to the server's spire_server_host_port.
     - name: The site's SPIRE server, when the caller names none
       vars:
         _site: "{{ spire_agent_site_id | default('', true) or site_id | default('') }}"
@@ -65,6 +74,12 @@
     - name: The server's address, when the caller passes none
       vars:
         _bind: "{{ hostvars[spire_agent_ca_holder].spire_server_bind_address | default('') | string | trim }}"
+        _mesh: "{{ hostvars[spire_agent_ca_holder].mesh_ip_a | default('') | string | trim }}"
+        _on_mesh: "{{ hostvars[spire_agent_ca_holder].spire_server_bind_on_mesh | default(false) | bool }}"
+        _mesh_in_netbird: >-
+          {{ (_mesh.split('.') | first) == '100'
+             and ((_mesh.split('.') + ['0'])[1] | int) >= 64
+             and ((_mesh.split('.') + ['0'])[1] | int) <= 127 }}
       when: spire_agent_server_address | default('', true) | length == 0
       block:
         - name: The server declares an IPv4 address another host can reach
@@ -73,12 +88,18 @@
               - _bind is match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$')
               - not (_bind is match('^127[.]'))
               - _bind != '0.0.0.0'
+              - (_bind == _mesh) if (_on_mesh | bool) else (_bind != _mesh or not (_mesh_in_netbird | bool))
             fail_msg: >-
               spire-agent-deploy: the SPIRE server {{ spire_agent_ca_holder }} declares
-              spire_server_bind_address "{{ _bind or 'unset' }}", which an agent on
-              {{ inventory_hostname }} cannot reach (GB-490): tasks/server-bind.yml takes an
-              IPv4 address, neither 0.0.0.0 nor loopback. Declare a LAN address the two
-              hosts share in the server's host_vars or its site's group_vars, or pass
+              spire_server_bind_address "{{ _bind or 'unset' }}" (mesh_ip_a
+              "{{ _mesh or 'unset' }}", spire_server_bind_on_mesh {{ _on_mesh }}), which an agent on
+              {{ inventory_hostname }} cannot reach (GB-490): the agent needs an IPv4
+              address of the server other than 0.0.0.0 (which roles/spire/tasks/server-bind.yml
+              refuses) and other than loopback (which server-bind.yml accepts, its default, but
+              which answers only on the server itself), and, as server-bind.yml requires, its
+              own NetBird mesh address only with spire_server_bind_on_mesh and then nothing
+              else. Declare a LAN address the two hosts
+              share in the server's host_vars or its site's group_vars, or pass
               spire_agent_server_address. Nothing was changed.
         - name: The agent reaches the server there
           ansible.builtin.set_fact:

@@ -107,6 +107,31 @@ class SpireAgentDeployDerivesTheServer(unittest.TestCase):
                 self.assertNotEqual(rc, 0, log)
                 self.assertIn("GB-490", log)
 
+    def test_the_servers_mesh_address_needs_its_switch(self):
+        site = {"zagros_hosts": ["core-a"]}
+        on_mesh = {**SERVER, "spire_server_bind_address": "100.70.0.5", "mesh_ip_a": "100.70.0.5"}
+        with self.subTest("NetBird mesh address, no switch: refused"):
+            rc, _, log = self.run_play(inventory(site, **{"nj-1": {"site_id": "zagros"}, "core-a": on_mesh}))
+            self.assertNotEqual(rc, 0, log)
+            self.assertIn("GB-490", log)
+        with self.subTest("NetBird mesh address with spire_server_bind_on_mesh: taken"):
+            rc, got, log = self.run_play(inventory(site, **{"nj-1": {"site_id": "zagros"},
+                                                            "core-a": {**on_mesh, "spire_server_bind_on_mesh": True}}))
+            self.assertEqual(rc, 0, log)
+            self.assertEqual(got, {"holder": "core-a", "address": "100.70.0.5", "port": "8083"})
+        with self.subTest("the switch with another address: refused"):
+            rc, _, log = self.run_play(inventory(site, **{"nj-1": {"site_id": "zagros"},
+                                                          "core-a": {**SERVER, "mesh_ip_a": "100.70.0.5",
+                                                                     "spire_server_bind_on_mesh": True}}))
+            self.assertNotEqual(rc, 0, log)
+            self.assertIn("GB-490", log)
+        with self.subTest("a goatlite's mesh_ip_a is its LAN address: taken without the switch"):
+            rc, got, log = self.run_play(inventory(site, **{"nj-1": {"site_id": "zagros"},
+                                                            "core-a": {**SERVER, "spire_server_bind_address": "10.88.0.2",
+                                                                       "mesh_ip_a": "10.88.0.2"}}))
+            self.assertEqual(rc, 0, log)
+            self.assertEqual(got["address"], "10.88.0.2")
+
 
 if __name__ == "__main__":
     unittest.main()
