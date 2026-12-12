@@ -59,8 +59,10 @@
 # restart). After postgres-a is recreated, the next mgmt-host.yml or
 # site-bootstrap.yml run writes the blocks again.
 #
-# Requires: postgres-a running and ready. Include after the task that waits for
-# it, in every play that brings it up.
+# Requires: postgres-a running and ready: the server that stays up, which
+# `pg_isready -h 127.0.0.1` answers and the temporary server the image's
+# entrypoint runs on a new data directory does not. Include after the task
+# that waits for it, in every play that brings it up.
 
 - name: postgres-a pg_hba | each socket client is a service with its own role, database and uid
   vars:

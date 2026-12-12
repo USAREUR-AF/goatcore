@@ -38,6 +38,13 @@ map=<MAP>` where the same block's ident lines map the OS user postgres to every
 role (`<MAP> postgres all`), so the socket login as postgres keeps working.
 An ident line is MAP SYSTEM-USER PG-USER.
 
+Each file is read and written as its owner, the uid `stat` gives when run as
+the OS user postgres. postgres-a runs with no capabilities (cap_drop: ALL), so
+root in the container cannot enter $PGDATA, where ident_file is, and the OS
+user postgres cannot write the root-owned hba_file the image carries. A file
+`stat` finds missing reads as empty and is written as postgres; any other
+error from `stat` or from a read fails the run before anything is written.
+
 A file is written only when its content changes, in place, so its owner and
 mode stay, and Postgres then reloads. When a named block has lines or was in
 a file, the checks follow: no row of pg_hba_file_rules or
@@ -253,12 +260,26 @@ def psql(container, sql):
                   "-d", "postgres", "-qtA", "-F", "\t", "-c", sql)
 
 
-def read_file(container, path):
-    return docker("exec", "-u", "0", container, "sh", "-c", 'if [ -e "$1" ]; then cat "$1"; fi', "sh", path)
+def owner(container, path):
+    """The uid that owns path, or None when it does not exist. Run as the OS
+    user postgres, who can reach both the hba_file and $PGDATA."""
+    r = subprocess.run(["docker", "exec", "-u", "postgres", container, "stat", "-c", "%u", "--", path],
+                       capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip().isdigit():
+        return r.stdout.strip()
+    if "No such file or directory" in r.stderr:
+        return None
+    raise Refused(f"docker exec -u postgres {container} stat {path}: {r.stderr.strip() or r.stdout.strip()}")
 
 
-def write_file(container, path, text):
-    docker("exec", "-i", "-u", "0", container, "sh", "-c", 'cat > "$1"', "sh", path, stdin=text)
+def read_file(container, path, uid):
+    if uid is None:
+        return ""
+    return docker("exec", "-u", uid, container, "cat", "--", path)
+
+
+def write_file(container, path, text, uid):
+    docker("exec", "-i", "-u", uid or "postgres", container, "sh", "-c", 'cat > "$1"', "sh", path, stdin=text)
 
 
 def loaded_problems(container, blocks, where):
@@ -280,10 +301,10 @@ def reload(container):
 
 
 def restore(container, written):
-    """Write back each (path, old text), then reload: a file the server
+    """Write back each (path, old text, owner), then reload: a file the server
     rejects would stop postgres-a from starting at its next restart."""
-    for path, old in written:
-        write_file(container, path, old)
+    for path, old, uid in written:
+        write_file(container, path, old, uid)
     reload(container)
 
 
@@ -297,7 +318,8 @@ def main(argv):
         check_spec(blocks)
         hba_path = psql(container, "SHOW hba_file").strip()
         ident_path = psql(container, "SHOW ident_file").strip()
-        hba_old, ident_old = read_file(container, hba_path), read_file(container, ident_path)
+        hba_uid, ident_uid = owner(container, hba_path), owner(container, ident_path)
+        hba_old, ident_old = read_file(container, hba_path, hba_uid), read_file(container, ident_path, ident_uid)
         names = {b["name"] for b in blocks}
         present = names & (set(spans(hba_old.splitlines())) | set(spans(ident_old.splitlines())))
         if not present and not any(b["lines"] or b["ident_lines"] for b in blocks):
@@ -308,11 +330,11 @@ def main(argv):
         hba_changed, ident_changed = hba_new != hba_old, ident_new != ident_old
         written = []
         try:
-            for changed, path, old, new in ((hba_changed, hba_path, hba_old, hba_new),
-                                            (ident_changed, ident_path, ident_old, ident_new)):
+            for changed, path, old, new, uid in ((hba_changed, hba_path, hba_old, hba_new, hba_uid),
+                                                 (ident_changed, ident_path, ident_old, ident_new, ident_uid)):
                 if changed:
-                    written.append((path, old))
-                    write_file(container, path, new)
+                    written.append((path, old, uid))
+                    write_file(container, path, new, uid)
             if written:
                 reload(container)
             problems = loaded_problems(container, blocks, where)

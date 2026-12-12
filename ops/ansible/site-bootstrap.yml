@@ -614,8 +614,12 @@
           changed_when: true
 
         - name: wait for postgres-a ready
+          # On a new data directory the image's entrypoint first runs a temporary
+          # server that listens on the Unix socket only, runs the init
+          # files and stops it; pg_isready over the socket answers that server.
+          # Over TCP only the server that stays up answers.
           ansible.builtin.command:
-            cmd: docker exec postgres-a pg_isready -U postgres
+            cmd: docker exec postgres-a pg_isready -U postgres -h 127.0.0.1
           register: pg_ready
           retries: 30
           delay: 2
