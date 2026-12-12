@@ -7,7 +7,7 @@
 | Repo scope | goat core: `ops/spire-fips/`, and for the hops that follow `ops/zenoh/pqc-image/`, `crates/panoscope-core/src/tls.rs`, `ops/ory-fips/`, `ops/door-admit/`, `ops/netbird/`, `ops/ansible/roles/` (Traefik, Postgres, every role that starts a TLS service); design [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) |
 | Supersedes | — |
 | Superseded by | — |
-| Amends | [ADR 1305](1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md) (decision 1's group becomes SecP384r1MLKEM1024; decision 2's per-goatnet setting is withdrawn; decisions 5 and 7 name the new group; decisions 3, 4 and 6 stand) |
+| Amends | [ADR 1305](1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md) (decision 1's group and decision 2's per-goatnet setting; see Decision) |
 | Related | [ADR 1325](1325-database-tls-negotiates-secp256r1mlkem768-from-openssl-3-5-starting-with-replication.md) (the database group list, which moves in a later record), [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) (every hop on a validated module), [ADR 1303](1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (post-quantum key for the WireGuard mesh) |
 
 ## TL;DR (for a layperson)
