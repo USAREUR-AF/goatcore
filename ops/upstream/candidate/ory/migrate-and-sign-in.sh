@@ -17,7 +17,8 @@
 # is the candidate's. Every check must pass. Needs docker and python3.
 #
 #   migrate-and-sign-in.sh <kratos-now> <kratos-candidate> <hydra-now> <hydra-candidate> [dump-dir]
-#   e.g. migrate-and-sign-in.sh oryd/kratos:v1.3.1 oryd/kratos:v26.2.0 oryd/hydra:v2.3.0 oryd/hydra:v26.2.0
+# The current images are the ones ops/upstream/deps/ory.yaml pins; the candidates are
+# the release under test.
 set -uo pipefail
 
 KNOW="${1:?usage: migrate-and-sign-in.sh <kratos-now> <kratos-candidate> <hydra-now> <hydra-candidate> [dump-dir]}"
@@ -44,8 +45,11 @@ fail() { echo "  FAIL $*"; FAILS=$((FAILS + 1)); }
 $DOCKER network create "$NET" >/dev/null
 $DOCKER run -d --name "$TAG-pg" --network "$NET" -e POSTGRES_PASSWORD=cand -e POSTGRES_USER=cand \
   postgres:16-alpine >/dev/null
-for _ in $(seq 1 60); do $DOCKER exec "$TAG-pg" pg_isready -U cand >/dev/null 2>&1 && break; sleep 1; done
-$DOCKER exec "$TAG-pg" psql -qU cand -c 'CREATE DATABASE kratos' -c 'CREATE DATABASE hydra' postgres >/dev/null
+# The image's first server, during init, listens on its socket only and then
+# restarts; ready over TCP means the server that stays.
+for _ in $(seq 1 60); do $DOCKER exec "$TAG-pg" pg_isready -h 127.0.0.1 -U cand >/dev/null 2>&1 && break; sleep 1; done
+$DOCKER exec "$TAG-pg" psql -h 127.0.0.1 -qU cand -v ON_ERROR_STOP=1 -c 'CREATE DATABASE kratos' -c 'CREATE DATABASE hydra' postgres >/dev/null \
+  || { echo "[ERROR] creating the databases"; $DOCKER logs "$TAG-pg" 2>&1 | tail -10; exit 1; }
 
 KDSN="postgres://cand:cand@$TAG-pg:5432/kratos?sslmode=disable"
 HDSN="postgres://cand:cand@$TAG-pg:5432/hydra?sslmode=disable"
@@ -86,7 +90,7 @@ checks() {  # checks <label>
 say "== Ory candidate: Kratos $KNOW -> $KCAND, Hydra $HNOW -> $HCAND${DUMP:+, from $DUMP}"
 if [ -n "$DUMP" ]; then
   for db in kratos hydra; do
-    $DOCKER exec -i "$TAG-pg" psql -qU cand -v ON_ERROR_STOP=1 "$db" < "$DUMP/$db.sql" >/dev/null \
+    $DOCKER exec -i "$TAG-pg" psql -h 127.0.0.1 -qU cand -v ON_ERROR_STOP=1 "$db" < "$DUMP/$db.sql" >/dev/null \
       || { echo "[ERROR] restoring $DUMP/$db.sql"; exit 1; }
   done
   IDENT="${CANDIDATE_IDENTIFIER:?with a dump, name the identity}"; PASS="${CANDIDATE_PASSWORD:?}"
