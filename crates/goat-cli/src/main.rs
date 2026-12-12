@@ -343,6 +343,13 @@ enum Cmd {
     /// any error text, goat's own or a tool's words it carried — what
     /// happened, why, what to do, where to read (ADR 1199).
     Explain(cmd::explain::ExplainArgs),
+    /// Is a name, path or credential one of this goatnet's decoys (ADR
+    /// 1247)? Computed from the decoy seed in GOAT_DECOY_SEED; no list of
+    /// decoys exists. Never use and never trust a decoy.
+    Decoy {
+        #[command(subcommand)]
+        op: cmd::decoy::DecoyCmd,
+    },
     /// Publish synthetic samples to a topic. Default: trivial hello-
     /// world JSON at 1Hz. Pass `--format <.fds>` + `--message <Name>`
     /// to encode operator-supplied protobuf instead.
@@ -512,6 +519,7 @@ async fn run(cli: Cli) -> i32 {
         Cmd::Narrate(args) => cmd::narrate::run(&ctx, args).await,
         Cmd::Complete { op } => cmd::complete::run(&ctx, op).await,
         Cmd::Explain(args) => cmd::explain::run(&ctx, args).await,
+        Cmd::Decoy { op } => cmd::decoy::run(&ctx, op).await,
         Cmd::Mock(args) => cmd::mock::run(&ctx, args).await,
         Cmd::Admin { op } => {
             cmd::context::ensure_goatnet_facts(&ctx.profile).await;
