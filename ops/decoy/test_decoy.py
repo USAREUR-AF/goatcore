@@ -923,6 +923,48 @@ def test_a_recorded_placement_is_retired_only_inside_a_marked_directory():
     assert all(f["root"] != "/etc" for f in later["issued_placements"].get("700", []))
 
 
+def test_planted_directories_never_displace_a_real_name_from_the_draw():
+    names = [f"n{i:03d}" for i in range(200)]
+    facts = dict(RFACTS, dirs={p: list(names) for p in decoy.DIR_PARENTS})
+    first = _plan(facts=facts)
+    again = _plan(facts=_plant_dirs(first, facts))
+    assert [f["path"] for f in again["plant"]] == [f["path"] for f in first["plant"]]
+
+
+def test_one_plan_reserves_directories_across_every_group_of_the_host():
+    t = decoy.Templates(TDIR)
+    t.words = ["archive"]
+    eps = [{"kind": "false-documentation", "hosts": g, "count": 40, "parents": ["/opt"], "names": ["README.md"]}
+           for g in ("ga", "gb")]
+    doc = {"deception_service_zone": ZONE, "deception_entry_points": eps}
+    facts = dict(RFACTS, dirs={"/opt": []})
+    collided = False
+    for epoch in range(700, 704):
+        apart = [f["root"] for g in ("ga", "gb") for f in decoy.plan(doc, SEED, t, g, "zagros-a", facts, epoch)["plant"]]
+        collided = collided or len(set(apart)) < len(apart)
+        together = [f["root"] for f in decoy.plan(doc, SEED, t, ["ga", "gb"], "zagros-a", facts, epoch)["plant"]]
+        assert len(together) == len(set(together)) == 80
+    assert collided                # planned one group at a time, two groups do share a directory
+
+
+def test_a_recorded_placement_is_checked_against_its_recorded_content():
+    f = next(x for x in _plan(epoch=700)["plant"] if x["root"])
+    rec = {"700": [dict(f, sha256="f" * 64)]}
+    retired = {r["path"]: r for r in _plan(epoch=701, facts=dict(RFACTS, issued_placements=rec))["retire"]}
+    assert retired[f["path"]]["accept"] == ["f" * 64]
+
+
+def test_a_file_whose_directory_is_still_planted_is_retired_by_itself_and_kept_on_record():
+    now = _plan(epoch=701)
+    root = next(x["root"] for x in now["plant"] if x["root"])
+    old = {"path": root + "/OLD.md", "root": root, "sha256": "a" * 64}
+    again = _plan(epoch=701, facts=dict(RFACTS, issued_placements={"701": [old]}))
+    r = next(x for x in again["retire"] if x["path"] == old["path"])
+    assert r["keep_root"] is True
+    assert old in again["issued_placements"]["701"]
+    assert not any(x["keep_root"] for x in again["retire"] if x["root"] != root)
+
+
 def test_two_slots_never_write_the_same_file():
     t = decoy.Templates(TDIR)
     t.words = ["archive"]          # a small name space, so slots draw the same directory

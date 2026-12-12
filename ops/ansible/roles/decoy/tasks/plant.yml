@@ -180,7 +180,8 @@
   vars:
     # An unset variable reads as empty here, and the planner refuses it by name.
     _decoy_value_env: "{{ dict(_decoy_value_envs | zip(query('env', *_decoy_value_envs))) if _decoy_value_envs else {} }}"
-  loop: "{{ _decoy_groups if _decoy_groups | length > 0 else ['-'] }}"
+  # One plan for every declared group this host is in, so directories are reserved across them.
+  loop: "{{ [_decoy_groups | join(',')] if _decoy_groups | length > 0 else ['-'] }}"
   register: _decoy_planned
   changed_when: false
   no_log: true
@@ -270,6 +271,35 @@
     - _decoy_changed | length > 0
     - not (deception_replant | bool)
 
+# Written before anything is retired or planted, so a run that stops part way leaves the next
+# run knowing every file it may have placed. The ports this run plants, per period, kept on the
+# responder host: the next run rebuilds an earlier period's content from them, so a port a real
+# service takes later is no false touch. The drawn files it plants, per period, kept on every
+# host: a later run retires them even when the host's directory names have changed since and
+# the draw no longer reproduces them.
+- name: decoy | record the drawn files this run plants
+  ansible.builtin.copy:
+    dest: "{{ decoy_state_dir }}/issued-placements.json"
+    content: "{{ _decoy_issued_placements | to_json }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: decoy | record the ports this run plants
+  ansible.builtin.copy:
+    dest: "{{ decoy_state_dir }}/issued-ports.json"
+    content: "{{ _decoy_issued_ports | to_json }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: _decoy_issued_ports | length > 0
+
+- name: decoy | retire files whose directory this period still plants
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _decoy_retire | selectattr('keep_root', 'defined') | selectattr('keep_root') | map(attribute='path') | list }}"
+
 - name: decoy | retire what earlier periods planted
   ansible.builtin.file:
     path: "{{ item }}"
@@ -301,24 +331,3 @@
   loop_control:
     label: "{{ item.path }}"
   no_log: true
-
-# The ports this run planted, per period, kept on the responder host: the next run rebuilds an
-# earlier period's content from them, so a port a real service takes later is no false touch.
-# The drawn files it planted, per period, kept on every host: a later rotation retires them even
-# when the host's directory names have changed since and the draw no longer reproduces them.
-- name: decoy | record the drawn files this run planted
-  ansible.builtin.copy:
-    dest: "{{ decoy_state_dir }}/issued-placements.json"
-    content: "{{ _decoy_issued_placements | to_json }}\n"
-    owner: root
-    group: root
-    mode: "0600"
-
-- name: decoy | record the ports this run planted
-  ansible.builtin.copy:
-    dest: "{{ decoy_state_dir }}/issued-ports.json"
-    content: "{{ _decoy_issued_ports | to_json }}\n"
-    owner: root
-    group: root
-    mode: "0600"
-  when: _decoy_issued_ports | length > 0
