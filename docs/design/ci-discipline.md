@@ -413,8 +413,9 @@ To move another job: give it the canonical `runs-on`, keep S2 to S4, and check t
 |---|---|---|---|
 | `baseline-2026-11-23-to-2026-12-06.md` | two weeks; the merge queue started on 2 December, so its first half has no `merge_group` runs | 461 | 824 |
 | `baseline-2026-12-03-to-2026-12-06.md` | merge queue on every merge | 629 | 755 |
+| `baseline-2026-12-11-to-2026-12-12.md` | `ci-result` takes `rust-build`, `rust-test` and `python-tests-shards` (#3135, #3139, #3288) | 878 | 1,023 |
 
-A change meant to save minutes is measured against the second file with the same command over a later window.
+A change meant to save minutes is measured against the newest file with the same command over a later window.
 
 ## Where they run
 
