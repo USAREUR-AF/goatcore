@@ -122,9 +122,7 @@
           {{ 'The previous rule file is back in place' if _goat_auditd_rules_file is changed
              else 'The rule file did not change this run' }}
         _held: "{{ _goat_auditd_after.stdout_lines | default([]) | select('match', '^\\s*-[aw]\\s') | list | length }}"
-        _built: >-
-          {{ (_goat_auditd_generated.content | default('') | b64decode).splitlines()
-             | select('match', '^\\s*-[aw]\\s') | list | length }}
+        _built: "{{ (_goat_auditd_generated.content | default('') | b64decode).splitlines() | select('match', '^\\s*-[aw]\\s') | list | length }}"
         _reload_ok: "{{ (_goat_auditd_restore.rc | default(1)) == 0 and (_goat_auditd_after.rc | default(1)) == 0 and (_held | int) == (_built | int) }}"
         _reload: >-
           {{ 'reload ok, the kernel holds the ' ~ _built ~ ' rules of the previous set'
