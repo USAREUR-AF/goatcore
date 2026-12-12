@@ -594,7 +594,6 @@
   "ops/scripts/spock-reseed.py::step_synced": 1412.1,
   "ops/scripts/spock-reseed.py::step_writers": 33.0,
   "ops/scripts/standup-bootstrap-token.py::mint": 33.2,
-  "ops/scripts/standup-config-preflight.py::_group_hosts": 33.7,
   "ops/scripts/standup-config-preflight.py::_inventory_section": 58.3,
   "ops/scripts/standup-config-preflight.py::apply_machine_class": 383.7,
   "ops/scripts/standup-config-preflight.py::check_capability_toggles": 214.1,

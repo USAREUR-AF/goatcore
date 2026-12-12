@@ -105,7 +105,7 @@ ADR 1024 decision 2 gives the boundary by category. This is the enumerated list 
 | **Machine step/field identifiers** | `StepOutcome.name` (`ztol-membership`, …), `--json` `verdict` values | shown in pretty *and* `--json` (`cmd/doctor.rs` `step_name`); a stable id, not prose |
 | **Completion candidates** | `goat completion` + `_complete` stdout | shell-consumed, one per line |
 | **Key expressions / prefixes** | Zenoh keys, topic keys, vendor prefixes | substrate identifiers |
-| **Exit codes** | the numbers `0/2/3/4/5/6/124/130` | `exit_codes.rs`; CI branches on them |
+| **Exit codes** | the numbers `0/2/3/4/5/6/130` | `exit_codes.rs`; CI branches on them |
 | **Interpolated contract values** | `{ $context }`, `{ $err }`, `{ $status }`, `{ $endpoint }`, backticked `goat …` commands and paths inside a localized message | reproduced verbatim *inside* the localized frame |
 | **clap's own chrome** | clap's `Usage:` / `Options:` / parser `error:` | not strings we own — English by ADR 1024 consequence; out of scope |
 

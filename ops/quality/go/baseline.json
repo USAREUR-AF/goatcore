@@ -428,7 +428,6 @@
     "ops/time-hygiene/cmd/ntp-health-agent/main.go:(*agent).pollLoop": 56.0,
     "ops/time-hygiene/cmd/ntp-health-agent/main.go:(*agent).serveUnix": 42.0,
     "ops/time-hygiene/cmd/ntp-health-agent/main.go:main": 132.0,
-    "ops/time-hygiene/internal/chrony/client.go:(*Conn).GetSources": 56.0,
     "ops/wg-cp0-mesh-reach/cmd/harness/main.go:driftBundlesAsymmetric": 110.0,
     "ops/wg-cp0-mesh-reach/cmd/harness/main.go:genDevCA": 42.0,
     "ops/wg-cp0-mesh-reach/cmd/harness/main.go:harnessSrcDir": 56.0,

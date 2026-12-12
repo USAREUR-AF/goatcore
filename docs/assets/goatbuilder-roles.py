@@ -109,8 +109,6 @@ def machine(i):
     ring=[P(bx-.28,by-.28),P(bx+w+.28,by-.28),P(bx+w+.28,by+d+.28),P(bx-.28,by+d+.28)]
     cls='built' if built else 'plan'
     return f'<g class="mach {cls}" data-k="{k}" id="m-{k}">'+poly([P(x+.1,y+.1),P(x+SP-.1,y+.1),P(x+SP-.1,y+SP-.1),P(x+.1,y+SP-.1)],'hit')+poly(ring,'ring')+f'<g class="body">{s}</g>{t}</g>'
-def center(i,off=0):
-    x,y=cells[i]; return P(x+SP/2-.35,y+SP/2-.35)
 def scene(inner_class='scene', extra=''):
     W,H=1080,612
     s=f'<svg class="{inner_class}" viewBox="30 0 {W} {H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{LABEL}">{extra}'

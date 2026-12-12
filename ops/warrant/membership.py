@@ -427,10 +427,6 @@ def expired_entries(doc: dict, today: dt.date | None = None) -> list[tuple[dict,
 # ---- the scope directory -----------------------------------------------------
 
 
-def scope_dir(scope: str, directory: Path = MEMBERSHIP_DIR) -> Path:
-    return Path(directory) / scope
-
-
 def scope_dirs(directory: Path = MEMBERSHIP_DIR, scope: str | None = None) -> list[Path]:
     """Every scope directory under *directory* (or just *scope*'s)."""
     directory = Path(directory)
