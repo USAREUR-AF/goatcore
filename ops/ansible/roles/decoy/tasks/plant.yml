@@ -13,7 +13,7 @@
 
 - name: decoy | what a drawn placement imitates on this host
   ansible.builtin.script:
-    cmd: "{{ playbook_dir }}/../decoy/decoy.py host-facts --parents {{ _decoy_parents | join(',') }} --exclude-user {{ decoy_user }}"
+    cmd: "{{ (playbook_dir ~ '/../decoy/decoy.py') | quote }} host-facts --parents {{ _decoy_parents | join(',') | quote }} --exclude-user {{ decoy_user | quote }}"
     executable: python3
   register: _decoy_facts_raw
   changed_when: false
