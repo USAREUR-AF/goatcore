@@ -405,17 +405,19 @@ def _form(stream, forms, **kw):
     return stream.pick(forms).format(**kw)
 
 
-def _stems(facts, parent, words):
-    """The real directory names under parent, unmarked, plus host words: what a drawn directory imitates."""
+def _stems(facts, parent, words, rkey=None):
+    """The real directory names under parent, plus host words: what a drawn directory imitates. A
+    directory a decoy planted is left out, so planting one does not change the next run's draw."""
     real = [n for n in (facts or {}).get("dirs", {}).get(parent, [])
-            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}", n) and not n.startswith(".")]
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}", n) and not n.startswith(".")
+            and not (rkey and is_marked((rkey,), n))]
     return sorted(set(real)) + list(words)
 
 
 def draw_dir(draw, rkey, slot, parents, facts, words):
     st = draw.stream("dir", slot)
     parent = st.pick(parents)
-    body = _form(st, DIR_FORMS, stem=st.pick(_stems(facts, parent, words)), sfx=st.pick(DIR_SUFFIXES))
+    body = _form(st, DIR_FORMS, stem=st.pick(_stems(facts, parent, words, rkey)), sfx=st.pick(DIR_SUFFIXES))
     return f"{parent.rstrip('/')}/{marked(rkey, body, st.pick(MARK_ENCODINGS), st.pick(DIR_MARK_SEPS))}"
 
 
@@ -571,6 +573,12 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     # The ports the responder host was last planted with, per period (host-facts reads the record
     # the role writes there). Content an earlier run planted is rebuilt from these, not from a
     # draw against today's ports, so a port a real service took since then is no false touch.
+    placed = {}   # this host's drawn files, per period, as the role recorded them when it planted
+    for e, rec in ((facts or {}).get("issued_placements") or {}).items():
+        if str(e).lstrip("-").isdigit() and isinstance(rec, list):
+            placed[int(e)] = [r for r in rec if isinstance(r, dict) and isinstance(r.get("path"), str)
+                              and isinstance(r.get("root"), str) and isinstance(r.get("sha256"), str)
+                              and r["path"].startswith(r["root"].rstrip("/") + "/")]
     issued = {}   # period -> kind -> every port planted for that kind in that period, on any host
     for e, rec in ((resp.get("facts") or {}).get("issued_ports") or {}).items():
         if str(e).lstrip("-").isdigit() and isinstance(rec, dict):
@@ -601,11 +609,12 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
         return sets
 
     def files_at(e, ports):
-        files = []
+        files, taken = [], set()   # one allocation order, the same for a reconstruction
         for i, ep in enumerate(doc.get("deception_entry_points") or []):
             if ep.get("hosts") != host_group or ep.get("path"):
                 continue
-            files += drawn_files(ep, i, Draw(seed, host_id, e), rkey, pkey, zone, templates, facts, ports, e * days * 86400)
+            files += drawn_files(ep, i, Draw(seed, host_id, e), rkey, pkey, zone, templates, facts, ports,
+                                 e * days * 86400, taken)
         return files
 
     cur, *was = port_sets(epoch)
@@ -628,12 +637,15 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     current = {f["path"] for f in plant}
     current_roots = {f["root"] for f in plant if f.get("root")}
     retiring = {}
-    for back in range(1, RETIRE_EPOCHS + 1):
-        for ports in port_sets(epoch - back):
-            for f in files_at(epoch - back, ports):
-                if f["path"] not in current and f["root"] not in current_roots:
-                    r = retiring.setdefault(f["path"], {"path": f["path"], "root": f["root"], "sha256": f["sha256"], "accept": set()})
-                    r["accept"].add(f["sha256"])
+    # What earlier periods placed, recomputed and as recorded, and what an earlier run in this
+    # period placed where this run's draw no longer does. A retired file accepts every variant.
+    for back in range(RETIRE_EPOCHS + 1):
+        e = epoch - back
+        cands = [f for ports in port_sets(e) for f in files_at(e, ports)] if back else []
+        for f in cands + placed.get(e, []):
+            if f["path"] not in current and f["root"] not in current_roots:
+                r = retiring.setdefault(f["path"], {"path": f["path"], "root": f["root"], "sha256": f["sha256"], "accept": set()})
+                r["accept"].add(f["sha256"])
     retire = [dict(r, accept=sorted(r["accept"])) for r in retiring.values()]
     listeners = []
     if resp and resp.get("host") == host and doc.get("deception_listeners"):
@@ -665,12 +677,19 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
         for lst in listeners:
             now[lst["kind"]] = sorted(set(now.get(lst["kind"], [])) | {lst["port"]})
         issued_out[str(epoch)] = now
+    # The record the role writes on this host: the drawn files this run plants, and those of the
+    # earlier periods a later rotation still retires.
+    placed_out = {str(e): placed[e] for e in sorted(placed) if epoch - RETIRE_EPOCHS <= e < epoch}
+    placed_out[str(epoch)] = [{k: f[k] for k in ("path", "root", "sha256")} for f in plant if f.get("root")]
     return {"epoch": epoch, "rotation_days": days, "plant": plant, "retire": retire, "listeners": listeners,
-            "retire_units": retire_units, "issued_ports": issued_out}
+            "retire_units": retire_units, "issued_ports": issued_out, "issued_placements": placed_out}
 
 
-def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoch_start):
-    """The files one drawn entry point plants on one host in one period."""
+def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoch_start, taken=None):
+    """The files one drawn entry point plants on one host in one period. `taken` holds the
+    directories earlier slots drew; a slot that draws one of them draws again, so two slots never
+    write the same file."""
+    taken = set() if taken is None else taken
     kind = ep.get("kind")
     bait = ep.get("bait") if kind == "bait-file" else ("doc" if kind == "false-documentation" else None)
     if bait is None:
@@ -680,6 +699,13 @@ def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoc
         slot = f"{index}:{copy}"
         parents = ep.get("parents") or (["/home", "/srv", "/opt", "/var/lib"] if bait == "ssh-key" else DIR_PARENTS)
         root = draw_dir(draw, rkey, slot, parents, facts, templates.words)
+        again = 0
+        while root in taken:
+            again += 1
+            if again > 64:
+                raise Refused(f"entry point {index}: no free directory for copy {copy}; give it more parents or names")
+            root = draw_dir(draw, rkey, f"{slot}#{again}", parents, facts, templates.words)
+        taken.add(root)
         st = draw.stream("file", slot)
         f = bait_fields(pkey, st, fields(pkey, st, zone, templates.words), templates.words, ports, epoch_start)
         name = _form(st, ep.get("names") or BAIT_NAMES[bait], db=f["db_name"], date=f["date"], user=f["ssh_user"])
@@ -724,17 +750,20 @@ def space_sizes(real_stems=0, words=len(DEFAULT_WORDS)):
     }
 
 
-def host_facts(parents, exclude_user, issued_ports_file=""):
+def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_file=""):
     """What a drawn placement imitates on this host, read by the role before it plans."""
     import pwd
     import subprocess
-    out = {"machine_id": "", "dirs": {}, "ports": [], "units": [], "ssh_banner": "", "issued_ports": {}}
-    if issued_ports_file:
+    out = {"machine_id": "", "dirs": {}, "ports": [], "units": [], "ssh_banner": "", "issued_ports": {},
+           "issued_placements": {}}
+    for key, path in (("issued_ports", issued_ports_file), ("issued_placements", issued_placements_file)):
+        if not path:
+            continue
         try:
-            with open(issued_ports_file, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 rec = json.load(fh)
             if isinstance(rec, dict):
-                out["issued_ports"] = rec
+                out[key] = rec
         except (OSError, ValueError):
             pass
     try:
@@ -1529,6 +1558,7 @@ def main(argv=None):
     hf.add_argument("--parents", default=",".join(DIR_PARENTS))
     hf.add_argument("--exclude-user", default="")
     hf.add_argument("--issued-ports-file", default="", help="the record of ports the responder host was planted with")
+    hf.add_argument("--issued-placements-file", default="", help="the record of drawn files this host was planted with")
     for name in ("render", "plan", "lint", "check"):
         p = sub.add_parser(name)
         p.add_argument("--declaration", required=name != "check")
@@ -1574,7 +1604,8 @@ def main(argv=None):
         print(issued_digest(recognition_key(seed_from_env()), issued_value({"value_env": a.value_env, "credential": "value"})))
         return 0
     if a.cmd == "host-facts":
-        print(json.dumps(host_facts([x for x in a.parents.split(",") if x], a.exclude_user, a.issued_ports_file)))
+        print(json.dumps(host_facts([x for x in a.parents.split(",") if x], a.exclude_user, a.issued_ports_file,
+                                    a.issued_placements_file)))
         return 0
     if a.cmd == "plan":
         doc = load_declaration(a.declaration)
