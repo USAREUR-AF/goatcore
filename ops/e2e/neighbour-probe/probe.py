@@ -2,15 +2,17 @@
 """probe.py: the compromised-neighbour probe (docs/design/compromised-neighbour-probe.md).
 
     python3 probe.py ATTEMPTS.json [--out RECORD.json] [--goatnet NAME] [--commit SHA]
+    python3 probe.py expected.yaml [--rows FILE ...] --render PROFILE [--set NAME=VALUE ...]
 
 Runs inside the probe container. Reads a list of attempts (the rows of
-expected.yaml for one profile, as JSON: the runner converts them, so the probe
-needs nothing beyond the Python standard library) and tries each with a short
-timeout. Each attempt comes back `refused` (the door held) or `reached` (it
-opened), with evidence. The verdict follows design §4:
+expected.yaml for one profile, with the rows of any file given with --rows, as
+JSON: the runner converts them with --render, so the probe needs nothing beyond
+the Python standard library) and tries each with a short timeout. Each attempt
+comes back `refused` (the door held) or `reached` (it opened), with evidence.
+The verdict follows design §4:
 
   fail          an `enforced` row was reached: a door that was shut is open again
-  open          a `designed` row was reached: the door the design shuts is not shut yet
+  open          a `designed` row was reached
   newly-shut    a `designed` row was refused
   ok            an `enforced` row was refused
 
@@ -330,43 +332,57 @@ def run(attempts, goatnet="", commit=""):
             "summary": {v: sum(1 for r in rows if r["verdict"] == v) for v in ("fail", "open", "newly-shut", "ok", "unsettled")}}
 
 
-def render(expected_path, profile, values):
-    """The attempts of one profile in expected.yaml, with {name} filled from values.
-    Used by the runner on the box (it has PyYAML); the probe itself reads JSON."""
+def render(expected_paths, profile, values):
+    """The attempts of one profile in expected.yaml and any further rows files (one
+    path or a list, read in order), with {name} filled from values. An id given twice
+    is refused. Used by the runner on the box (it has PyYAML); the probe itself reads JSON."""
     import re
     import yaml
-    with open(expected_path) as f:
-        doc = yaml.safe_load(f)
+    paths = [expected_paths] if isinstance(expected_paths, str) else list(expected_paths)
+    rows, seen = [], set()
+    for path in paths:
+        with open(path) as f:
+            doc = yaml.safe_load(f)
+        for a in doc["attempts"]:
+            if a["id"] in seen:
+                raise ValueError(f"{path}: attempt {a['id']!r} is already given")
+            seen.add(a["id"])
+            rows.append((path, a))
 
-    def fill(v):
+    def fill(v, path):
         if isinstance(v, str):
             def sub(m):
                 if m.group(1) not in values:
-                    raise ValueError(f"{expected_path}: no value for {{{m.group(1)}}} (--set {m.group(1)}=...)")
+                    raise ValueError(f"{path}: no value for {{{m.group(1)}}} (--set {m.group(1)}=...)")
                 return values[m.group(1)]
             return re.sub(r"\{([a-z_]+)\}", sub, v)
         if isinstance(v, list):
-            return [fill(x) for x in v]
+            return [fill(x, path) for x in v]
         if isinstance(v, dict):
-            return {k: fill(x) for k, x in v.items()}
+            return {k: fill(x, path) for k, x in v.items()}
         return v
 
-    return [fill(a) for a in doc["attempts"] if a["profile"] == profile]
+    return [fill(a, path) for path, a in rows if a["profile"] == profile]
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("attempts", help="attempts JSON, or with --render the expected.yaml to render")
     ap.add_argument("--render", metavar="PROFILE", help="print PROFILE's attempts from expected.yaml as JSON and exit")
+    ap.add_argument("--rows", action="append", default=[], metavar="FILE",
+                    help="with --render, also read the attempts of FILE (the schema of expected.yaml); repeatable")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--out")
     ap.add_argument("--goatnet", default="")
     ap.add_argument("--commit", default="")
     a = ap.parse_args(argv)
+    if a.rows and not a.render:
+        print("probe: --rows is read only with --render", file=sys.stderr)
+        return 2
     if a.render:
         try:
             values = dict(kv.split("=", 1) for kv in a.set)
-            print(json.dumps(render(a.attempts, a.render, values), indent=1))
+            print(json.dumps(render([a.attempts] + a.rows, a.render, values), indent=1))
             return 0
         except (OSError, ValueError, KeyError) as e:
             print(f"probe: {e}", file=sys.stderr)

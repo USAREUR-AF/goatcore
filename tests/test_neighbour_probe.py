@@ -251,15 +251,41 @@ def test_an_unusable_attempt_list_exits_2(tmp_path):
     assert probe.main([str(tmp_path / "in.json")]) == 2
 
 
-def test_expected_yaml_is_well_formed_and_covers_both_profiles():
+def test_expected_yaml_is_well_formed_covers_both_profiles_and_holds_only_enforced_rows():
     doc = yaml.safe_load((HERE / "expected.yaml").read_text())
     rows = doc["attempts"]
     ids = [r["id"] for r in rows]
     assert len(ids) == len(set(ids))
     for r in rows:
-        assert r["kind"] in probe.KINDS and r["state"] in ("enforced", "designed") and r["rule"], r["id"]
+        assert r["kind"] in probe.KINDS and r["state"] == "enforced" and r["rule"], r["id"]
         assert r["profile"] in ("bare", "goat-id-console", "goat-zenoh-portal"), r["id"]
     assert {r["profile"] for r in rows} == {"bare", "goat-id-console", "goat-zenoh-portal"}
+
+
+def test_render_adds_rows_from_further_files_and_refuses_an_id_given_twice(tmp_path, capsys):
+    vals = {"zenoh_router": "zagros-router", "portal": "zagros-portal", "site_gateway": "192.0.2.1",
+            "service_db_password": "y", "extra_password": "z"}
+    more = tmp_path / "more.yaml"
+    more.write_text(yaml.safe_dump({"attempts": [
+        {"id": "extra-tcp", "profile": "bare", "kind": "tcp", "host": "{zenoh_router}", "port": 1, "state": "designed",
+         "rule": "a rule"},
+        {"id": "extra-pg", "profile": "goat-id-console", "kind": "pg", "host": "postgres-a", "user": "u",
+         "passwords": ["{extra_password}"], "state": "designed", "rule": "a rule"}]}))
+    base = probe.render(str(HERE / "expected.yaml"), "bare", vals)
+    rows = probe.render([str(HERE / "expected.yaml"), str(more)], "bare", vals)
+    assert rows[:len(base)] == base and [r["id"] for r in rows[len(base):]] == ["extra-tcp"]
+    assert rows[-1]["host"] == "zagros-router" and rows[-1]["state"] == "designed"
+    with pytest.raises(ValueError, match="more.yaml: no value for"):
+        probe.render([str(HERE / "expected.yaml"), str(more)], "goat-id-console", {k: v for k, v in vals.items() if k != "extra_password"})
+    args = [str(HERE / "expected.yaml"), "--rows", str(more), "--render", "goat-id-console"] + [f"--set={k}={v}" for k, v in vals.items()]
+    assert probe.main(args) == 0
+    assert "extra-pg" in [r["id"] for r in json.loads(capsys.readouterr().out)]
+    twice = tmp_path / "twice.yaml"
+    twice.write_text(yaml.safe_dump({"attempts": [{"id": "traefik-api", "profile": "bare", "kind": "tcp", "host": "h",
+                                                   "port": 1, "state": "designed", "rule": "r"}]}))
+    with pytest.raises(ValueError, match="already given"):
+        probe.render([str(HERE / "expected.yaml"), str(twice)], "bare", vals)
+    assert probe.main([str(HERE / "expected.yaml"), "--rows", str(more)]) == 2
 
 
 def test_a_404_is_unsettled_never_counted_as_held(web):
@@ -280,7 +306,7 @@ def test_a_404_is_unsettled_never_counted_as_held(web):
 
 def test_render_fills_site_values_and_refuses_a_missing_one(capsys):
     vals = {"zenoh_router": "zagros-router", "portal": "zagros-portal", "site_gateway": "192.0.2.1",
-            "example_superuser_password": "x", "service_db_password": "y"}
+            "service_db_password": "y"}
     rows = probe.render(str(HERE / "expected.yaml"), "bare", vals)
     assert rows and all(r["profile"] == "bare" for r in rows)
     import re

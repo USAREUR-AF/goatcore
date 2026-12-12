@@ -29,8 +29,8 @@ type Admit struct {
 }
 
 // claimsFrom returns the payload of a Bearer JWT, or nil when there is none, it does
-// not parse, or it is not a JSON object. The signature is not checked here: the
-// listener admits only the door's oauth2-proxy by its SPIFFE ID (ADR 1302 decision 5).
+// not parse, or it is not a JSON object. The token comes from the door's oauth2-proxy,
+// the one caller the listener admits by its SPIFFE ID (ADR 1302 decision 5).
 func claimsFrom(auth string) map[string]any {
 	if len(auth) < 7 || !strings.EqualFold(auth[:7], "bearer ") {
 		return nil
