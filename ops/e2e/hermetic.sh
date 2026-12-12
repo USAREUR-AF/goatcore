@@ -62,6 +62,10 @@ if [ "$HOSTS" = 1 ]; then sys_sudo_ready || exit 2; fi
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 [ -n "$RECORD" ] || RECORD="$WORK/report"
 mkdir -p "$RECORD"; export E2E_RECORD_DIR="$RECORD"
+# The script avenue checks a pinned image's attestations through goatbuilder
+# (deploy-component.sh, ADR 1324 decision 12), as release-file.sh's does: give
+# it the binary under test.
+if [ -n "$GB" ]; then export GOATBUILDER_BIN="$GB"; fi
 die() { echo "hermetic: $*" >&2; exit 1; }
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 REC="$HERE/rec.py"

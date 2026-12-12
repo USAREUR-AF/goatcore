@@ -20,8 +20,9 @@ pub const MEDIA_TYPE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 /// The largest bundle read over a file's bytes. A release's is about 10 KiB.
 pub const MAX_BUNDLE: usize = 128 * 1024;
 /// The largest attestation bundle read: its DSSE envelope carries the whole
-/// statement, and a goatbuilder release's SBOM attestation of one binary is
-/// about 570 KB.
+/// statement. A goatbuilder release's SBOM attestation of one binary is about
+/// 570 KB; an image's lists every package of the image (650 KB for the Ory
+/// Kratos FIPS image's).
 pub const MAX_ATTESTATION_BUNDLE: usize = 8 * 1024 * 1024;
 /// More proof hashes than a tree of 2^63 entries has.
 const MAX_HASHES: usize = 64;

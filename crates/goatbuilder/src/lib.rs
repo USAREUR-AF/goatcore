@@ -10,6 +10,8 @@ pub mod pins_table;
 pub mod provenance_claim;
 pub mod release_pin;
 
+#[path = "update/image_attestation.rs"]
+pub mod image_attestation;
 /// The release signature verifier, with the Sigstore bundle and in-toto
 /// statement readers under it. The binary's `update` module re-exports it from
 /// here; the file stays where the update code is.

@@ -2458,7 +2458,10 @@ fn release_world() -> Hollow {
     let t = std::fs::read_to_string(&pins).unwrap();
     let t = t.replace(
         "    var: portal_image\n",
-        "    var: portal_image\n    image_workflow: .github/workflows/portal-image.yml\n",
+        // The fixture's images are example-org's: its pin names that repository,
+        // which does not attest, so the deploy-time attestation check (ADR 1324
+        // decision 12) does not hold them and the test reads no network.
+        "    var: portal_image\n    image_workflow: .github/workflows/portal-image.yml\n    image_repository: example-org/portal\n",
     );
     assert!(t.contains("image_workflow"), "{t}");
     std::fs::write(&pins, t).unwrap();

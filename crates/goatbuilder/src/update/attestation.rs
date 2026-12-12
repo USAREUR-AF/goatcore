@@ -138,6 +138,35 @@ pub fn check_statement(
     expect: &Component,
     build_config: &str,
 ) -> Result<(), Refusal> {
+    let tag = format!("refs/tags/{}", expect.tag);
+    check_statement_at(
+        payload_type,
+        payload,
+        kind,
+        name,
+        sha256,
+        expect.repo,
+        &tag,
+        build_config,
+    )
+}
+
+/// [`check_statement`] for a build at any ref: `repo` is `<owner>/<repo>`,
+/// `reference` the full ref the provenance's workflow must name
+/// (`refs/tags/...` for a release, `refs/heads/main` or a tag for an image),
+/// and `build_config` the certificate's Build Config URI, which must be a
+/// workflow of `repo` at that ref.
+#[allow(clippy::too_many_arguments)]
+pub fn check_statement_at(
+    payload_type: &str,
+    payload: &[u8],
+    kind: Kind,
+    name: &str,
+    sha256: &str,
+    repo: &str,
+    reference: &str,
+    build_config: &str,
+) -> Result<(), Refusal> {
     let bad = |why: String| refuse("statement", why);
     if payload_type != PAYLOAD_TYPE {
         return Err(bad(format!(
@@ -204,8 +233,8 @@ pub fn check_statement(
         )));
     }
     let w = &b.external_parameters.workflow;
-    let repository = format!("https://github.com/{}", expect.repo);
-    let tag = format!("refs/tags/{}", expect.tag);
+    let repository = format!("https://github.com/{repo}");
+    let tag = reference;
     // The workflow the certificate says ran: `<repository>/<path>@<the tag>`.
     let path = build_config
         .strip_suffix(&format!("@{tag}"))

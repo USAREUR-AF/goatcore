@@ -168,7 +168,7 @@ scan needs.
 |---|---|---|
 | `goatbuilder update`, `goatbuilder update verify-release` | for each asset it installs or verifies: a provenance attestation and an SBOM attestation, signed under the same identity checks as the `SHA256SUMS` signature (gate row E4 checks 1–6), whose subject is the asset's SHA-256 | designed (PR-D) |
 | goat-get serving deploy (gate row E4) | the same, by running `goatbuilder update verify-release` (`ops/ansible/roles/goat-get/tasks/goatbuilder.yml`) | designed (PR-D) |
-| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | designed (PR-D) |
+| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | `deploy` and `preflight` built; a deviation value is refused until its `source_commit` is recorded; `verify` designed |
 
 The verifier is the attestation reader goatbuilder already uses for `release` components
 (`crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`; `goatbuilder-build-targets.md`
@@ -177,7 +177,7 @@ the SBOM is an SPDX 2.3 document (`https://spdx.dev/Document/v2.3`, `spdxVersion
 statement of the other kind is refused, so a provenance never stands in for an SBOM or the reverse
 (built; the offline bundle's provenance and SBOM rows read this way). PR-D requires both kinds where
 this section says so (designed). Attestations are
-read from GitHub's attestation API by digest, or from the release's `<component>.intoto.jsonl` and
+read from GitHub's attestation API by digest (for an image: `crates/goatbuilder/src/update/image_attestation.rs`; an image's SBOM bundle is read up to 8 MiB, since it lists every package of the image), or from the release's `<component>.intoto.jsonl` and
 `<component>.spdx.intoto.jsonl` files. Each refusal has its own error code in
 `ops/errors/catalog.d/`, naming the artifact, its digest and which attestation failed.
 
