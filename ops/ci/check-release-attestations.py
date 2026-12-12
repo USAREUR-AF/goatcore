@@ -9,9 +9,10 @@ check. For every workflow under .github/workflows/ this refuses:
     an actions/attest-build-provenance step and an SBOM step (actions/attest with
     `sbom-path`, or the composite action .github/actions/attest-asset-sbom).
     Creating a release page with no files attaches nothing and is not refused;
-  - a workflow that pushes a ghcr.io image without the composite action
+  - a workflow that pushes an image without the composite action
     .github/actions/attest-image, which attests provenance and one SBOM per
-    platform. A job that calls _image-build.yml is covered through it;
+    platform. Every step that pushes an image is checked, whatever registry it
+    names. A job that calls _image-build.yml is covered through it;
   - an image pushed on a run that is neither on main nor on a tag: a job that
     pushes has the job if: MAIN_OR_TAG (or `(MAIN_OR_TAG) && ...`), or else every
     pushing step in it has that step if: or, for docker/build-push-action, that
@@ -184,8 +185,9 @@ def step_pushes(step):
     )
 
 
-def pushes_ghcr_image(text, workflow):
-    return "ghcr.io" in text and any(step_pushes(s) for s in steps_of(workflow))
+def pushes_image(workflow):
+    """A workflow with a step that may push an image, to any registry."""
+    return any(step_pushes(s) for s in steps_of(workflow))
 
 
 def pushing_jobs(workflow):
@@ -329,7 +331,7 @@ def pushed_image_names(text, workflow):
             image = ((job or {}).get("with") or {}).get("image_name")
             if image:
                 names.add(str(image))
-    if pushes_ghcr_image(text, workflow):
+    if pushes_image(workflow):
         # A workflow-level env value (IMAGE_NAME: zenoh-pqc) used as ${IMAGE_NAME}
         # or ${{ env.IMAGE_NAME }} in the image reference.
         for key, value in (workflow.get("env") or {}).items():
@@ -495,14 +497,14 @@ def workflow_problems(name, text):
 
     problems += publish_order_problems(name, workflow)
 
-    if pushes_ghcr_image(text, workflow):
+    if pushes_image(workflow):
         images = [(j, s) for j, s in job_steps_of(workflow) if uses(s, ATTEST_IMAGE)]
         if not images:
-            problems.append(f"{name}: pushes a ghcr.io image without the attest-image action")
+            problems.append(f"{name}: pushes an image without the attest-image action")
         for j, s in images:
             why = why_conditional(s, j)
             if why:
-                problems.append(f"{name}: pushes a ghcr.io image after a conditional attest-image step "
+                problems.append(f"{name}: pushes an image after a conditional attest-image step "
                                 f"('{s.get('name') or s.get('uses')}': {why}), which counts as none")
         problems += image_gate_problems(name, workflow)
 

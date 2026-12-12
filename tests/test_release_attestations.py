@@ -2,7 +2,7 @@
 """Every artifact a goatcore workflow publishes carries provenance and an SBOM.
 
 ops/ci/check-release-attestations.py refuses a workflow that attaches release
-files without a provenance step and an SBOM step, one that pushes a ghcr.io image
+files without a provenance step and an SBOM step, one that pushes an image
 without the attest-image action, an image push that a run off main and every
 tag can make, a registry-bound image build that leaves BuildKit's attestations on, and a fleet-pins row with image_workflow: null whose
 image a goatcore workflow pushes (ADR 1318, docs/design/sbom-and-provenance.md
@@ -243,8 +243,20 @@ class Images(unittest.TestCase):
         job = gated(push, ATTEST_IMAGE).replace("    runs-on:", "    continue-on-error: true\n    runs-on:")
         self.assertTrue(has(check({"i.yml": job}), "conditional attest-image step", "continue-on-error on its job"))
 
-    def test_a_push_elsewhere_is_not_a_ghcr_push(self):
-        self.assertEqual(check({"i.yml": workflow(run("docker push registry.example.org/tool:1"))}), [])
+    def test_every_pushing_step_is_checked_whatever_registry_it_names(self):
+        pushes = {
+            "another registry": run("docker push registry.example.org/tool:1"),
+            "a variable": run('docker push "$REGISTRY/tool:1"'),
+            "vars.*": run('docker push "${{ vars.REGISTRY }}/tool:1"'),
+            "an env build tag": build_push(push="true", provenance="false", tags="${{ env.IMAGE }}:1"),
+            "a vars.* build tag": build_push(push="true", provenance="false", tags="${{ vars.REGISTRY }}/tool:1"),
+        }
+        for case, push in pushes.items():
+            with self.subTest(case):
+                got = check({"i.yml": gated(push)})
+                self.assertTrue(has(got, "without the attest-image action"), got)
+                self.assertEqual(check({"i.yml": gated(push, ATTEST_IMAGE)}), [])
+                self.assertTrue(has(check({"i.yml": workflow(push, ATTEST_IMAGE)}), "neither on main nor on a tag"))
 
     def test_a_registry_bound_build_must_turn_provenance_off(self):
         on = build_push(push="true", tags="ghcr.io/example-org/tool:1")
