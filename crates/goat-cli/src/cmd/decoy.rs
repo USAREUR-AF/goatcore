@@ -38,7 +38,7 @@ pub enum DecoyCmd {
 pub struct CheckArgs {
     /// Text to check: names, paths, tokens, or a whole note. `-` or nothing
     /// reads standard input.
-    #[arg(value_name = "TEXT", num_args = 0.., trailing_var_arg = true)]
+    #[arg(value_name = "TEXT", num_args = 0..)]
     pub text: Vec<String>,
 
     /// Check the contents of this file instead.
@@ -99,12 +99,13 @@ pub fn seed_from(value: Option<String>) -> Result<Vec<u8>, GoatError> {
             ),
         });
     }
-    if v.len() < SEED_MIN_LEN {
+    let chars = v.chars().count();
+    if chars < SEED_MIN_LEN {
         return Err(GoatError::DecoySeedMissing {
             hint: format!(
                 "{SEED_ENV} is {} characters; a seed is at least {SEED_MIN_LEN}: resolve the \
                  goatnet's decoy seed from its secret store",
-                v.len()
+                chars
             ),
         });
     }
@@ -504,6 +505,42 @@ mod tests {
         let e = seed_from(Some("short".into())).unwrap_err();
         assert_eq!(e.code(), "E_DECOY_SEED_MISSING");
         assert!(seed_from(Some("x".repeat(SEED_MIN_LEN))).is_ok());
+    }
+
+    /// The length rule counts characters, as decoy.py's `len(seed)` does:
+    /// 16 two-byte characters are 16, not 32.
+    #[test]
+    fn the_seed_length_counts_characters_not_bytes() {
+        let e = seed_from(Some("\u{e9}".repeat(SEED_MIN_LEN / 2))).unwrap_err();
+        assert_eq!(e.code(), "E_DECOY_SEED_MISSING");
+        assert!(seed_from(Some("\u{e9}".repeat(SEED_MIN_LEN))).is_ok());
+    }
+
+    /// Options after TEXT are parsed as options, not swallowed into TEXT.
+    #[test]
+    fn options_after_text_reach_the_parser() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: DecoyCmd,
+        }
+        let t = T::try_parse_from([
+            "decoy",
+            "check",
+            "portal.zagros.example",
+            "--json",
+            "--declaration",
+            "deception.yml",
+        ])
+        .unwrap();
+        let DecoyCmd::Check(a) = t.c;
+        assert_eq!(a.text, ["portal.zagros.example"]);
+        assert!(a.json);
+        assert_eq!(
+            a.declaration.as_deref(),
+            Some(std::path::Path::new("deception.yml"))
+        );
     }
 
     #[test]

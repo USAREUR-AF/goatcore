@@ -628,7 +628,7 @@ fn maybe_exec_plugin() -> Option<i32> {
             "--narrate" | "--verbose" | "-v" => {}
             // non-flag → subcommand candidate
             x if !x.starts_with('-') => {
-                if cmd::plugin::is_builtin_or_flag(x) {
+                if is_builtin_verb(x) {
                     return None;
                 }
                 if let Some(path) = cmd::plugin::find_plugin(x) {
@@ -645,6 +645,16 @@ fn maybe_exec_plugin() -> Option<i32> {
     }
     // No subcommand → clap will show help.
     None
+}
+
+/// True when `name` is one of goat's own verbs, by the hand-kept list or by
+/// the clap command tree itself (names and aliases). A built-in verb never
+/// reaches PATH lookup, so a `goat-<verb>` executable can never receive the
+/// invocation, or the environment it carries (such as `GOAT_DECOY_SEED`
+/// resolved for `goat decoy check`), in the built-in's place.
+fn is_builtin_verb(name: &str) -> bool {
+    use clap::CommandFactory;
+    cmd::plugin::is_builtin_or_flag(name) || Cli::command().find_subcommand(name).is_some()
 }
 
 /// Hand control to a `goat-<name>` plugin executable.
@@ -678,6 +688,27 @@ fn run_plugin(path: &std::path::Path, args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    /// Every verb in the command tree, `decoy` included, is reserved: no
+    /// `goat-<verb>` executable on PATH runs in a built-in's place.
+    #[test]
+    fn every_builtin_verb_is_reserved_before_plugin_lookup() {
+        assert!(is_builtin_verb("decoy"));
+        for sc in Cli::command().get_subcommands() {
+            assert!(
+                is_builtin_verb(sc.get_name()),
+                "{} would be looked up on PATH",
+                sc.get_name()
+            );
+            for alias in sc.get_all_aliases() {
+                assert!(
+                    is_builtin_verb(alias),
+                    "alias {alias} would be looked up on PATH"
+                );
+            }
+        }
+        assert!(!is_builtin_verb("inmates-onboard"));
+    }
 
     /// `clap derive` builds a valid command — assert it before mutating.
     #[test]
