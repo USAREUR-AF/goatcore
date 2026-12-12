@@ -613,7 +613,7 @@ def sha256_file(path: Path) -> str:
 def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
     """A bump past the pre-gate version carries its report, unchanged since bump, and a signature."""
     path = m["_path"]
-    missing = [k for k in ("report", "report_sha256", "report_signer") if not a.get(k)]
+    missing = [k for k in ("report", "report_sha256") if not a.get(k)]
     if missing:
         rep.failures.append(Hit(path, 0, f"adoption lacks {', '.join(missing)}", "a report bump wrote, signed",
                                 "bump report (ADR 1324 decision 9: bump writes it; a person runs sign-report)"))
@@ -626,9 +626,10 @@ def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
         rep.failures.append(Hit(str(a["report"]), 0, sha256_file(rpt), str(a["report_sha256"]),
                                 "bump report changed after bump wrote it"))
     sig = rpt.with_name(rpt.name + ".sig")
-    if not sig.is_file() or not sig.read_text().startswith("-----BEGIN SSH SIGNATURE-----"):
-        rep.failures.append(Hit(str(a["report"]), 0, "no signature", f"{sig.name} from sign-report",
-                                "bump report signature"))
+    if not a.get("report_signer") or not sig.is_file() \
+            or not sig.read_text().startswith("-----BEGIN SSH SIGNATURE-----"):
+        rep.failures.append(Hit(str(a["report"]), 0, "no signature or no report_signer",
+                                f"{sig.name} and report_signer from sign-report", "bump report signature"))
 
 
 def cmd_sign_report(root, args):
