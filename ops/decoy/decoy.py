@@ -514,6 +514,8 @@ def listener_pool_overlaps(doc):
         if kind not in LISTENER_PORTS:
             continue
         for p in spec.get("ports") or LISTENER_PORTS[kind]:
+            if not isinstance(p, int) or isinstance(p, bool):
+                continue    # lint reports it; only valid ports can overlap
             other = seen.setdefault(p, kind)
             if other != kind:
                 out.append((other, kind, p))
@@ -569,10 +571,15 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     # The ports the responder host was last planted with, per period (host-facts reads the record
     # the role writes there). Content an earlier run planted is rebuilt from these, not from a
     # draw against today's ports, so a port a real service took since then is no false touch.
-    issued = {}
+    issued = {}   # period -> kind -> every port planted for that kind in that period, on any host
     for e, rec in ((resp.get("facts") or {}).get("issued_ports") or {}).items():
         if str(e).lstrip("-").isdigit() and isinstance(rec, dict):
-            issued[int(e)] = {k: int(v) for k, v in rec.items() if isinstance(v, int) and not isinstance(v, bool)}
+            issued[int(e)] = {}
+            for k, v in rec.items():
+                vals = v if isinstance(v, list) else [v]
+                ports = sorted({int(x) for x in vals if isinstance(x, int) and not isinstance(x, bool)})
+                if ports:
+                    issued[int(e)][k] = ports
 
     def drawn_ports(e):
         if not resp:
@@ -580,12 +587,18 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
         rf = dict(resp.get("facts") or {}, words=words)
         return {lst["kind"]: lst["port"] for lst in draw_listeners(seed, doc, rf, rid, e)}
 
-    def ports_at(e):
-        """The ports a period's content names: drawn now for this period, issued for earlier ones."""
-        ports = drawn_ports(e)
-        if e < epoch and e in issued:
-            ports.update({k: v for k, v in issued[e].items() if k in ports})
-        return ports
+    def port_sets(e):
+        """Every combination of ports a period's planted content can name: the ports issued in
+        that period, and for this period also today's draw. The first is the one planted now."""
+        drawn = drawn_ports(e)
+        options = {}
+        for k, port in drawn.items():
+            rec = issued.get(e, {}).get(k, [])
+            options[k] = ([port] + [x for x in rec if x != port]) if e == epoch or not rec else rec
+        sets = [{}]
+        for k, vals in options.items():
+            sets = [dict(d, **{k: v}) for d in sets for v in vals]
+        return sets
 
     def files_at(e, ports):
         files = []
@@ -595,41 +608,44 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
             files += drawn_files(ep, i, Draw(seed, host_id, e), rkey, pkey, zone, templates, facts, ports, e * days * 86400)
         return files
 
-    plant = render(doc, seed, templates, host_group, ports=ports_at(epoch), epoch_start=epoch * days * 86400)
-    plant += files_at(epoch, ports_at(epoch))
+    cur, *was = port_sets(epoch)
+    plant = render(doc, seed, templates, host_group, ports=cur, epoch_start=epoch * days * 86400)
+    plant += files_at(epoch, cur)
     # A file with a fixed path is rewritten when a rotation changes a port or date in it. The
-    # content an earlier period planted is the expected content too, so that rewrite is not a touch.
+    # content any earlier period, or an earlier run in this one, planted is the expected content
+    # too, so that rewrite is not a touch.
     earlier = {}
     for back in range(1, RETIRE_EPOCHS + 1):
         e = epoch - back
-        for f in render(doc, seed, templates, host_group, ports=ports_at(e), epoch_start=e * days * 86400):
-            earlier.setdefault(f["path"], set()).add(f["sha256"])
-    # An earlier run in this period may have planted other ports than today's draw gives.
-    cur = ports_at(epoch)
-    was = dict(cur, **{k: v for k, v in issued.get(epoch, {}).items() if k in cur})
-    if was != cur:
-        for f in render(doc, seed, templates, host_group, ports=was, epoch_start=epoch * days * 86400) + files_at(epoch, was):
+        for ports in port_sets(e):
+            for f in render(doc, seed, templates, host_group, ports=ports, epoch_start=e * days * 86400):
+                earlier.setdefault(f["path"], set()).add(f["sha256"])
+    for ports in was:
+        for f in render(doc, seed, templates, host_group, ports=ports, epoch_start=epoch * days * 86400) + files_at(epoch, ports):
             earlier.setdefault(f["path"], set()).add(f["sha256"])
     for f in plant:
         f["accept"] = sorted({f["sha256"]} | earlier.get(f["path"], set()))
     current = {f["path"] for f in plant}
     current_roots = {f["root"] for f in plant if f.get("root")}
-    retire = []
+    retiring = {}
     for back in range(1, RETIRE_EPOCHS + 1):
-        for f in files_at(epoch - back, ports_at(epoch - back)):
-            if f["path"] not in current and f["root"] not in current_roots:
-                retire.append({k: f[k] for k in ("path", "root", "sha256")})
+        for ports in port_sets(epoch - back):
+            for f in files_at(epoch - back, ports):
+                if f["path"] not in current and f["root"] not in current_roots:
+                    r = retiring.setdefault(f["path"], {"path": f["path"], "root": f["root"], "sha256": f["sha256"], "accept": set()})
+                    r["accept"].add(f["sha256"])
+    retire = [dict(r, accept=sorted(r["accept"])) for r in retiring.values()]
     listeners = []
     if resp and resp.get("host") == host and doc.get("deception_listeners"):
         rf = dict(resp.get("facts") or {}, words=words)
         now_l = draw_listeners(seed, doc, rf, rid, epoch)
-        prev = ports_at(epoch - 1)
+        prev = port_sets(epoch - 1)
         used = {int(p) for p in rf.get("ports", [])} | {lst["port"] for lst in now_l}
         for lst in now_l:
-            # The previous period's port keeps answering for one more period, so a rotation never
-            # closes a door an intruder is standing in; not when a real service holds it now.
-            old = prev.get(lst["kind"], lst["port"])
-            lst["ports"] = sorted({lst["port"]} | ({old} if old not in used else set()))
+            # Every port the previous period planted keeps answering for one more period, so a
+            # rotation never closes a door an intruder is standing in; not one a real service holds now.
+            old = {d[lst["kind"]] for d in prev if lst["kind"] in d} | set(issued.get(epoch, {}).get(lst["kind"], []))
+            lst["ports"] = sorted({lst["port"]} | (old - used))
         listeners = now_l
     retire_units = []
     if listeners:
@@ -643,7 +659,12 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     issued_out = {}
     if listeners:
         issued_out = {str(e): issued[e] for e in sorted(issued) if epoch - RETIRE_EPOCHS <= e < epoch}
-        issued_out[str(epoch)] = {lst["kind"]: lst["port"] for lst in listeners}
+        # This period keeps every port planted in it, so a run of the responder host alone never
+        # drops a port another host's unchanged bait file still names.
+        now = {k: list(v) for k, v in issued.get(epoch, {}).items()}
+        for lst in listeners:
+            now[lst["kind"]] = sorted(set(now.get(lst["kind"], [])) | {lst["port"]})
+        issued_out[str(epoch)] = now
     return {"epoch": epoch, "rotation_days": days, "plant": plant, "retire": retire, "listeners": listeners,
             "retire_units": retire_units, "issued_ports": issued_out}
 
