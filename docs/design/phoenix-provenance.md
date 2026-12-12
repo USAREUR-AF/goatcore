@@ -113,7 +113,7 @@ which machines belong to which site.
   activity store, which is not replicated and so holds only that site's events: every peer-added event
   whose peer still exists (`PeerAddedWithSetupKey` or `PeerAddedByUser`, the peer's id as the event's target) gets a row with that site's name. A peer the backfill cannot place has no row.
   The backfill, like the trigger, writes only once every peer's `netbird` database has the table; until
-  then the next run of `spock-mesh-peering` at that site writes it. A site with no `netbird_events` database places no peer.
+  then the next run of `spock-mesh-peering` at that site writes it. A site with no `netbird_events` database places no peer. A site whose `netbird_events` database has no `events` table yet (NetBird makes it when its activity store first opens, so a joining node in its first pass with Spock has none) places no peer on that run and says so; the next run after NetBird has started backfills (built, unit cases in `peer-provenance.sh` and `tests/test_spock_mesh_peer_provenance_events_table.py`).
 - **Read by `goatbuilder extract`:** a site's peers are the live `peers` rows whose `goat_peer_provenance`
   row names the site's Spock node (`ops/ansible/files/site-extract/netbird.sql`). The extract fails closed:
   while any live peer has no row, or a row naming a node no longer in `spock.node` (a removed site), it refuses (GB-651) and writes nothing, naming each such peer by id and
