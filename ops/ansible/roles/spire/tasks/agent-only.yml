@@ -189,3 +189,11 @@
   vars:
     rollback_component: spire
     rollback_ref: "{{ spire_server_image }}"
+
+- name: spire agent-only | record the agent's deploy in its own ledger
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    tasks_from: promote
+  vars:
+    rollback_component: spire-agent
+    rollback_ref: "{{ spire_agent_image }}"
