@@ -38,11 +38,20 @@
     backup: true
   register: _goat_auditd_rules_file
 
+- name: "{{ case.name }} | a lock file this run wrote"
+  ansible.builtin.copy:
+    dest: "{{ base }}/{{ case.name }}/99.rules"
+    content: "-e 2\n"
+    mode: "0640"
+  register: _lock_written
+  when: case.lock | default('') == 'written'
+
 - name: "{{ case.name }} | load"
   vars:
     goat_auditd_rules_path: "{{ base }}/{{ case.name }}/30.rules"
     goat_auditd_files_owned: false
-    _goat_auditd_lock_on: {changed: false, skipped: true}
+    goat_auditd_finalize_path: "{{ base }}/{{ case.name }}/99.rules"
+    _goat_auditd_lock_on: "{{ _lock_written if case.lock | default('') == 'written' else {'changed': false, 'skipped': true} }}"
     _goat_auditd_lock_off: {changed: false, skipped: true}
     _goat_auditd_keys: [execpriv]
     _goat_auditd_rule_count: 3
@@ -65,6 +74,17 @@
     path: "{{ base }}/{{ case.name }}/30.rules"
   register: _after
 
+- name: "{{ case.name }} | the lock file afterwards"
+  ansible.builtin.stat:
+    path: "{{ base }}/{{ case.name }}/99.rules"
+  register: _lock_after
+
+- name: "{{ case.name }} | no backup left behind"
+  ansible.builtin.find:
+    paths: "{{ base }}/{{ case.name }}"
+    patterns: "30.rules.*~"
+  register: _backups
+
 - name: "{{ case.name }} | check"
   vars:
     _content: "{{ (lookup('file', base ~ '/' ~ case.name ~ '/30.rules') | trim) if _after.stat.exists else 'ABSENT' }}"
@@ -74,4 +94,6 @@
       - (not case.fails) or ('REFUSED' in _failed_msg)
       - (not case.refuse) or ('error in line 12' in _failed_msg)
       - _content == case.after
+      - _backups.matched == 0
+      - not (case.lock | default('') == 'written') or not (_lock_after.stat.exists)
     fail_msg: "{{ case.name }}: failed_msg={{ _failed_msg }} file={{ _content }}"
