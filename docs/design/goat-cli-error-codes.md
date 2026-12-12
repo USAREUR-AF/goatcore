@@ -65,7 +65,6 @@ same commit; `ops/ci/check-error-catalog.py` refuses a drift between them.
 | `7` | the portal answered HTTP 404: not registered (`E_PORTAL_NOT_FOUND`) |
 | `8` | the portal answered HTTP 429: rate-limited, retry later (`E_PORTAL_RATE_LIMITED`) |
 | `9` | the portal answered HTTP 5xx: a fault on its side (`E_PORTAL_SERVER_ERROR`) |
-| `124` | timeout |
 | `130` | SIGINT |
 
 See `docs/design/goat-cli.md` §Error UX for the full rendering shape

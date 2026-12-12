@@ -23,7 +23,6 @@ const chronyQueryTimeout = 5 * time.Second
 // internal packages reference, so callers don't need to import facebook/time.
 
 type Tracking = fbchrony.Tracking
-type SourceData = fbchrony.SourceData
 
 const SourceStateSync = fbchrony.SourceStateSync
 const SourceModeRef = fbchrony.SourceModeRef
@@ -60,39 +59,6 @@ func (c *Conn) GetTracking() (*Tracking, error) {
 		return nil, fmt.Errorf("unexpected reply type %T", reply)
 	}
 	return &rt.Tracking, nil
-}
-
-// GetSources queries chronyd for the list of time sources and their states.
-func (c *Conn) GetSources() ([]*SourceData, error) {
-	client, cleanup, err := c.dial()
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-
-	reply, err := client.Communicate(fbchrony.NewSourcesPacket())
-	if err != nil {
-		return nil, fmt.Errorf("sources request: %w", err)
-	}
-	rs, ok := reply.(*fbchrony.ReplySources)
-	if !ok {
-		return nil, fmt.Errorf("unexpected reply type %T", reply)
-	}
-	n := rs.NSources
-	sources := make([]*SourceData, 0, n)
-	for i := range n {
-		r2, err := client.Communicate(fbchrony.NewSourceDataPacket(int32(i)))
-		if err != nil {
-			return nil, fmt.Errorf("source-data[%d]: %w", i, err)
-		}
-		rsd, ok := r2.(*fbchrony.ReplySourceData)
-		if !ok {
-			return nil, fmt.Errorf("unexpected reply type %T for source-data[%d]", r2, i)
-		}
-		sd := rsd.SourceData
-		sources = append(sources, &sd)
-	}
-	return sources, nil
 }
 
 // dial opens a per-query unixgram socket pair to chronyd.
