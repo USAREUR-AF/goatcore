@@ -36,7 +36,9 @@
 #   ops/ansible/inventory/generate-relays.sh region-b terraform-region-b
 #
 # Outputs:
-#   inventory/hosts-<env>.ini    Ansible inventory with [relay_servers] group
+#   inventory/hosts-<env>.ini    Ansible inventory with [relay_servers] group,
+#                                [goat_relay_hosts] when terraform has goat_relays,
+#                                and [<env>_relay_hosts] naming all of them
 #   <state_dir>/relay-ssh-keys/<env>/
 #                                SSH private keys per relay (dir 0700, files
 #                                0600). state_dir = deploy.state_dir in
@@ -482,6 +484,7 @@ fi
 # ops/ansible/goat-relay-deploy.yml + goat-relay-tune.yml.
 echo ""
 echo "==> Reading 'goat_relays' output from $TF_DIR_RELATIVE..."
+GOAT_RELAY_NAMES=""
 GOAT_RELAY_JSON=$($AWS_WRAP terraform output -json goat_relays 2>/dev/null \
   | python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d))" 2>/dev/null || echo "")
 
@@ -516,6 +519,20 @@ GOATRELAYVARS
 else
   echo "==> No 'goat_relays' output (Block 33 tier not provisioned in $TF_DIR_RELATIVE). Skipping [goat_relay_hosts]."
 fi
+
+# Per-goatnet relay group. relay_servers and goat_relay_hosts carry the same
+# names in every goatnet's inventory, so a fleet-pins component cannot name one
+# goatnet's relays by them (fleet-pins members are group_vars directories). This
+# group, named for the env (lower case, - as _), lists every relay host this file
+# declares, by name, and no other goatnet's inventory declares it.
+ENV_GROUP="$(echo "$ENV_NAME" | tr '[:upper:]-' '[:lower:]_')_relay_hosts"
+{
+  echo ""
+  echo "# Every relay host of env=$ENV_NAME, for its fleet-pins members."
+  echo "[$ENV_GROUP]"
+  for name in $RELAY_NAMES; do echo "relay-${name}"; done
+  for name in $GOAT_RELAY_NAMES; do echo "goat-relay-${name}"; done
+} >> "$INVENTORY_FILE"
 
 # Generate relay-env-<env>.sh — bash-friendly metadata
 echo "==> Generating $RELAY_ENV_FILE"
