@@ -5,7 +5,7 @@
 | Status | Proposed — designed, not built: the agent App is not created and CodeRabbit is not installed |
 | Date | 2026-12-12 |
 | Repo scope | Multi: every repository of the organization that takes changes written by agents |
-| Amends | [ADR 1015](1015-code-review-discipline.md) (the review tiers: an agent-authored change has four roles), [ADR 1221](1221-outside-contributions-need-a-known-author-or-a-recorded-security-review.md) (its ruleset requires no approving review; an agent-authored change requires one from a human code owner), [ADR 1324](1324-supply-chain-compromise-is-met-in-layers-and-base-images-are-bought-with-an-exit.md) (decision 2: a person reviews every agent-authored change, not only the listed paths; decision 3: the agent App holds workflows write) |
+| Amends | [ADR 1015](1015-code-review-discipline.md) (the review tiers: an agent-authored change has four roles), [ADR 1221](1221-outside-contributions-need-a-known-author-or-a-recorded-security-review.md) (its ruleset requires no approving review; an agent-authored change requires one from a human code owner), [ADR 1324](1324-supply-chain-compromise-is-met-in-layers-and-base-images-are-bought-with-an-exit.md) (decision 2: a person reviews every agent-authored change, not only the listed paths) |
 | Supersedes | — |
 | Superseded by | — |
 | Related | [ADR 1226](1226-every-commit-in-a-pull-request-is-signed-and-verified.md) (every commit in a pull request is signed and verified), [ADR 1246](1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md) (workflow permissions and release signatures), [`CONTRIBUTING.md`](../../CONTRIBUTING.md#changes-written-by-agents) ("Changes written by agents") |
@@ -24,7 +24,7 @@ Some repositories hold security fixes that are not yet published. Their content 
 
 ## Decision
 
-1. **Agents author under their own identity.** The identity is a GitHub App owned by the organization. Its permissions are contents, pull requests, actions, workflows and issues write, and checks, statuses and metadata read. It has no administration permission. Its private key is held in the organization's password manager and is never stored on a host. Agents use short-lived installation tokens minted from that key. An agent commits through the GitHub API, so GitHub signs each commit and the commit is verified under ADR 1226, and each commit carries a `Signed-off-by` trailer. Author and approver are different identities: GitHub's self-review protection keeps an agent from approving its own pull request, and lets a human owner approve it.
+1. **Agents author under their own identity.** The identity is a GitHub App owned by the organization. Its permissions are contents, pull requests, actions and issues write, and checks, statuses and metadata read. It has no workflows and no administration permission, so an agent never writes `.github/workflows/` ([ADR 1324](1324-supply-chain-compromise-is-met-in-layers-and-base-images-are-bought-with-an-exit.md) decision 3); a person carries a workflow change. Its private key is held in the organization's password manager and is never stored on a host. Agents use short-lived installation tokens minted from that key. An agent commits through the GitHub API, so GitHub signs each commit and the commit is verified under ADR 1226, and each commit carries a `Signed-off-by` trailer. Author and approver are different identities: GitHub's self-review protection keeps an agent from approving its own pull request, and lets a human owner approve it.
 2. **Four roles act on every agent-authored change.**
 
    | Role | Who | What it does |
@@ -48,9 +48,9 @@ Some repositories hold security fixes that are not yet published. Their content 
 
 ## Consequences
 
-**Positive.** Every agent-authored change names its author truthfully, is read by two automated reviewers, and merges only on a human owner's approval. An agent cannot approve its own work. A leaked installation token expires within the hour and cannot change repository settings.
+**Positive.** Every agent-authored change names its author truthfully, is read by two automated reviewers, and merges only on a human owner's approval. An agent cannot approve its own work. A leaked installation token expires within the hour and cannot change repository settings or workflows.
 
-**Negative.** Every agent-authored change waits for a human owner. Authors must work through the automated findings before asking for review. The App's private key is one credential that can mint write tokens for every repository it is installed on; it lives only in the password manager. The in-house reviewer for repositories holding unpublished fixes is a service the organization builds and runs.
+**Negative.** Every agent-authored change waits for a human owner. Authors must work through the automated findings before asking for review. A workflow change an agent prepares waits for a person to carry it. The App's private key is one credential that can mint write tokens for every repository it is installed on; it lives only in the password manager. The in-house reviewer for repositories holding unpublished fixes is a service the organization builds and runs.
 
 ## Assessor view (SCA-R)
 
