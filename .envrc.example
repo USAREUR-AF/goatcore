@@ -741,6 +741,18 @@ export C3_MIN_LEN=""
 # ops/goatbuilder/c3-measure.sh
 export C3_VERB_TIMEOUT=""
 
+# ops/bootstrap/cable-install/cable-install.sh
+export CABLE_IP=""
+
+# ops/bootstrap/cable-install/cable-install.sh
+export CABLE_IP_AFTER=""
+
+# ops/bootstrap/cable-install/cable-install.sh
+export CABLE_MODE=""
+
+# ops/bootstrap/cable-install/cable-install.sh, ops/bootstrap/cable-install/from-zimaos.sh
+export CABLE_USER=""
+
 # ops/identity/cac-live-test/catcher.py
 export CAC_CLIENT=""
 
@@ -2198,6 +2210,9 @@ export HIST_KEEP=""
 
 # ops/scripts/kanidm-door-audit.sh
 export HOST=""
+
+# ops/bootstrap/cable-install/from-zimaos.sh
+export HOSTNAME_NEW=""
 
 # ops/relay/health/host-net-publish.sh
 export HOSTNET_FEDERATION_MODE=""
