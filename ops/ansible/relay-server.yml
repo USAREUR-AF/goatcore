@@ -15,6 +15,13 @@
 #   - aws_region           — AWS region for this relay
 #   - rathole_secret_name  — Secrets Manager key for credentials
 #
+# Azure relays (relay_cloud=azure, inventory/generate-relays-azure.sh): SSH as
+# the admin user through Bastion, no SSM. The public IP comes from the
+# inventory (relay_public_ip), DNS-01 from Azure DNS when
+# relay_dns01_provider=azure (tasks/relay-dns01-azure.yml), and the rathole
+# credentials are never written to a cloud secret store: see
+# relay-server-rathole.yml "Azure hand-off".
+#
 # Optional extra-vars:
 #   - relay_renewal_proof_later — leave the unattended-renewal proof
 #                             (certbot renew --dry-run) to relay-renewal-proof.yml,
@@ -48,10 +55,18 @@
           http://169.254.169.254/latest/meta-data/public-ipv4
       register: public_ip_result
       changed_when: false
+      when: relay_cloud | default('aws') != 'azure'
 
     - name: Set public IP fact
       ansible.builtin.set_fact:
         vps_public_ip: "{{ public_ip_result.stdout | trim }}"
+      when: relay_cloud | default('aws') != 'azure'
+
+    # Azure: the generator writes the public IP per host from Terraform.
+    - name: Set public IP fact (Azure, from inventory relay_public_ip)
+      ansible.builtin.set_fact:
+        vps_public_ip: "{{ relay_public_ip | mandatory('relay_public_ip is unset: regenerate the inventory with generate-relays-azure.sh') }}"
+      when: relay_cloud | default('aws') == 'azure'
 
     # ==================================================================
     # Rathole — management forwarding (TCP 443 → mgmt host).
@@ -663,6 +678,7 @@
         - deploy_rathole | default(true) | bool
         - rathole_secret_name is defined
         - rathole_public_key | default('') | length > 0
+        - relay_cloud | default('aws') != 'azure'
       block:
         - name: Create the credentials file (0600)
           ansible.builtin.tempfile:

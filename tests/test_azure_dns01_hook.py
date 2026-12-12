@@ -21,6 +21,7 @@ hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
 CFG = {
+    "auth": "service_principal",
     "tenant_id": "tenant-fixture", "client_id": "client-fixture", "client_secret": "secret-fixture",
     "subscription_id": "fixture", "resource_group": "fixture", "zone_name": "example.org",
     "environment": "public",
@@ -44,6 +45,15 @@ class Config(unittest.TestCase):
         self.assertIn("tenant_id, client_secret", str(err.exception))
         self.assertNotIn("secret-fixture", str(err.exception))
 
+    def test_a_managed_identity_needs_no_secret_and_a_user_assigned_one_its_client(self):
+        zone = {k: CFG[k] for k in ("subscription_id", "resource_group", "zone_name")}
+        self.assertEqual(self.load({**zone, "auth": "managed_identity"})["auth"], "managed_identity")
+        with self.assertRaises(hook.HookError) as err:
+            self.load({**zone, "auth": "user_assigned_identity"})
+        self.assertIn("client_id", str(err.exception))
+        with self.assertRaises(hook.HookError):
+            self.load({**CFG, "auth": "certificate"})
+
     def test_unknown_cloud_refused(self):
         with self.assertRaises(hook.HookError):
             self.load({**CFG, "environment": "mars"})
@@ -61,6 +71,32 @@ class SignIn(unittest.TestCase):
             self.assertEqual(form, {"grant_type": "client_credentials", "client_id": "client-fixture",
                                     "client_secret": "secret-fixture", "scope": arm + "/.default"})
             self.assertTrue(hook._zone_url({**CFG, "environment": env}).startswith(arm + "/subscriptions/"))
+
+    def test_a_managed_identity_asks_the_metadata_service_never_the_sign_in_endpoint(self):
+        seen = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"access_token": "mi-tok"}'
+
+        def opener(req, timeout):
+            seen.append(req)
+            return Resp()
+
+        cfg = {**CFG, "auth": "user_assigned_identity", "environment": "usgovernment"}
+        with patch.object(hook._imds_opener, "open", side_effect=opener), patch.object(hook, "_post_form") as post:
+            self.assertEqual(hook.token(cfg), "mi-tok")
+        post.assert_not_called()
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(seen[0].full_url).query)
+        self.assertEqual(query["resource"], ["https://management.usgovcloudapi.net/"])
+        self.assertEqual(query["client_id"], ["client-fixture"])
+        self.assertEqual(seen[0].get_header("Metadata"), "true")
 
     def test_rejected_sign_in_names_the_client_not_the_secret(self):
         err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b""))

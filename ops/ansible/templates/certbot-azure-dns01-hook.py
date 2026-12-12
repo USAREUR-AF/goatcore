@@ -11,14 +11,17 @@ ops/ansible/tasks/relay-dns01-azure.yml, and used as
 certbot records both hooks in the renewal conf, so the systemd timer renews
 unattended with the same code.
 
-Auth is an Entra ID service principal (client credentials), with DNS Zone
-Contributor on the one zone. `check` proves the zone is reachable before
-certbot runs.
+Auth, with DNS Zone Contributor on the one zone: an Entra ID service
+principal (client credentials, the default), or on an Azure VM its managed
+identity, read from the instance metadata service with no stored credential.
+`check` proves the zone is reachable before certbot runs.
 
 Config: a JSON file (default /etc/letsencrypt/azure-dns01.json, 0600) with
-  tenant_id, client_id, client_secret, subscription_id, resource_group,
-  zone_name, environment ("public" | "usgovernment" | "china"),
-  ttl, propagation_seconds.
+  auth ("service_principal" | "managed_identity" | "user_assigned_identity"),
+  tenant_id and client_secret (service_principal), client_id
+  (service_principal, user_assigned_identity), subscription_id,
+  resource_group, zone_name, environment ("public" | "usgovernment" |
+  "china"), ttl, propagation_seconds.
 
 Python standard library only, so it adds no package to the relay.
 """
@@ -34,7 +37,14 @@ import urllib.request
 CONFIG_PATH = os.environ.get("GOAT_AZURE_DNS01_CONFIG", "/etc/letsencrypt/azure-dns01.json")
 DNS_API = "2018-05-01"
 CHALLENGE_LABEL = "_acme-challenge"
-REQUIRED = ("tenant_id", "client_id", "client_secret", "subscription_id", "resource_group", "zone_name")
+ZONE = ("subscription_id", "resource_group", "zone_name")
+# What each sign-in needs beside the zone.
+AUTHS = {
+    "service_principal": ("tenant_id", "client_id", "client_secret"),
+    "managed_identity": (),
+    "user_assigned_identity": ("client_id",),
+}
+IMDS_TOKEN = "http://169.254.169.254/metadata/identity/oauth2/token"
 
 # Entra ID sign-in endpoint and Azure Resource Manager endpoint per cloud.
 CLOUDS = {
@@ -75,7 +85,10 @@ def remove_value(records, value):
 def load_config(path):
     with open(path) as fh:
         cfg = json.load(fh)
-    missing = [k for k in REQUIRED if not str(cfg.get(k, "")).strip()]
+    cfg["auth"] = cfg.get("auth") or "service_principal"
+    if cfg["auth"] not in AUTHS:
+        raise HookError("%s: auth must be one of %s" % (path, ", ".join(sorted(AUTHS))))
+    missing = [k for k in AUTHS[cfg["auth"]] + ZONE if not str(cfg.get(k, "")).strip()]
     if missing:
         raise HookError("%s: empty: %s" % (path, ", ".join(missing)))
     cfg["environment"] = cfg.get("environment") or "public"
@@ -91,9 +104,29 @@ def _post_form(url, form):
         return json.loads(resp.read().decode())
 
 
+# The metadata service must never go through a proxy.
+_imds_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _imds_token(cfg, arm):
+    query = {"api-version": "2018-02-01", "resource": arm + "/"}
+    if cfg["auth"] == "user_assigned_identity":
+        query["client_id"] = cfg["client_id"]
+    req = urllib.request.Request(IMDS_TOKEN + "?" + urllib.parse.urlencode(query), headers={"Metadata": "true"})
+    try:
+        with _imds_opener.open(req, timeout=10) as resp:
+            return json.loads(resp.read().decode())["access_token"]
+    except urllib.error.HTTPError as err:
+        raise HookError("managed identity token: HTTP %s (has the VM this identity?)" % err.code)
+    except urllib.error.URLError as err:
+        raise HookError("instance metadata service unreachable: %s (is this an Azure VM?)" % err.reason)
+
+
 def token(cfg):
-    """An ARM access token for the service principal (client credentials)."""
+    """An ARM access token: the service principal's, or the VM's managed identity's."""
     login, arm = CLOUDS[cfg["environment"]]
+    if cfg["auth"] != "service_principal":
+        return _imds_token(cfg, arm)
     url = "%s/%s/oauth2/v2.0/token" % (login, urllib.parse.quote(cfg["tenant_id"]))
     form = {
         "grant_type": "client_credentials",
@@ -169,10 +202,11 @@ def cmd_check(cfg):
     status, _ = _arm("GET", "%s?api-version=%s" % (_zone_url(cfg), DNS_API), token(cfg))
     if status != 200:
         raise HookError(
-            "zone %s in %s: HTTP %s. The service principal needs DNS Zone Contributor on the zone."
-            % (cfg["zone_name"], cfg["resource_group"], status)
+            "zone %s in %s: HTTP %s. The %s needs DNS Zone Contributor on the zone."
+            % (cfg["zone_name"], cfg["resource_group"], status, cfg["auth"].replace("_", " "))
         )
-    print("ok: client %s can read zone %s" % (cfg["client_id"], cfg["zone_name"]))
+    who = "client %s" % cfg["client_id"] if cfg.get("client_id") else "the VM's managed identity"
+    print("ok: %s can read zone %s" % (who, cfg["zone_name"]))
 
 
 def cmd_auth(cfg):
