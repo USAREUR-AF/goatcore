@@ -27,6 +27,9 @@ else echo "  SKIP exposure guard load check (no nft or no user namespaces)"; fi
 # truthiness, so a "false" string would still render the source.
 run no-docker -e '{"logship_source_identity_enroll": false, "logship_source_app_http": false, "logship_source_app_auth": false, "logship_http_bandwidth_metrics": false}'
 run bind-all -e '{"logship_bind_all": true}'
+# ADR 1331: two obs receivers; Vector loads the sink file and mounts the SVID
+# its spiffe-helper writes.
+run obs-sink -e '{"logship_obs_receivers": [{"addr": "192.0.2.20", "dns_name": "obs-log-receiver.obs-a"}, {"addr": "192.0.2.21", "dns_name": "obs-log-receiver.obs-b", "port": 6001}], "logship_obs_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper@sha256:1111111111111111111111111111111111111111111111111111111111111111"}'
 run no-counter -e '{"_logship_guard_counter": false}'
 run no-ct -e '{"_logship_guard_ct": false}'
 if command -v nft >/dev/null && unshare -rn true 2>/dev/null; then

@@ -229,8 +229,14 @@
     chdir: "{{ logship_compose_dir }}"
   changed_when: true
 
+# The sinks to the obs hosts' log receivers (ADR 1331): the sink file, the
+# spiffe-helper and its SVID, before Vector starts with them.
+- name: Sinks to the obs hosts' log receivers
+  ansible.builtin.include_tasks: obs-sink.yml
+
 # --remove-orphans: a proxy left from a deploy whose container-stdout sources
-# have since been turned off still holds the Docker socket.
+# have since been turned off still holds the Docker socket; a helper left from a
+# deploy whose logship_obs_receivers has since been emptied still holds an SVID.
 - name: Bring up goat-logship
   ansible.builtin.command:
     cmd: docker compose up -d --remove-orphans
@@ -286,6 +292,7 @@
         Runs as: {{ logship_user }} ({{ _logship_uid }}:{{ _logship_gid }}{{ (', groups ' ~ (_logship_read_gids | join(','))) if _logship_read_gids | length > 0 else '' }}); Docker API: {{ ('read-only proxy goat-logship-docker-proxy, unix socket in ' ~ logship_docker_proxy_socket_dir) if logship_docker_sources_enabled | bool else 'not used' }}
         Durable sink ({{ logship_durable_sink_mode }}): {{ ('s3://' ~ logship_s3_bucket ~ ' (' ~ logship_s3_region ~ ')') if logship_durable_sink_mode == 's3' else (logship_mock_sink_dir ~ '/ocsf-*.json (local mock — swap to s3 by mode)') }}
         external-collector egress: {{ 'ENABLED → ' ~ logship_collector_endpoint if logship_sink_collector_enabled else 'default-off' }}
+        obs hosts' log receivers (mutual TLS, SVID {{ logship_obs_spiffe_id }}): {{ (logship_obs_receivers | map(attribute='dns_name') | join(', ')) if logship_obs_receivers | length > 0 else 'none' }}
       Local retention: disk buffer {{ logship_buffer_max_bytes }} bytes{{
         ' + mock sink ' ~ logship_mock_sink_retain_days ~ 'd of ocsf-*.json'
         if logship_durable_sink_mode == 'mock' else ' (s3 mode — no local tail)' }}.
