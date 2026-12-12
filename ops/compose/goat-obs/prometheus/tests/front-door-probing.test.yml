@@ -81,7 +81,7 @@ tests:
   # Case 4: a LAN source hits a mesh-only surface repeatedly.
   - interval: 1m
     input_series:
-      - series: 'goat_http_probe_requests_total{host="zagros-thor",entrypoint="websecure",router="grafana",status="403",path_class="other",origin="traefik"}'
+      - series: 'goat_http_probe_requests_total{host="zagros-thor",entrypoint="websecure",router="grafana",status="403",path_class="other",origin="allowlist"}'
         values: '0+2x30'
     alert_rule_test:
       - eval_time: 30m
@@ -96,7 +96,7 @@ tests:
             exp_annotations:
               summary: 'zagros-thor: 30 requests to mesh-only grafana from outside the mesh in 15m'
               description: >-
-                Traefik's mesh-source allowlist refused requests to grafana before any backend saw them: the sender's address is outside the mesh range, so it is on the host's LAN or reached it by a route that bypasses the mesh. Its address is in the access log (ClientHost) for entryPointName websecure, status 403 and OriginStatus 0.
+                Traefik's mesh-source allowlist refused requests to grafana before any backend saw them: the sender's address is outside the mesh range, so it is on the host's LAN or reached it by a route that bypasses the mesh. Its address is in the access log (ClientHost) for entryPointName websecure, status 403, OriginStatus 0 and DownstreamContentSize 9.
 
   # Case 4b: backends refusing signed-in users on websecure (partner scope, an
   # operator-only route, an oauth2-proxy group denial): origin="backend".
@@ -104,6 +104,17 @@ tests:
   - interval: 1m
     input_series:
       - series: 'goat_http_probe_requests_total{host="zagros-thor",entrypoint="websecure",router="id-admin-console",status="403",path_class="other",origin="backend"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: FrontDoorMeshOnlyRefusals
+        exp_alerts: []
+
+  # Case 4c: forwardAuth denials (the probation gate answers 403 for held
+  # peers; Traefik logs OriginStatus 0): origin="traefik". Must not fire.
+  - interval: 1m
+    input_series:
+      - series: 'goat_http_probe_requests_total{host="zagros-thor",entrypoint="websecure",router="dashboard",status="403",path_class="other",origin="traefik"}'
         values: '0+5x30'
     alert_rule_test:
       - eval_time: 30m

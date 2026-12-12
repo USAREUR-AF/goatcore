@@ -357,14 +357,19 @@ transforms:
       if ep == "" { ep = to_string(r.EntryPointName) ?? "" }
       rt = to_string(r.RouterName) ?? ""
       # OriginStatus is the backend's status; Traefik logs 0 when a middleware
-      # (an allowlist, a redirect, no router) answered and no backend was asked.
+      # (an allowlist, a forwardAuth, no router) answered and no backend was
+      # asked. Traefik's ipAllowList refusal is 403 with the 9-byte body
+      # "Forbidden"; a forwardAuth denial (the probation gate) copies its auth
+      # server's 403 body, which differs. Neither the router nor the
+      # middleware is in the log line, so the body size tells them apart.
       origin = to_int(r.OriginStatus) ?? 0
+      dsize = to_int(r.DownstreamContentSize) ?? -1
       . = {}
       .probe_entrypoint = if ep == "" { "unknown" } else { ep }
       .probe_router = if rt == "" { "none" } else { string!(split(rt, "@")[0]) }
       .probe_status = if counted { to_string(status) } else { "other" }
       .probe_path_class = if scanner { "scanner" } else { "other" }
-      .probe_origin = if origin == 0 { "traefik" } else { "backend" }
+      .probe_origin = if origin != 0 { "backend" } else if status == 403 && dsize == 9 { "allowlist" } else { "traefik" }
 
   http_probe_metrics:
     type: log_to_metric

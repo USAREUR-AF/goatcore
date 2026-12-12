@@ -12,12 +12,16 @@
 #
 #   FrontDoorPathScan          scanner paths on the public entrypoint (enrollment)
 #   FrontDoorAuthRefusals      401/403 on the public entrypoint
-#   FrontDoorMeshOnlyRefusals  403 on websecure answered by Traefik itself
-#                              (origin="traefik"): the mesh-source allowlist
-#                              turning away a source outside the mesh. A 403 from
-#                              a backend (partner scope, an operator-only route,
-#                              an oauth2-proxy group denial) is origin="backend"
-#                              and is not counted (internal indicator)
+#   FrontDoorMeshOnlyRefusals  403 on websecure from Traefik's ipAllowList
+#                              (origin="allowlist"): the mesh-source allowlist
+#                              turning away a source outside the mesh. Not
+#                              counted: a backend's 403 (partner scope, an
+#                              operator-only route, an oauth2-proxy group denial),
+#                              origin="backend"; a forwardAuth denial such as the
+#                              probation gate, origin="traefik". The catch-all
+#                              *-refuse routers use noop@internal, which Traefik
+#                              does not access-log, so they never reach the
+#                              counter (measured).
 #
 # The client address on enrollment is a bridge address (the relay HAProxy and
 # rathole carry the connection), so no rule can name the source. Find the
@@ -73,13 +77,12 @@ groups:
 
       - alert: FrontDoorMeshOnlyRefusals
         # Measured background on a development goatnet: no 403 on websecure in
-        # 10 hours. origin="traefik" keeps only the 403s Traefik answered
-        # itself, which on websecure is the mesh-source allowlist: a backend's
-        # own 403 (scope, role, group) is a signed-in user being refused, not
-        # an off-mesh source.
+        # 10 hours. origin="allowlist" keeps only Traefik's ipAllowList
+        # refusals; a backend's 403 or a forwardAuth denial is a known peer
+        # being refused, not an off-mesh source.
         expr: >-
           sum by (host, router) (
-            increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="traefik"}[15m])
+            increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="allowlist"}[15m])
           ) > 10
         for: 5m
         labels:
@@ -93,5 +96,5 @@ groups:
             {{ $labels.router }} before any backend saw them: the sender's
             address is outside the mesh range, so it is on the host's LAN or
             reached it by a route that bypasses the mesh. Its address is in the
-            access log (ClientHost) for entryPointName websecure, status 403 and
-            OriginStatus 0.
+            access log (ClientHost) for entryPointName websecure, status 403,
+            OriginStatus 0 and DownstreamContentSize 9.
