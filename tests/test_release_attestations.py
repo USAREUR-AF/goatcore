@@ -328,6 +328,15 @@ class ImageGate(unittest.TestCase):
             self.assertTrue(has(got, "job 'push' pushes in"), (cond, got))
         self.assertEqual(check({"i.yml": self.two_jobs(push_if="%s && github.event_name != 'pull_request'" % G)}), [])
 
+    def test_a_condition_written_as_more_than_one_expression_is_refused(self):
+        split = "${{ %s && github.event_name != 'pull_request' }} && ${{ github.event_name == 'push' }}" % G
+        got = check({"i.yml": self.two_jobs(push_if=split)})
+        self.assertTrue(has(got, "job 'push' pushes in"), got)
+        got = check({"i.yml": self.two_jobs(attest_if="${{ %s }} && ${{ needs.push.outputs.digest != '' }}" % G)})
+        self.assertTrue(has(got, "attest-image job 'attest' has the if:"), got)
+        step = step_if(self.PUSH, split)
+        self.assertTrue(has(check({"i.yml": self.two_jobs(push_if=None, push=step)}), "job 'push' pushes in"))
+
     def test_the_step_form_passes(self):
         step = step_if(self.PUSH, "%s && github.event_name != 'pull_request'" % G)
         self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=step)}), [])

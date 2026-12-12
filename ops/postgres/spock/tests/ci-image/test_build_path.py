@@ -250,6 +250,18 @@ def main():
               paths(*d, ref="refs/heads/main") == paths("push", scope))
     check("push, scope full: the source build pushes", source_build_pushes("push", "full"))
     check("pull request, scope full: the source build pushes nothing", not source_build_pushes("pull_request", "full"))
+    # A push on a release tag publishes as a push on main does; a push on any
+    # other branch builds and publishes nothing.
+    tag, other = "refs/tags/postgres-spock/v1.2.3", "refs/heads/feature"
+    check("push on a tag, scope published: the pinned digest is retagged", retags("push", "published", ref=tag))
+    check("push on a tag, scope full: the source build pushes", source_build_pushes("push", "full", ref=tag))
+    check("push on a tag, scope overlay, reproducible compared layered: the layered image is pushed",
+          publishes_layered("push", "overlay", "layered", ref=tag) is not None)
+    check("push on another branch, scope published: nothing retagged", not retags("push", "published", ref=other))
+    check("push on another branch, scope full: the source build runs and does not push",
+          paths("push", "full", ref=other) == (False, True) and not source_build_pushes("push", "full", ref=other))
+    check("push on another branch, scope overlay, reproducible compared layered: no layered image",
+          publishes_layered("push", "overlay", "layered", ref=other) is None)
     if FAILS:
         print(f"{len(FAILS)} failed")
         return 1
