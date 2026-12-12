@@ -24,7 +24,8 @@ What it follows:
     binaries the steps run from `target/debug/`, with their path
     dependencies, dev-dependencies of the crates checked or tested, and the
     `[patch]` copies Cargo.lock uses: each crate directory whole. Then the
-    workspace manifest and lock, the `.cargo/config.toml` files cargo reads
+    workspace manifest and lock, each Cargo.toml above a package up to its
+    workspace root, the `.cargo/config.toml` files cargo reads
     from the steps' directory upward, the `clippy.toml` clippy finds above
     each crate it lints, and any `rust-toolchain` file.
   - Rust sources. In every crate of that closure: every `include_str!`,
@@ -39,6 +40,20 @@ What it follows:
     without running them. Literals in comments, in `create_dir` and
     `create_dir_all` calls (a directory made, not read) and in `Regex::new`
     (a pattern) are dropped; `#[cfg(test)]` blocks count only in crates whose unit tests run.
+  - Ansible. A play on an `ansible-playbook` command (in shell, at a command
+    position; in Python, a list whose element is "ansible-playbook") runs:
+    it is followed from the root, the file's directory or a directory holding
+    ansible.cfg, into its task and playbook includes, its roles (whole, and
+    their tasks, handlers, defaults, vars and meta), the scripts it runs and
+    the paths it names, relative to the play's directory (`{{ playbook_dir }}`),
+    the role (`{{ role_path }}`) and its own. Comments and message values
+    (name, msg, fail_msg) are dropped. A test target that runs
+    ansible-playbook runs the roles it names.
+  - Walks and git pathspecs. A test target or script that walks directories
+    (read_dir, os.walk, rglob) reads a top-level directory it joins onto the
+    root or lists for such a join, whole or as the one extension it keeps; a
+    `git grep`/`git ls-files` reads its pathspecs whole (`docs/**`,
+    `CLAUDE.md`).
   - Scripts. In each shell or Python file reached, every repository path it
     names is an input, and a named shell or Python file is followed in turn,
     except where a Python line only reads it (`.read_text()`, `open(`).
@@ -98,8 +113,6 @@ SKIP_JOBS = {"macos"}
 NOT_RUN: dict[tuple[str, str], str] = {}
 
 NARROW = {
-    ("docs/**", "crates/goatbuilder/tests/doc_configs.rs"):
-        (("docs/**/*.md",), "docs() walks docs/ and keeps only files whose extension is md"),
     (".github/workflows/**", "crates/goatbuilder/src/update.rs"):
         ((".github/workflows/goatbuilder-release.yml", ".github/workflows/_release-binary.yml"),
          "its test reads the first release signer's two workflows, signature::RELEASE_WORKFLOW and SIGNING_WORKFLOW"),
@@ -114,7 +127,7 @@ SKIP_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv"}
 SEG = r"[A-Za-z0-9_.@+*{}$-]"
 PATH_RX = re.compile(
     r"(?<![A-Za-z0-9_.@+*{}$/-])"
-    r"((?:\$\{\{[^}]*\}\}/|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/|\$\([^()]*\)/|\{[a-z_]*\}/)*)"
+    r"((?:\$\{\{[^}]*\}\}/|\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}/|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/|\$\([^()]*\)/|\{[a-z_]*\}/)*)"
     rf"((?:\.\.?/)*{SEG}+(?:/{SEG}+)*/?)"
 )
 MKDIR_SH = re.compile(r"\bmkdir\b[^;&|\n]*")
@@ -130,6 +143,19 @@ FOLDER_RX = re.compile(r"#\[folder\s*=\s*\"([^\"]+)\"")
 RUST_JOIN_RX = re.compile(r"((?:\.join\(\s*\"(?:[^\"\\]|\\.)*\"\s*\)\s*)+)")
 MOD_RX = re.compile(r"(?:#\[path\s*=\s*\"([^\"]+)\"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_][a-z0-9_]*)\s*;")
 CFG_TEST_RX = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+GIT_READ_RX = re.compile(r"\bgit\b[^\n;|&]*?\s(?:grep|ls-files)\b[^\n;|&]*?\s--\s+([^\n;|&]*)")
+WALK_RX = re.compile(r"\bread_dir\b|WalkDir|\bos\.walk\(|\.rglob\(|\.walk\(")
+WALK_EXT_RX = re.compile(r"""extension\(\)[^;{]{0,80}?["'](\w+)["']|\.suffix\s*==\s*["']\.(\w+)["']|ends_?with\(\s*["']\.(\w+)["']\s*\)|rglob\(\s*["']\*\.(\w+)["']\s*\)""")
+PLAY_RX = re.compile(r"""[\w.{}$/-]+\.ya?ml\b""")
+ANSIBLE_INCLUDE_RX = re.compile(r"""(?:include_tasks|import_tasks|import_playbook|include_vars|include|vars_files|file)\s*:\s*["']?([^"'\s]+\.ya?ml)|^\s*-\s*["']?([^"'\s:]+\.ya?ml)["']?\s*$""", re.M)
+ANSIBLE_ROLE_RX = re.compile(r"""(?:\brole|\bname)\s*:\s*["']?([A-Za-z0-9_.-]+)["']?\s*$|^\s*-\s+["']?([A-Za-z0-9_.-]+)["']?\s*$""", re.M)
+ROOT_LIST_RX = re.compile(r"""[\[(]\s*((?:["'][^"'\n]+["']\s*,\s*)*["'][^"'\n]+["'])\s*,?\s*[\])]""")
+REPO_NAME = r"(?:repo|root|repo_root|REPO|ROOT|REPO_ROOT)\b(?:\(\))?"
+# A top-level directory joined onto the repository root, ending the join.
+ROOT_JOIN_RX = re.compile(REPO_NAME + r"""\s*(?:\.join\(|/)\s*["']([^"'/\n]+)["'](?!\s*(?:/|\)\s*\.join\()\s*["'])""")
+# The root joined with a variable: `for root in ["crates", "ops"] { repo().join(root) }`.
+ROOT_VAR_JOIN_RX = re.compile(REPO_NAME + r"""\s*(?:\.join\(\s*&?|/\s*)[a-z_]\w*\b""")
+ANSIBLE_MESSAGE_RX = re.compile(r"^(\s*)(?:-\s+)?(?:name|msg|fail_msg|success_msg|description)\s*:\s*(.*)$")
 PY_READ = re.compile(r"\.read_(?:text|bytes)\(|\bopen\(|safe_load|json\.load")
 PY_RUN = re.compile(r"subprocess|check_output|Popen|\brun\(|spec_from_file_location|\bexec|[\"']bash[\"']|[\"']sh[\"']|python")
 PY_IMPORT_RX = re.compile(r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*))", re.M)
@@ -220,6 +246,28 @@ def strip_shell(text: str) -> str:
             continue
         line = re.sub(r"(^|\s)#[^'\"]*$", "", line)
         out.append(MKDIR_SH.sub(" ", line))
+    return "\n".join(out)
+
+
+def strip_ansible(text: str) -> str:
+    """Drop comments and message values (name, msg, fail_msg, success_msg),
+    with the block scalars under them."""
+    out, block = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if block is not None:
+            if line.strip() and indent <= block:
+                block = None
+            else:
+                continue
+        if line.lstrip().startswith("#"):
+            continue
+        m = ANSIBLE_MESSAGE_RX.match(line)
+        if m:
+            if m.group(2).strip()[:1] in ("|", ">") or not m.group(2).strip():
+                block = len(m.group(1))
+            continue
+        out.append(line)
     return "\n".join(out)
 
 
@@ -413,8 +461,10 @@ class Inputs:
         self.named: dict[str, set[str]] = {}  # input -> files naming it
         self.followed: set[str] = set()
         self.queue: list[str] = []
+        self.plays: list[tuple[str, str]] = []  # (ansible file, the directory its play runs from)
+        self.ansible_dirs = sorted(posixpath.dirname(f) for f in tree.files if posixpath.basename(f) == "ansible.cfg")
 
-    def add(self, path: str | None, by: str, follow: bool = True, runs_glob: bool = False) -> None:
+    def add(self, path: str | None, by: str, follow: bool = True, runs_glob: bool = False, walk: bool = False) -> None:
         if not path:
             return
         key = (path, by)
@@ -425,7 +475,7 @@ class Inputs:
             for p in narrow[0]:
                 self.named.setdefault(p, set()).add(by)
             return
-        if path.endswith("/**") and "/" not in path[:-3]:
+        if path.endswith("/**") and "/" not in path[:-3] and not walk:
             return  # a top-level directory is a root to build paths on, not a walk
         self.named.setdefault(path, set()).add(by)
         if not follow or path.endswith("/**"):
@@ -467,8 +517,106 @@ class Inputs:
             first = text.splitlines()[0] if text else ""
             if f.endswith(".py") or (not f.endswith((".sh", ".bash")) and "python" in first):
                 self.python(f, here)
+                code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
             else:
-                self.paths_in(strip_shell(text), f, ["", here])
+                code = strip_shell(text).replace("\\\n", " ")
+                self.paths_in(code, f, ["", here])
+                self.git_reads(code, f)
+            self.runs_plays(code, f, here)
+            self.walks(code, f)
+            while self.plays:
+                self.ansible(*self.plays.pop())
+        while self.plays:
+            self.ansible(*self.plays.pop())
+
+    def git_reads(self, code: str, by: str) -> None:
+        """`git grep ... -- 'docs/**' 'CLAUDE.md'`: the pathspecs are read whole.
+        A git pathspec's `*` crosses `/`; `:!` excludes are left out (read elsewhere maybe)."""
+        for m in GIT_READ_RX.finditer(code):
+            for tok in m.group(1).split():
+                tok = tok.strip("'\"")
+                if not tok or tok[0] in ":$-":
+                    continue
+                spec = re.sub(r"(?<!\*)\*(?!\*)", "**", tok) if "*" in tok else tok
+                if "*" in spec:
+                    rx = glob_rx(spec)
+                    if any(rx.match(f) for f in self.tree.files):
+                        self.add(spec, by, follow=False, walk=True)
+                else:
+                    self.add(resolve(self.tree, spec, [""]), by, follow=False, walk=True)
+
+    def walks(self, code: str, by: str) -> None:
+        """A test or script that walks directories (read_dir, os.walk, rglob) and
+        joins or lists a top-level directory (`repo.join("docs")`,
+        `for root in ["crates", "ops"]`) reads it whole, or only the files of
+        the one extension it keeps (`ends_with(".rs")`, `extension() == "md"`).
+        The directory must be joined onto the root (`repo`, `root`, `REPO`,
+        `ROOT`) or listed where the root is joined with a variable."""
+        if not WALK_RX.search(code):
+            return
+        exts = {next(g for g in m.groups() if g) for m in WALK_EXT_RX.finditer(code)}
+        literals = set(ROOT_JOIN_RX.findall(code))
+        if ROOT_VAR_JOIN_RX.search(code):
+            for m in ROOT_LIST_RX.finditer(code):
+                literals |= set(re.findall(r"""["']([^"'\n]+)["']""", m.group(1)))
+        for lit in literals:
+            if lit in self.tree.top and f"{lit}" in self.tree.dirs:
+                self.add(f"{lit}/**/*.{next(iter(exts))}" if len(exts) == 1 else f"{lit}/**", by, follow=False, walk=True)
+
+    def runs_plays(self, code: str, by: str, here: str) -> None:
+        """A play on an `ansible-playbook` line runs: it is followed, from the
+        root, the file's directory or a directory holding ansible.cfg."""
+        py = by.endswith(".py") or "python" in (self.tree.text(by).splitlines() or [""])[0]
+        for line in code.splitlines():
+            i = line.find("ansible-playbook")
+            if i < 0:
+                continue
+            if py and not re.search(r"""["']ansible-playbook["']""", line):
+                continue  # in Python, the command is a list whose element is the bare name
+            if not py and (line[:i].count('"') % 2 or line[:i].count("'") % 2):
+                continue  # in shell, at a command position, not inside a string
+            for tok in PLAY_RX.findall(line):
+                for b in ["", here] + self.ansible_dirs:
+                    r = resolve(self.tree, tok, [b])
+                    if r and not r.endswith("/**") and "*" not in r:
+                        self.add(r, by, follow=False)
+                        self.play(r, posixpath.dirname(r))
+                        break
+
+    def play(self, f: str, play_dir: str) -> None:
+        key = "play:" + f
+        if key not in self.followed:
+            self.followed.add(key)
+            self.plays.append((f, play_dir))
+
+    def role(self, ansible_dir: str, name: str, by: str) -> None:
+        d = f"{ansible_dir}/roles/{name}"
+        if d not in self.tree.dirs:
+            return
+        self.add(d + "/**", by, follow=False)
+        for f in sorted(self.tree.under(d)):
+            if f.endswith((".yml", ".yaml")) and f.split("/")[len(d.split("/"))] in ("tasks", "handlers", "defaults", "vars", "meta"):
+                self.play(f, ansible_dir)
+
+    def ansible(self, f: str, play_dir: str) -> None:
+        """A play or tasks file that runs: its includes, its roles (whole, and
+        their tasks), the scripts it runs, and the paths it names, relative to
+        the play's directory (`{{ playbook_dir }}`) and its own."""
+        text = strip_ansible(self.tree.text(f))
+        here = posixpath.dirname(f)
+        m = re.match(r"(.*)/roles/([^/]+)/", f)
+        bases = [b for b in ([f"{m.group(1)}/roles/{m.group(2)}"] if m else []) + [play_dir, here] if b]
+        self.paths_in(text, f, bases + [""])
+        for i in ANSIBLE_INCLUDE_RX.finditer(text):
+            r = resolve(self.tree, i.group(1) or i.group(2), [here, play_dir] + ([f"{m.group(1)}/roles/{m.group(2)}/tasks"] if m else []))
+            if r and r.endswith((".yml", ".yaml")):
+                self.add(r, f, follow=False)
+                self.play(r, play_dir)
+        adir = m.group(1) if m else play_dir
+        for i in ANSIBLE_ROLE_RX.finditer(text):
+            self.role(adir, i.group(1) or i.group(2), f)
+        for extra in ("ansible.cfg", "group_vars", "filter_plugins", "callback_plugins", "library"):
+            self.add(resolve(self.tree, extra, [adir]), f, follow=False)
 
     def python(self, f: str, here: str) -> None:
         text = self.tree.text(f)
@@ -630,7 +778,16 @@ def rust_file(inp: Inputs, f: str, crate_dir: str, literals: bool, cfg_test: boo
             continue
         parts = re.findall(r"\"((?:[^\"\\]|\\.)*)\"", m.group(1))
         joined = "/".join(p.strip("/") for p in parts)
-        inp.add(resolve(tree, joined, [crate_dir, ""] if joined.startswith("..") else ["", crate_dir]), f, follow)
+        r = resolve(tree, joined, [crate_dir, ""] if joined.startswith("..") else ["", crate_dir])
+        inp.add(r, f, follow)
+        # A test that runs ansible-playbook runs the roles it names.
+        rm = re.match(r"(.*)/roles/([^/]+)/\*\*$", r or "")
+        if rm and follow and "ansible-playbook" in src:
+            inp.role(rm.group(1), rm.group(2), f)
+    if follow:  # a test target: what it walks
+        inp.walks(src, f)
+    while inp.plays:
+        inp.ansible(*inp.plays.pop())
 
 
 def derive(repo: Path, why: dict | None = None) -> list[str]:
@@ -723,6 +880,17 @@ def derive(repo: Path, why: dict | None = None) -> list[str]:
             d = posixpath.dirname(d)
     for name, d in sorted(crates.items()):
         inp.add(f"{d}/**" if f"{d}/Cargo.toml" in tree.files else None, f"{cargo_dir}/Cargo.toml", follow=False)
+        # Cargo reads each Cargo.toml above a package up to its workspace root.
+        up = d
+        while True:
+            man = f"{up}/Cargo.toml" if up else "Cargo.toml"
+            if man in tree.files:
+                inp.add(man, "cargo", follow=False)
+                if re.search(r"(?m)^\[workspace\]", tree.text(man)):
+                    break
+            if not up:
+                break
+            up = posixpath.dirname(up)
         w = wanted.get(name)
         if w and w["dev"]:
             c = d

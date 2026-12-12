@@ -65,6 +65,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           PATHS: |
+            .claude/**
             .github/actions/apt-failover/**
             .github/dependabot.yml
             .github/workflows/_release-binary.yml
@@ -74,6 +75,9 @@ jobs:
             .github/workflows/goatbuilder-pr.yml
             .github/workflows/goatbuilder-release.yml
             .gitignore
+            CLAUDE.md
+            Cargo.toml
+            crates/**/*.rs
             crates/.cargo/config.toml
             crates/Cargo.lock
             crates/Cargo.toml
@@ -87,20 +91,8 @@ jobs:
             crates/goat-selfupdate/**
             crates/goatbuilder/**
             crates/panoscope-core/**
-            docs/**/*.md
-            docs/RELEASE-CONTENTS.md
-            docs/adr/1172-identity-does-not-cross-a-goatnet-boundary.md
-            docs/design/**
-            docs/operations/admin-operator-guide.md
-            docs/operations/audit-replay-cutover.md
-            docs/operations/goatnet-standup.md
-            docs/operations/p2p-graduation.md
-            docs/operations/post-partition-convergence-runbook.md
-            docs/operations/setup-key-rotation.md
-            docs/operations/sovereign-federation-runbook.md
-            docs/operations/warrant-runbook.md
-            docs/reference/**
-            docs/tutorials/**
+            docs/**
+            ops/**/*.rs
             ops/ansible/**
             ops/bootstrap/build-image-ec2.sh
             ops/bootstrap/hardware-classes.yaml
@@ -143,6 +135,7 @@ jobs:
             ops/goatnets/cross-env.yaml
             ops/goatnets/render-cross-env.py
             ops/grant-crypto/keyd/**
+            ops/grant-crypto/sdk/Cargo.toml
             ops/grant-crypto/sdk/core/**
             ops/identity/backfill-console-rows.py
             ops/lifecycle/fixtures/hold-records-bad-lines.jsonl
@@ -154,7 +147,9 @@ jobs:
             ops/permissions/group-permissions.yml
             ops/phases/catalog.yaml
             ops/pins/**
+            ops/postgres/spock/cut-off/spock-cut-off.sh
             ops/preflight-enrollment.sh
+            ops/provenance/Cargo.toml
             ops/provenance/goat-provenance/**
             ops/recipes/local-registry/**
             ops/relay/health/**

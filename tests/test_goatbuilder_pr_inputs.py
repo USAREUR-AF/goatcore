@@ -72,6 +72,13 @@ class GoatbuilderPrInputs(unittest.TestCase):
             "tests/test_goat_standup_joiner_signal_federation.py",  # imported by a test a step runs
             "tests/test_goatlite_render_zone.py",             # unittest discover -p 'test_goatlite_render_*.py'
             "docs/tutorials/00-goatlite.md",                  # doc_configs.rs walks docs/ for .md
+            "docs/adr/diagrams/0202-three-vps-relay-topology.mmd",  # check-phase-numbering.sh: git grep -- 'docs/**'
+            "CLAUDE.md",                                      # ... 'CLAUDE.md'
+            ".claude/skills/goatbuilder/SKILL.md",            # ... '.claude/**'
+            "ops/relay-auth-probe/src/main.rs",               # acceptance_date_is_the_wall_clock.rs walks crates and ops for .rs
+            "ops/provenance/Cargo.toml",                      # the workspace root above goat-provenance
+            "ops/grant-crypto/sdk/Cargo.toml",                # the workspace root above grant-crypto
+            "ops/postgres/spock/cut-off/spock-cut-off.sh",    # run by the class-5 play external-service-finish.py plays
             "crates/goatbuilder/tests/upgrade/releases.sha256",  # a hashFiles() cache key
             ".github/workflows/goatbuilder-release.yml",      # update.rs's test reads it
             "ops/lifecycle/validate-hold-records.py",         # test_lifecycle_sweep.py: HERE.parent / "lifecycle" / ...
@@ -81,14 +88,13 @@ class GoatbuilderPrInputs(unittest.TestCase):
         ):
             self.assertTrue(starts(p), p)
         for p in (
-            "docs/adr/diagrams/0202-three-vps-relay-topology.mmd",  # doc_configs.rs reads only .md
+            "ops/relay-auth-probe/Cargo.toml",                # the walk keeps only .rs
             "ops/postgres/spock/tests/partition-harness/run.sh",  # named only by a script src/ names
             "signal-server/go.mod",                           # nothing the jobs build or run
             ".github/workflows/codeql.yml",                   # update.rs reads two named workflows only
         ):
             self.assertFalse(starts(p), p)
         self.assertNotIn("ops/**", self.out)
-        self.assertNotIn("docs/**", self.out)
 
     def test_follows_steps_crates_and_scripts(self):
         with tempfile.TemporaryDirectory() as d:
@@ -178,6 +184,65 @@ class GoatbuilderPrInputs(unittest.TestCase):
         start = time.monotonic()
         gpi.strip_shell("!|" * 26)  # a pattern that backtracks takes seconds here
         self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_follows_pathspecs_walks_workspace_roots_and_plays(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            write_tree(r, {
+                ".github/workflows/goatbuilder-pr.yml":
+                    "defaults:\n  run:\n    working-directory: crates\n"
+                    "jobs:\n  a:\n    steps:\n      - run: cargo test -p app\n"
+                    "      - working-directory: .\n        run: |\n"
+                    "          bash ops/ci/grep.sh\n          python3 ops/scripts/finish.py\n",
+                "crates/Cargo.toml": "[workspace]\nmembers = [\"app\"]\n",
+                "crates/Cargo.lock": "",
+                "crates/app/Cargo.toml": "[package]\nname = \"app\"\n[dependencies]\ncore = { path = \"../../ops/prov/core\" }\n",
+                "crates/app/src/lib.rs": "",
+                "crates/app/tests/walk.rs":
+                    "fn walk(d: &Path) { for e in fs::read_dir(d) { if n.ends_with(\".rs\") {} } }\n"
+                    "fn t() { for root in [\"crates\", \"ops\"] { walk(&repo().join(root)); } }\n",
+                "crates/app/tests/home.rs":
+                    "fn t() { fs::read_dir(x); home.join(\"docs\"); n.ends_with(\".tmp\"); }\n",
+                "ops/prov/Cargo.toml": "[workspace]\nmembers = [\"core\"]\n",
+                "ops/prov/core/Cargo.toml": "[package]\nname = \"core\"\n",
+                "ops/tool/src/main.rs": "",
+                "ops/tool/README.md": "",
+                "docs/a.png": "",
+                "TOP.md": "",
+                ".hidden/x.txt": "",
+                "ops/ci/grep.sh": "#!/bin/sh\ngit -C \"$REPO\" grep -n x -- 'docs/**' 'TOP.md' \\\n  '.hidden/**' ':!docs/adr/*'\n"
+                    "echo \"git grep x -- 'other/**'\"\n",
+                "other/y.txt": "",
+                "ops/scripts/finish.py": "import subprocess\n"
+                    "subprocess.run(['ansible-playbook', 'check.yml'], cwd='ops/ansible')\n"
+                    "LINES = ['ansible-playbook skipped.yml -i inv']\n",
+                "ops/ansible/ansible.cfg": "",
+                "ops/ansible/skipped.yml": "- hosts: all\n  tasks:\n    - ansible.builtin.script: ../tools/never.sh\n",
+                "ops/ansible/check.yml": "- hosts: all\n  roles:\n    - web\n  tasks:\n"
+                    "    - ansible.builtin.include_tasks: tasks/t.yml\n",
+                "ops/ansible/tasks/t.yml": "- name: run ops/tools/named.sh\n"
+                    "  ansible.builtin.script:\n    cmd: \"{{ playbook_dir }}/../tools/cut.sh x\"\n"
+                    "- ansible.builtin.fail:\n    msg: see ops/tools/msg.sh\n",
+                "ops/ansible/roles/web/tasks/main.yml": "- ansible.builtin.command: \"{{ role_path }}/../../../tools/role.sh\"\n",
+                "ops/tools/cut.sh": "", "ops/tools/named.sh": "", "ops/tools/msg.sh": "",
+                "ops/tools/role.sh": "", "ops/tools/never.sh": "",
+            })
+            out = sorted(load("gpi_rules", SCRIPT).derive(r))
+
+            def starts(p):
+                return bool(CP.matches([p], out))
+            for p in ("docs/a.png", "TOP.md", ".hidden/x.txt"):  # git grep -- 'docs/**' 'TOP.md' '.hidden/**'
+                self.assertTrue(starts(p), p)
+            self.assertFalse(starts("other/y.txt"))             # a pathspec in a message
+            self.assertTrue(starts("ops/tool/src/main.rs"))     # walked from repo().join(root), .rs kept
+            self.assertFalse(starts("ops/tool/README.md"))      # ... other extensions are not read
+            self.assertNotIn("docs/**/*.tmp", out)              # home.join("docs") is not the root
+            self.assertTrue(starts("ops/prov/Cargo.toml"))      # the workspace root above a path dependency
+            self.assertTrue(starts("ops/tools/cut.sh"))         # check.yml -> tasks/t.yml -> {{ playbook_dir }}/../tools/cut.sh
+            self.assertTrue(starts("ops/tools/role.sh"))        # check.yml's role web -> {{ role_path }}/...
+            self.assertFalse(starts("ops/tools/named.sh"))      # a task name
+            self.assertFalse(starts("ops/tools/msg.sh"))        # a message
+            self.assertFalse(starts("ops/tools/never.sh"))      # skipped.yml is text, not a play run
 
     def test_not_run_leaves_a_path_out_only_where_its_file_names_it(self):
         with tempfile.TemporaryDirectory() as d:
