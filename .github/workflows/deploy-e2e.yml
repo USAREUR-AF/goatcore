@@ -75,8 +75,53 @@ jobs:
             ops/goat-id-console/**
             crates/Cargo.toml
             crates/Cargo.lock
+            crates/goat-errors/**                 # the crates goatbuilder and goat build from (cargo tree -e normal,build)
+            crates/goat-federation/**
+            crates/goat-fun/**
+            crates/goat-pull/**
+            crates/goat-selfupdate/**
+            ops/grant-crypto/keyd/**
+            ops/grant-crypto/sdk/core/**
+            ops/provenance/goat-provenance/**
+            vendor/zenoh-link-tls/**
+            ops/bootstrap/hardware-classes.yaml   # files compiled in by include_str!
+            ops/bootstrap/machine-names.yaml
+            ops/errors/catalog.yaml
+            ops/phases/catalog.yaml
+            ops/goatbuilder/compat/deprecations.yaml
+            ops/goatbuilder/schema/**
+            ops/warrant/port-sets.yaml
+            ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2
+            ops/goatbuilder/parity-deploy.sh      # run by release-file.sh
+            ops/goatbuilder/parity-fastlane.sh
+            ops/goatbuilder/parity-fresh-source.sh
+            ops/ci/docker-build-mirror-fallback.sh   # sourced by hermetic.sh and release-file.sh
+            ops/ci/ansible-collections.sh         # the controller's collections
+            ops/ci/ansible-collections/**
+            ops/ansible/requirements.yml
+            ops/ansible/ansible.cfg               # the teardown plays run from ops/ansible
+            ops/ansible/inventory/mgmt-hosts.ini  # overlay.py appends the hermetic hosts
+            ops/enrollment/**                     # overlay.py runs its ca-init
+            ops/permissions/group-permissions.yml # read by the goat suite's stack
+            ops/identity/coalition-frameworks.yaml
+            ops/ansible/roles/goat-zenoh/tests/acl-assemble/fixture-live.json5
             .github/workflows/deploy-e2e.yml
             !**/*.md
+            !**/*_test.go
+            !crates/*/tests/**                    # test targets: cargo build -p does not build them
+            !crates/*/fuzz/**
+            !ops/grant-crypto/keyd/tests/**
+            !ops/provenance/goat-provenance/tests/**
+            !ops/e2e/bench/**                     # ops/e2e harnesses this workflow does not run
+            !ops/e2e/frontdoor-networks/**
+            !ops/e2e/neighbour-probe/**
+            !ops/e2e/vm/**
+            !ops/e2e/*-drill.py
+            !ops/e2e/feeds-release.sh
+            !ops/e2e/pipe-release.sh
+            !ops/e2e/runner-release.sh
+            !ops/e2e/live-canary.sh
+            !ops/e2e/rehearsal.sh
             docs/operations/goatbuilder-first-run.md
             ops/ci/changed-paths.py
         run: python3 ops/ci/changed-paths.py
