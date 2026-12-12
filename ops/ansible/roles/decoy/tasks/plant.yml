@@ -109,15 +109,16 @@
       - "{{ playbook_dir }}/../decoy/decoy.py"
       - issued-exposure-check
   environment:
-    NB_API_URL: "{{ _w.decoy_issued_watch_api_url }}"
-    NB_API_TOKEN: "{{ _w.decoy_issued_watch_token }}"
-    DECOY_ISSUED_SETUP_KEY_IDS: "{{ _w.decoy_issued_setup_key_ids | join(',') }}"
+    NB_API_URL: "{{ _w.decoy_issued_watch_api_url | default('') }}"
+    NB_API_TOKEN: "{{ _w.decoy_issued_watch_token | default('') }}"
+    DECOY_ISSUED_SETUP_KEY_IDS: "{{ _w.decoy_issued_setup_key_ids | default([]) | join(',') }}"
     DECOY_ISSUED_SETUP_KEY_NAMES: "{{ _w.decoy_issued_setup_key_names | default([]) | join(',') }}"
-    DECOY_ISSUED_TEST_SETUP_KEY_IDS: "{{ _w.decoy_issued_test_setup_key_ids | join(',') }}"
+    DECOY_ISSUED_TEST_SETUP_KEY_IDS: "{{ _w.decoy_issued_test_setup_key_ids | default([]) | join(',') }}"
     DECOY_ISSUED_METRICS_FILE: "-"
     DECOY_ISSUED_STATE_FILE: "-"
   vars:
     # The watch host's settings, wherever they are declared, not the first host's in the batch.
+    # hostvars carries no role defaults, so every one has its default here.
     _w: "{{ hostvars[_decoy_watch_host] }}"
   changed_when: false
   no_log: true
