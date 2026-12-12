@@ -147,7 +147,7 @@ jobs:
       # the role in a container; without go, age or pkg-config it skips.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - name: wg-cp0-client delivers the bundle, applies it and renders wg-cp0.conf (docker)
         timeout-minutes: 8
