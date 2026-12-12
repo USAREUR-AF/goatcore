@@ -87,7 +87,7 @@ probes run under existing verbs.
 
 | # | Requirement | Proven by |
 |---|---|---|
-| 1.1-a | Every hop of [validated-encryption-every-hop.md](validated-encryption-every-hop.md) §2 passes its probe: the module is in FIPS mode in the running process, an approved handshake is accepted, a handshake without a certificate is refused | The probes on the VM harness and on one standing goatnet |
+| 1.1-a | Every hop of [validated-encryption-every-hop.md](validated-encryption-every-hop.md) that leaves its machine passes its §2 probe: the module is in FIPS mode in the running process, an approved handshake is accepted, a handshake without a certificate is refused; every same-machine hop passes its §6.1 check | The probes on the VM harness and on one standing goatnet |
 | 1.1-b | The threat model has a row for every trust boundary and every hop, and its gate is required | A test pull request that adds a component with no row fails |
 | 1.1-c | The parsers that read untrusted input before trust is established are fuzzed: the relay protocol, the Sigstore bundle and attestation readers of `update`, the pins, release-file and type-file readers | The nightly fuzz job passes for 7 nights in a row; every crash found has a regression test |
 
@@ -111,7 +111,7 @@ decision 12); P5. State: designed. Adds: the flag `--offline` on
 
 | # | Requirement | Proven by |
 |---|---|---|
-| 1.3-a | Every goatnet in the pin table runs the validated builds, with TLS on every hop and Postgres at `sslmode=verify-full` with client certificates | 1.1-a's probes on each goatnet, after its deploy through the ladder |
+| 1.3-a | Every goatnet in the pin table runs the validated builds, with TLS on every hop that leaves its machine, services reaching the database on their machine through its socket as their own roles, and replication at `sslmode=verify-full` with client certificates | 1.1-a's probes on each goatnet, after its deploy through the ladder |
 | 1.3-b | On a machine with networking off, `goatbuilder update verify-release --offline` passes on the real release and refuses a bundle with one changed byte in any SBOM, provenance, digest or commit | A test on a stand-in release, and one run on the published one |
 
 ### 1.4 — A site joins, leaves and returns on the hub's word
