@@ -209,7 +209,8 @@ Metrics, alerts, logs and the audit archive leave each service for collectors in
 | Front door to web services, sidecars and second-layer proxies | `front` | — |
 | Sign-in sidecars and other callers to the sign-in issuer | `front` | — |
 | Sign-in services to each other and to their admin ports | `front` | — |
-| Every service to the database; replication | `state` | — |
+| Every service to the database on its machine | `state` | — |
+| Replication between machines | `state` | — |
 | Mesh control | `mesh` | — |
 | Peers to the relays | `edge`, `mesh` | — |
 | Programs to the data router; router to router; partner to edge router | `fabric`, `fed` | — |
