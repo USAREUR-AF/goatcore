@@ -1177,7 +1177,7 @@ fn map_doctor_failure(o: &StepOutcome, profile: &Profile) -> GoatError {
             hint: o.hint.clone(),
         },
         1 => GoatError::RouterUnreachable {
-            endpoint: configured_endpoint(profile, "router_endpoint", &o.summary),
+            endpoint: probed_router_endpoint(profile, &o.summary),
             hint: o.hint.clone(),
         },
         2 => match o.cause {
@@ -1194,7 +1194,7 @@ fn map_doctor_failure(o: &StepOutcome, profile: &Profile) -> GoatError {
                 hint: o.hint.clone(),
             },
             Some("session.timeout" | "session.reachability") => GoatError::RouterUnreachable {
-                endpoint: configured_endpoint(profile, "router_endpoint", &o.summary),
+                endpoint: probed_router_endpoint(profile, &o.summary),
                 hint: o.hint.clone(),
             },
             _ => GoatError::DoctorInconclusive {
@@ -1226,6 +1226,16 @@ fn map_doctor_failure(o: &StepOutcome, profile: &Profile) -> GoatError {
             hint: o.hint.clone(),
         },
     }
+}
+
+/// The router endpoint the probe dialled: the `--router` override when one was
+/// given, else the profile's `router_endpoint`, so the error names what failed.
+fn probed_router_endpoint(profile: &Profile, fallback: &str) -> String {
+    std::fs::read_to_string(profile.profile_toml_path())
+        .ok()
+        .and_then(|body| crate::profile::resolve_router_endpoint(&body))
+        .or_else(|| crate::profile::router_override().map(str::to_string))
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn configured_endpoint(profile: &Profile, field: &str, fallback: &str) -> String {
@@ -1383,8 +1393,7 @@ fn parse_endpoints(toml_body: &str) -> ProfileEndpoints {
     ProfileEndpoints {
         portal_endpoint: crate::profile::extract_toml_field(toml_body, "portal_endpoint")
             .filter(|value| !value.trim().is_empty()),
-        router_endpoint: crate::profile::extract_toml_field(toml_body, "router_endpoint")
-            .filter(|value| !value.trim().is_empty()),
+        router_endpoint: crate::profile::resolve_router_endpoint(toml_body),
     }
 }
 

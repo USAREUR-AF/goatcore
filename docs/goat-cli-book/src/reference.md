@@ -10,6 +10,7 @@ goat — operator-facing CLI composing panoscope-core into one tool: profile ini
 
 | Flag | Description | Default |
 |---|---|---|
+| `--router <ROUTER>` | Connect to this router endpoint (`tls/<ip>:<port>`) instead of the context's `router_endpoint`, for this command only. The context's certificate, key and CA roots are still used. For a local port forward: `env-door.sh <goatnet> --forward <router-ip>:7447` |  |
 | `--uuid` | Show raw UUID slot anchors instead of human aliases (ADR 1039). Aliases are the default display; this forces the canonical form. `--json` always carries the UUID regardless of this flag |  |
 | `--timeout <TIMEOUT>` | Max seconds to wait establishing a fabric session before failing fast (default 5). Bounds the connect/handshake phase for network commands (health/sub/pub/presence) so an unreachable router errors cleanly instead of blocking. Does NOT cap steady-state streaming — `sub --watch` runs as long as you want. Also reads GOAT_TIMEOUT |  |
 | `--profile-dir <PROFILE_DIR>` | Override the profile directory (default: $GOAT_PROFILE_DIR or ~/.goat). |  |
