@@ -98,8 +98,9 @@ composite action `.github/actions/attest-image` (steps 2 to 4 below, and the ind
 by digest). A composite action's steps run in the calling job, so the certificate names the workflow
 that holds the job: `_image-build.yml` for its 17 callers, and the workflow itself for the 7. Those are the refs a pin may name (ADR 1318
 decision 4). `_image-build.yml` pushes nothing from any other ref: a `workflow_dispatch` on a branch builds
-both platforms and stops (ADR 1324 decision 1). The 7 workflows that build their own image still push
-from a branch dispatch; such an index is never attested, and no job of such a run holds `id-token: write`.
+both platforms and stops (ADR 1324 decision 1). The 7 workflows that build their own image push only from
+`main` and tags too: each job that pushes, or each pushing step of a build job that also runs on a pull
+request, is held to the same condition, which the CI check enforces (section 6).
 
 1. The job that pushes the index outputs its digest; that is the digest the pins name. A `merge` job
    reads the pushed index (`docker buildx imagetools inspect --format '{{json .Manifest}}'`) and refuses
