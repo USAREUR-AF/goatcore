@@ -174,7 +174,7 @@ version = "0.6"
 optional = true
 
 [dev-dependencies.base64]
-version = "0.22"
+version = "0.23"
 
 [dev-dependencies.bencher]
 version = "0.1.5"
