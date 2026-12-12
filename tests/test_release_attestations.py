@@ -144,6 +144,27 @@ class PublishOrder(unittest.TestCase):
         sbom = ASSET_SBOM + "\n          attest: ${{ env.SIGN }}"
         self.assertTrue(has(check({"r.yml": staged([PROVENANCE, sbom])}), "conditional sbom attestation"))
 
+    def test_continue_on_error_on_an_attest_step_or_its_job_is_refused(self):
+        coe = PROVENANCE.replace("      - uses:", "      - continue-on-error: true\n        uses:")
+        got = check({"r.yml": staged([coe, ASSET_SBOM])})
+        self.assertTrue(has(got, "conditional provenance attestation", "continue-on-error on the step",
+                            "no unconditional provenance attestation"), got)
+        expr = PROVENANCE.replace("      - uses:", "      - continue-on-error: ${{ env.SOFT }}\n        uses:")
+        self.assertTrue(has(check({"r.yml": staged([expr, ASSET_SBOM])}), "continue-on-error on the step"))
+        job = staged().replace("  attest:\n", "  attest:\n    continue-on-error: true\n")
+        got = check({"r.yml": job})
+        self.assertTrue(has(got, "continue-on-error on its job", "conditional provenance attestation",
+                            "conditional sbom attestation", "conditional gh attestation verify"), got)
+        off = PROVENANCE.replace("      - uses:", "      - continue-on-error: false\n        uses:")
+        self.assertEqual(check({"r.yml": staged([off, ASSET_SBOM])}), [])
+
+    def test_an_if_or_continue_on_error_on_the_verify_step_is_refused(self):
+        for key in ("if: false", "continue-on-error: true"):
+            v = VERIFY.replace("      - run: |", f"      - {key}\n        run: |")
+            got = check({"r.yml": staged(verify=v)})
+            self.assertTrue(has(got, "conditional gh attestation verify", "no gh attestation verify of its provenance",
+                                "no gh attestation verify of its sbom"), (key, got))
+
     def test_no_verify_is_refused(self):
         got = check({"r.yml": staged(verify=None)})
         self.assertTrue(has(got, "no gh attestation verify of its provenance", "no gh attestation verify of its sbom"), got)
@@ -197,6 +218,15 @@ class Images(unittest.TestCase):
         self.assertEqual(len(got), 1, got)
         self.assertIn("attest-image", got[0])
         self.assertEqual(check({"i.yml": workflow(push, ATTEST_IMAGE)}), [])
+
+    def test_a_conditional_attest_image_is_refused(self):
+        push = run("docker push ghcr.io/example-org/tool:sha-abc")
+        for key in ("if: false", "continue-on-error: true"):
+            step = ATTEST_IMAGE.replace("      - uses:", f"      - {key}\n        uses:")
+            got = check({"i.yml": workflow(push, step)})
+            self.assertTrue(has(got, "conditional attest-image step"), (key, got))
+        job = workflow(push, ATTEST_IMAGE).replace("    runs-on:", "    continue-on-error: true\n    runs-on:")
+        self.assertTrue(has(check({"i.yml": job}), "conditional attest-image step", "continue-on-error on its job"))
 
     def test_a_push_elsewhere_is_not_a_ghcr_push(self):
         self.assertEqual(check({"i.yml": workflow(run("docker push registry.example.org/tool:1"))}), [])
