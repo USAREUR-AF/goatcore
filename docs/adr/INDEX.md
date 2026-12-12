@@ -187,7 +187,7 @@ linked to its authoritative upstream source.
 
 | # | Title | Status | Repo scope | Diagram |
 |---|---|---|---|---|
-| 0800 | [Open-source EDR — Falco + osquery + auditd](0800-open-source-edr.md) | Accepted | |
+| 0800 | [Open-source EDR — Falco + osquery + auditd](0800-open-source-edr.md) | Accepted; amended by 1338 (the sensors run behind goat contracts, and a goat Rust sensor replaces them on measured parity) | |
 | 0801 | [PostgreSQL Spock multi-master per site](0801-postgresql-spock-multi-master.md) | Accepted | goat core | 📊 |
 | 0802 | [pgBackRest paired stanzas — per-site sovereign backup](0802-pgbackrest-paired-stanzas.md) | Accepted | |
 | 0803 | [No cross-site PITR; Spock for site-loss durability](0803-no-cross-site-pitr.md) | Accepted | goat core | — |
