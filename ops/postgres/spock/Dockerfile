@@ -75,7 +75,7 @@ ARG CONTRIB_FROM=cache
 ARG CONTRIB_CACHE_IMAGE_16=ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92
 ARG CONTRIB_CACHE_IMAGE_18=ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-standard-1@sha256:5f9247a8016b7bb618a4602483ce9f8a50229af9583693efcb235fc53b8c4b25
 
-FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6 AS base-16
+FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:67890298cfd8a4f8e1f0f53132a7a1eda06db7a70591cff60db4ef99c1f2a034 AS base-16
 FROM ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-minimal-1@sha256:0084071c1be4617dc07df3080ea25e4a9b9c89b665ceb81a1bcbe17ca4238713 AS base-18
 FROM ${CONTRIB_CACHE_IMAGE_16} AS contrib-cache-src-16
 FROM ${CONTRIB_CACHE_IMAGE_18} AS contrib-cache-src-18
