@@ -103,13 +103,13 @@ python3 ops/decoy/decoy.py check --file notes.txt --json
 
 A setup key planted in a file, which grants nothing and pages when a peer joins with it. The goat command has no verb that mints one; it is minted through the NetBird management API with the goatnet's `netbird-infra` token (`<SITE>_NB_API_TOKEN`). The commands use the example goatnet zagros.
 
-1. **Check that `All` grants nothing.** NetBird puts every peer in its `All` group. List the access rules and confirm that none names `All` as a source or destination:
+1. **Check that `All` grants nothing.** NetBird puts every peer in its `All` group. The deploy checks this on every run and the issued watch on every pass (`X-DECOY-001`, `DecoyIssuedKeyExposed`); look first, so the key is not minted for nothing:
 
    ```bash
    curl -sS -H "Authorization: Token $ZAGROS_NB_API_TOKEN" https://mgmt.zagros.example.org/api/policies
    ```
 
-   If one does, the key would grant that rule's access: do not plant it.
+   If one names `All`, the key would grant that rule's access: change the rule first.
 2. **Create a group with no members and no rule** under a plausible name, and keep its `id`:
 
    ```bash
@@ -117,15 +117,15 @@ A setup key planted in a file, which grants nothing and pages when a peer joins 
      -d '{"name": "replica-sync"}' https://mgmt.zagros.example.org/api/groups
    ```
 
-3. **Mint the key** with that group as its only auto-group, an expiry and a usage limit. NetBird returns the key's value once, in `key`: write the response straight into the goatnet's secret store and keep the `id` (the key's NetBird id, not secret):
+3. **Mint the key** with that group as its only auto-group, reusable, with no usage limit and no expiry (`usage_limit: 0`, `expires_in: 0`): NetBird refuses a used-up or expired key without recording an event, so a limit or an expiry would let a use go unseen. NetBird returns the key's value once, in `key`: write the response straight into the goatnet's secret store and keep the `id` (the key's NetBird id, not secret):
 
    ```bash
    curl -sS -X POST -H "Authorization: Token $ZAGROS_NB_API_TOKEN" -H "Content-Type: application/json" \
-     -d '{"name": "replica-enroll", "type": "reusable", "expires_in": 31536000, "auto_groups": ["<group id>"], "usage_limit": 3, "ephemeral": false}' \
+     -d '{"name": "replica-enroll", "type": "reusable", "expires_in": 0, "auto_groups": ["<group id>"], "usage_limit": 0, "ephemeral": false}' \
      https://mgmt.zagros.example.org/api/setup-keys
    ```
 
-   NetBird refuses a key that has expired or reached its limit and records no event for the refusal. Mint a new key and plant it before the expiry.
+   The watch reports each declared key's validity and expiry (`goat_decoy_issued_key_valid`, `goat_decoy_issued_key_expiry_timestamp_seconds`). `DecoyIssuedKeyExpiring` warns when NetBird no longer holds a key valid, or 30 days before an expiry, if a key was minted with one: mint a new key, plant it and record its digest, then retire the old one.
 4. **Record its digest.** With the seed and the key resolved from the secret store for the one command (`ops/scripts/with-secrets` on a goatnet that keeps them in 1Password):
 
    ```bash
@@ -133,14 +133,14 @@ A setup key planted in a file, which grants nothing and pages when a peer joins 
    ```
 
    Add the printed digest to `deception_issued` in the goatnet's `deception.yml`, and add the entry (`credential: netbird-setup-key`, `value_env: ZAGROS_DECOY_NB_SETUP_KEY`, `management_url`) as in the design doc's declaration section. The deploy refuses an entry whose key's digest is not listed.
-5. **Turn on the issued watch** on one host that reaches the management API: `decoy_issued_watch_enabled: true`, `decoy_issued_watch_api_url`, `decoy_issued_setup_key_ids: ["<key id>"]` and `decoy_issued_watch_token: "{{ lookup('env', 'ZAGROS_DECOY_WATCH_NB_TOKEN') }}"`. Mint the `decoy-watch` identity that token belongs to:
+5. **Turn on the issued watch** on one host that reaches the management API: `decoy_issued_watch_enabled: true`, `decoy_issued_watch_api_url`, `decoy_issued_setup_key_ids: ["<key id>"]` and `decoy_issued_watch_token: "{{ lookup('env', 'ZAGROS_DECOY_WATCH_NB_TOKEN') }}"`. The token belongs to the `decoy-watch` identity, a service user of its own, so it is revoked and audited apart from every other token; record the person who owns it in the goatnet's records when it is minted:
 
    ```bash
    ops/scripts/netbird-service-identities.py zagros --mint
    ```
 
 6. **Deploy** as in step 5 of turning the layer on, with `ZAGROS_DECOY_NB_SETUP_KEY` and `ZAGROS_DECOY_WATCH_NB_TOKEN` resolved in the same environment as the seed. Every later run of the decoy play needs the key resolved the same way; without it the run stops and names the variable. The play runs the watch once and fails if it cannot read NetBird's audit events, and with `decoy_prometheus_url` set it fails unless Prometheus holds `goat_decoy_issued_touches_total`.
-7. **Prove the page** with a second key minted the same way (step 3) and declared in `decoy_issued_setup_key_ids` beside the first: enroll a throwaway peer with it, expect a `decoy_touch` line from `goat-decoy-issued-watch` and a `DecoyTouched` page with `kind="setup-key"`, then delete the peer and the key and remove its id. This test pages the on-call operator; tell them first.
+7. **Prove the page** with a second key minted the same way (step 3) and declared in `decoy_issued_test_setup_key_ids`, then deploy. Enroll a throwaway peer with it from a container, expect a `decoy_touch` line with `"test": true` from `goat-decoy-issued-watch` and a `DecoyTouched` page with `kind="setup-key"`, `test="true"` and a summary that starts `TEST`, and check the peer is in the empty group only. Then delete the peer and the test key and remove its id. The test pages the on-call operator; tell them first.
 
 ## Turning it off
 

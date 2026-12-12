@@ -167,7 +167,10 @@ identities:
     purpose: >-
       The decoy layer's issued watch (ADR 1247, docs/design/deception-layer.md):
       `decoy.py issued-watch` reads the audit events every minute and pages
-      when a peer joins with a decoy setup key. Read-only against NetBird.
+      when a peer joins with a decoy setup key, and reads the policies and the
+      declared keys to check the keys grant nothing. It writes nothing to
+      NetBird. Its own service user, so it is revoked and audited apart from
+      every other token; the goatnet records the person who owns it at mint.
     without_it: >-
       The decoy role refuses to install the issued watch, so a planted decoy
       setup key can be used without a page.

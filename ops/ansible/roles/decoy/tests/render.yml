@@ -38,6 +38,7 @@
     decoy_issued_watch_token: "synthetic-token"
     decoy_issued_setup_key_ids: ["ctdecoykey0000000001"]
     decoy_issued_setup_key_names: ["replica-enroll", "replica-enroll-2"]
+    decoy_issued_test_setup_key_ids: ["cttestkey000000000003"]
     decoy_issued_watch_metrics_file: "{{ decoy_metrics_file | dirname }}/goat_decoy_issued.prom"
   tasks:
     - name: render
@@ -99,6 +100,9 @@
           - _wenv_map.NB_API_TOKEN == 'synthetic-token'
           - _wenv_map.DECOY_ISSUED_SETUP_KEY_IDS == 'ctdecoykey0000000001'
           - _wenv_map.DECOY_ISSUED_SETUP_KEY_NAMES == 'replica-enroll,replica-enroll-2'
+          - _wenv_map.DECOY_ISSUED_TEST_SETUP_KEY_IDS == 'cttestkey000000000003'
+          - "'goat_decoy_issued_key_exposed' in _rules.DecoyIssuedKeyExposed"
+          - "'goat_decoy_issued_key_expiry_timestamp_seconds' in _rules.DecoyIssuedKeyExpiring"
           - _wenv_map.DECOY_ISSUED_METRICS_FILE == '/var/lib/node_exporter/textfile/goat_decoy_issued.prom'
           - "'goat_decoy_issued_last_touch_timestamp_seconds' in _rules.DecoyTouched"
           - "'goat_decoy_issued' in _rules.DecoyIssuedWatchStale"

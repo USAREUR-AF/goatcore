@@ -41,6 +41,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from datetime import datetime
@@ -768,16 +769,67 @@ class WatchConfig:
         split = lambda k: [v.strip() for v in env.get(k, "").split(",") if v.strip()]  # noqa: E731
         self.key_ids = set(split("DECOY_ISSUED_SETUP_KEY_IDS"))
         self.key_names = set(split("DECOY_ISSUED_SETUP_KEY_NAMES"))
+        # Keys minted only to prove the page: their touches carry test="true".
+        self.test_key_ids = set(split("DECOY_ISSUED_TEST_SETUP_KEY_IDS"))
         self.metrics_file = env.get("DECOY_ISSUED_METRICS_FILE", "")
         self.state_file = env.get("DECOY_ISSUED_STATE_FILE", "")
         self.timeout = float(env.get("DECOY_ISSUED_TIMEOUT_SECONDS", "20"))
         missing = [k for k, v in (("NB_API_URL", self.api_url), ("NB_API_TOKEN", self.token),
                                   ("DECOY_ISSUED_METRICS_FILE", self.metrics_file),
                                   ("DECOY_ISSUED_STATE_FILE", self.state_file)) if not v]
-        if not (self.key_ids or self.key_names):
-            missing.append("DECOY_ISSUED_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES")
+        if not (self.key_ids or self.key_names or self.test_key_ids):
+            missing.append("DECOY_ISSUED_SETUP_KEY_IDS, DECOY_ISSUED_TEST_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES")
         if missing:
             raise Refused("issued-watch needs " + ", ".join(missing))
+
+
+def fetch_json(cfg, path, opener=urllib.request.urlopen):
+    req = urllib.request.Request(cfg.api_url + path, headers={
+        "Authorization": f"Token {cfg.token}", "Accept": "application/json"})
+    with opener(req, timeout=cfg.timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+# A decoy setup key grants nothing only while no access rule names the group every peer joins
+# (NetBird's `All`) or a group the key puts its peer in. Both the watch and the plant run check it.
+EXPOSED_CODE = "X-DECOY-001"
+ALL_GROUP = "All"
+
+
+def key_exposures(policies, auto_group_ids):
+    """Each (policy, rule, side, group) where an access rule names `All` or one of the key's groups."""
+    out = []
+    for p in policies if isinstance(policies, list) else []:
+        if not isinstance(p, dict):
+            continue
+        for r in p.get("rules") or []:
+            if not isinstance(r, dict):
+                continue
+            for side in ("sources", "destinations"):
+                for g in r.get(side) or []:
+                    if isinstance(g, dict) and (g.get("name") == ALL_GROUP or g.get("id") in auto_group_ids):
+                        out.append((str(p.get("name", "")), str(r.get("name", "")), side, str(g.get("name", ""))))
+    return out
+
+
+def fetch_keys(cfg, opener=urllib.request.urlopen):
+    """The declared decoy keys as NetBird holds them (id, name, expires, valid, auto_groups)."""
+    keys = []
+    for kid in sorted(cfg.key_ids | cfg.test_key_ids):
+        k = fetch_json(cfg, f"/api/setup-keys/{urllib.parse.quote(kid, safe='')}", opener)
+        if not isinstance(k, dict):
+            raise ValueError(f"/api/setup-keys/{kid} did not return an object")
+        keys.append(k)
+    return keys
+
+
+def exposure_refusal(exposures):
+    """The catalog error a run prints when a decoy key would grant access, or None."""
+    if not exposures:
+        return None
+    named = "; ".join(f"policy {p!r} rule {r!r} {s} {g!r}" for p, r, s, g in exposures[:5])
+    return (f"{EXPOSED_CODE}: a decoy setup key would grant access: an access rule names the {ALL_GROUP} group "
+            f"or the key's own group ({named}). Remove the group from the rule, or revoke the decoy key.")
 
 
 def fetch_events(cfg, opener=urllib.request.urlopen):
@@ -799,7 +851,7 @@ def fetch_events(cfg, opener=urllib.request.urlopen):
 
 
 def issued_touches(events, key_ids, key_names):
-    """The events in which a peer joined with one of the decoy setup keys."""
+    """The events in which a peer joined with one of the decoy setup keys (key_ids includes test keys)."""
     out = []
     for e in events:
         if not isinstance(e, dict) or e.get("activity_code") != NB_SETUPKEY_ADD:
@@ -815,36 +867,59 @@ def load_watch_state(path):
         with open(path, encoding="utf-8") as fh:
             st = json.load(fh)
         return {"seen": [str(x) for x in st.get("seen", [])], "total": int(st.get("total", 0)),
-                "last_touch": float(st.get("last_touch", 0))}
+                "last_touch": float(st.get("last_touch", 0)), "total_test": int(st.get("total_test", 0)),
+                "last_touch_test": float(st.get("last_touch_test", 0))}
     except FileNotFoundError:
-        return {"seen": [], "total": 0, "last_touch": 0.0}
+        return {"seen": [], "total": 0, "last_touch": 0.0, "total_test": 0, "last_touch_test": 0.0}
 
 
-def issued_metrics(st):
+def issued_metrics(st, keys=(), exposures=()):
     k = prom_label(ISSUED_KIND)
-    return ("# HELP goat_decoy_issued_touches_total Uses of a provider-issued decoy credential seen at the provider.\n"
-            "# TYPE goat_decoy_issued_touches_total counter\n"
-            f'goat_decoy_issued_touches_total{{kind="{k}"}} {st["total"]}\n'
-            "# HELP goat_decoy_issued_last_touch_timestamp_seconds Unix time the watch first saw the newest use; 0 when none.\n"
-            "# TYPE goat_decoy_issued_last_touch_timestamp_seconds gauge\n"
-            f'goat_decoy_issued_last_touch_timestamp_seconds{{kind="{k}"}} {st["last_touch"]:.0f}\n')
+    out = ("# HELP goat_decoy_issued_touches_total Uses of a provider-issued decoy credential seen at the provider.\n"
+           "# TYPE goat_decoy_issued_touches_total counter\n"
+           f'goat_decoy_issued_touches_total{{kind="{k}",test="false"}} {st["total"]}\n'
+           f'goat_decoy_issued_touches_total{{kind="{k}",test="true"}} {st.get("total_test", 0)}\n'
+           "# HELP goat_decoy_issued_last_touch_timestamp_seconds Unix time the watch first saw the newest use; 0 when none.\n"
+           "# TYPE goat_decoy_issued_last_touch_timestamp_seconds gauge\n"
+           f'goat_decoy_issued_last_touch_timestamp_seconds{{kind="{k}",test="false"}} {st["last_touch"]:.0f}\n'
+           f'goat_decoy_issued_last_touch_timestamp_seconds{{kind="{k}",test="true"}} {st.get("last_touch_test", 0):.0f}\n'
+           "# HELP goat_decoy_issued_key_exposed 1 when an access rule names the All group or a decoy key's own group.\n"
+           "# TYPE goat_decoy_issued_key_exposed gauge\n"
+           f'goat_decoy_issued_key_exposed{{kind="{k}"}} {1 if exposures else 0}\n')
+    if keys:
+        out += ("# HELP goat_decoy_issued_key_valid 1 while NetBird holds the decoy key valid (not revoked, expired or used up).\n"
+                "# TYPE goat_decoy_issued_key_valid gauge\n"
+                "# HELP goat_decoy_issued_key_expiry_timestamp_seconds When the decoy key expires; 0 when it never does.\n"
+                "# TYPE goat_decoy_issued_key_expiry_timestamp_seconds gauge\n")
+        for key in keys:
+            kid = prom_label(bounded_label(str(key.get("id", ""))))
+            exp = event_time(key.get("expires"))
+            exp = exp if exp and exp > 0 else 0          # NetBird reports a key with no expiry as the zero time
+            out += (f'goat_decoy_issued_key_valid{{kind="{k}",key_id="{kid}"}} {1 if key.get("valid") else 0}\n'
+                    f'goat_decoy_issued_key_expiry_timestamp_seconds{{kind="{k}",key_id="{kid}"}} {exp:.0f}\n')
+    return out
 
 
-def issued_watch(cfg, events, now, out=None):
+def issued_watch(cfg, events, now, out=None, keys=(), exposures=()):
     """One pass: record each matching event not seen before, then rewrite the state and the metrics file."""
     out = out or sys.stdout
     st = load_watch_state(cfg.state_file)
     seen = set(st["seen"])
-    for e in reversed(issued_touches(events, cfg.key_ids, cfg.key_names)):   # oldest first
+    for e in reversed(issued_touches(events, cfg.key_ids | cfg.test_key_ids, cfg.key_names)):   # oldest first
         eid = str(e.get("id", ""))
         if not eid or eid in seen:
             continue
         meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
         seen.add(eid)
         st["seen"].append(eid)
-        st["total"] += 1
-        st["last_touch"] = now
-        print(json.dumps({"ts": round(now, 3), "event": "decoy_touch", "decoy_kind": ISSUED_KIND,
+        test = str(e.get("initiator_id", "")) in cfg.test_key_ids
+        if test:
+            st["total_test"] += 1
+            st["last_touch_test"] = now
+        else:
+            st["total"] += 1
+            st["last_touch"] = now
+        print(json.dumps({"ts": round(now, 3), "event": "decoy_touch", "decoy_kind": ISSUED_KIND, "test": test,
                           "decoy_name": str(meta.get("setup_key_name", "")), "setup_key_id": str(e.get("initiator_id", "")),
                           "peer_name": str(meta.get("name", "")), "peer_ip": str(meta.get("ip", "")),
                           "peer_id": str(e.get("target_id", "")), "event_id": eid,
@@ -858,7 +933,7 @@ def issued_watch(cfg, events, now, out=None):
     # The collector's directory belongs to root; the role creates this one file for the watch's
     # user, so it is rewritten in place with a single write.
     with open(cfg.metrics_file, "w", encoding="utf-8") as fh:
-        fh.write(issued_metrics(st))
+        fh.write(issued_metrics(st, keys, exposures))
     return st
 
 
@@ -869,6 +944,7 @@ def main(argv=None):
     sub.add_parser("serve")
     sub.add_parser("respond-key")
     sub.add_parser("issued-watch")
+    sub.add_parser("issued-exposure-check")
     dg = sub.add_parser("digest")
     dg.add_argument("--value-env", required=True)
     for name in ("render", "lint", "check"):
@@ -888,14 +964,24 @@ def main(argv=None):
     if a.cmd == "serve":
         serve(os.environ)
         return 0
-    if a.cmd == "issued-watch":
+    if a.cmd in ("issued-watch", "issued-exposure-check"):
         cfg = WatchConfig(os.environ)
         try:
-            events = fetch_events(cfg)
+            keys = fetch_keys(cfg)
+            groups = {g for k in keys for g in (k.get("auto_groups") or []) if isinstance(g, str)}
+            exposures = key_exposures(fetch_json(cfg, "/api/policies"), groups)
+            events = fetch_events(cfg) if a.cmd == "issued-watch" else []
         except (OSError, ValueError) as e:   # URLError and HTTPError are OSErrors
             print(json.dumps({"event": "decoy_issued_watch_error", "error": str(e)[:300]}), flush=True)
             return 1
-        issued_watch(cfg, events, time.time())
+        if a.cmd == "issued-watch":
+            # Touches are still recorded and the file still written, so a use pages while the
+            # run refuses; goat_decoy_issued_key_exposed pages for the exposure itself.
+            issued_watch(cfg, events, time.time(), keys=keys, exposures=exposures)
+        refusal = exposure_refusal(exposures)
+        if refusal:
+            print(refusal, file=sys.stderr, flush=True)
+            return 2
         return 0
     if a.cmd == "digest":
         print(issued_digest(recognition_key(seed_from_env()), issued_value({"value_env": a.value_env, "credential": "value"})))

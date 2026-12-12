@@ -108,6 +108,10 @@ decoy_issued_watch_token: ""
 # and/or names. Not secret. An id cannot be reused by another key; prefer it.
 decoy_issued_setup_key_ids: []
 decoy_issued_setup_key_names: []
+# Keys minted only to prove the page (the runbook's last step): their touches
+# page with test="true" and the summary says TEST. Remove the id, the key and
+# the peer after the test.
+decoy_issued_test_setup_key_ids: []
 decoy_issued_watch_user: goat-decoy-watch
 decoy_issued_watch_interval_sec: 60
 # Beside the responder's file, in the directory node-exporter reads.

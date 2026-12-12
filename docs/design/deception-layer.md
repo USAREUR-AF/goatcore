@@ -107,17 +107,18 @@ A responder token is a name the goatnet computed, so the responder recognizes it
 
 | Part | What it is | Where |
 |---|---|---|
-| The key | A setup key whose auto-group is one group with no members and named in no access rule, with an expiry and a usage limit. NetBird also puts every peer in its built-in `All` group, so the key grants nothing only where no access rule names `All`. NetBird refuses a key that has expired or reached its limit and records no event for the refusal, so the key is minted again and re-planted before it expires | Minted by an operator through the NetBird management API ([runbook](../operations/decoy-layer-runbook.md#a-decoy-netbird-setup-key)) |
+| The key | A reusable setup key whose auto-group is one group with no members and named in no access rule, with no usage limit and no expiry, so every use is an event: NetBird refuses a used-up or expired key without recording one. NetBird also puts every peer in its built-in `All` group, so the key grants nothing only where no access rule names `All` | Minted by an operator through the NetBird management API ([runbook](../operations/decoy-layer-runbook.md#a-decoy-netbird-setup-key)) |
 | The value | Read at plant time on the control machine from the environment variable the entry names (`value_env`), as the seed is, and written only into the planted file through the goatnet's `cred-<name>.tmpl` | `decoy.py render`; never in the declaration, a tree or a host variable |
 | Recognition | The entry is refused unless the key's keyed digest is in `deception_issued`, so `check` recognizes every planted key | `decoy.py digest --value-env <VAR>` prints the digest |
 | Detection | `decoy.py issued-watch`, run by the `goat-decoy-issued-watch` timer every `decoy_issued_watch_interval_sec` (60), reads `GET /api/events/audit` (or `/api/events` on a server without it) and counts each event with `activity_code` `peer.setupkey.add` whose `initiator_id` is a declared key id or whose `meta.setup_key_name` is a declared key name | The decoy role, with `decoy_issued_watch_enabled` |
-| The page | `goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"}` fires `DecoyTouched`; `DecoyIssuedWatchStale` warns when the watch's file stops changing | `files/decoy-alerts.yml` |
+| Grants nothing, checked | Before a setup key is planted, the plant run reads `GET /api/policies` and each declared key (`GET /api/setup-keys/<id>`) and stops with `X-DECOY-001` when any rule names `All` or the key's own group. The watch makes the same check on every pass, writes `goat_decoy_issued_key_exposed`, and exits non-zero while it holds | `decoy.py issued-exposure-check`, `tasks/plant.yml`; `decoy.py issued-watch` |
+| The page | `goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"}` fires `DecoyTouched`; a key declared in `decoy_issued_test_setup_key_ids` pages with `test="true"` and a summary that starts `TEST`. `DecoyIssuedKeyExposed` pages on an exposure; `DecoyIssuedKeyExpiring` warns when NetBird holds a key invalid or 30 days before an expiry; `DecoyIssuedWatchStale` warns when the watch's file stops changing | `files/decoy-alerts.yml` |
 
 - **The watch is not the responder.** It opens a connection to the management API, and the responder's user may open none, so it runs as its own user (`decoy_issued_watch_user`) under its own sandboxed oneshot unit. It writes only its state file (`/var/lib/goat-decoy-watch/state.json`) and its metrics file, `goat_decoy_issued.prom`, beside the responder's.
-- **Its token is the `decoy-watch` NetBird service identity** (`ops/netbird/service-identities.yaml`, `<SITE>_DECOY_WATCH_NB_TOKEN`), in a root-only environment file that systemd reads before it starts the unit. The role refuses to install the watch without it.
+- **Its token is the `decoy-watch` NetBird service identity** (`ops/netbird/service-identities.yaml`, `<SITE>_DECOY_WATCH_NB_TOKEN`), a service user of its own so that it is revoked and audited apart from every other token, in a root-only environment file that systemd reads before it starts the unit. The goatnet records the person who owns it when it is minted. The role refuses to install the watch without it.
 - **Each event counts once.** The watch records the ids of the events it has counted; NetBird returns at most the newest 10,000 events, so a pass every minute sees every new one. The last-touch time is when the watch first saw the event, so an event found late still pages; the event's own time is in the journal line.
 - **A pass that cannot read NetBird writes nothing** and logs `decoy_issued_watch_error`. Its file stops changing, and `DecoyIssuedWatchStale` fires once the file has been more than ten minutes old for ten minutes.
-- **Event text is not trusted.** The peer's name is chosen by whoever enrolled it. It reaches the journal only inside a JSON string, and no event field becomes a metric label.
+- **Event text is not trusted.** The peer's name is chosen by whoever enrolled it. It reaches the journal only inside a JSON string, and no event field becomes a metric label. The only per-key label, `key_id`, comes from the declaration, bounded and escaped.
 
 ## Alerting and the record
 
@@ -160,8 +161,11 @@ A source that follows many names at intervals of a few seconds is an automated a
 | `goat_decoy_sources_active` | | Sources with a touch inside the page period |
 | `goat_decoy_max_depth` | | Deepest name followed |
 | `goat_decoy_responder_up` | | 1 while the responder runs |
-| `goat_decoy_issued_touches_total` | `kind` (`setup-key`) | Uses of a decoy setup key seen by the issued watch, kept across restarts |
-| `goat_decoy_issued_last_touch_timestamp_seconds` | `kind` (`setup-key`) | When the issued watch first saw the newest use; 0 when none |
+| `goat_decoy_issued_touches_total` | `kind` (`setup-key`), `test` | Uses of a decoy setup key seen by the issued watch, kept across restarts; `test="true"` for a declared test key |
+| `goat_decoy_issued_last_touch_timestamp_seconds` | `kind` (`setup-key`), `test` | When the issued watch first saw the newest use; 0 when none |
+| `goat_decoy_issued_key_exposed` | `kind` | 1 while an access rule names `All` or a decoy key's group |
+| `goat_decoy_issued_key_valid` | `kind`, `key_id` | 1 while NetBird holds the declared key valid |
+| `goat_decoy_issued_key_expiry_timestamp_seconds` | `kind`, `key_id` | When the key expires; 0 when it never does |
 
 No label value comes from a requester unchecked: a `source` or `decoy` value outside the shape of an address, a tagged name, `zid:<hex>` or the declared prefix is counted as `other`, and every value is escaped per the Prometheus text format, so a key holding `"`, `\` or a newline cannot rewrite the metrics file (`ops/decoy/test_decoy.py`, the hostile-key tests). The per-source and per-decoy series are bounded: each keeps at most `decoy_metrics_label_cap` (100) distinct values for the life of the process, and later ones are counted under `other`. An intruder who follows thousands of names therefore cannot grow the metrics file or the goatnet's series count without bound; the journal still records every name.
 

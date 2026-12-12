@@ -446,7 +446,7 @@ def watch(tmp_path):
     return decoy.WatchConfig(env), tmp_path
 
 
-PROM_LINE = re.compile(r'^(# (HELP|TYPE) [a-z_]+ .+|[a-z_]+\{kind="setup-key"\} [0-9]+)$')
+PROM_LINE = re.compile(r'^(# (HELP|TYPE) [a-z_]+ .+|[a-z_]+\{kind="setup-key"(,(test|key_id)="[^"\\\n]*")?\} [0-9]+)$')
 
 
 def test_issued_watch_counts_a_peer_added_with_the_decoy_key_once(watch, capsys):
@@ -456,8 +456,8 @@ def test_issued_watch_counts_a_peer_added_with_the_decoy_key_once(watch, capsys)
     st = decoy.issued_watch(cfg, events, 1_800_000_000.0)
     assert st["total"] == 2                                   # by id, and by name
     m = (tmp / "goat_decoy_issued.prom").read_text()
-    assert 'goat_decoy_issued_touches_total{kind="setup-key"} 2' in m
-    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"} 1800000000' in m
+    assert 'goat_decoy_issued_touches_total{kind="setup-key",test="false"} 2' in m
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="false"} 1800000000' in m
     lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines()]
     assert [ln["event_id"] for ln in lines] == ["6", "7"]     # oldest first
     assert lines[1]["decoy_kind"] == "setup-key" and lines[1]["peer_name"] == "laptop-7"
@@ -476,8 +476,8 @@ def test_issued_watch_ignores_every_other_event(watch, capsys):
     st = decoy.issued_watch(cfg, events, 1_800_000_000.0)
     assert st["total"] == 0 and capsys.readouterr().out == ""
     m = (tmp / "goat_decoy_issued.prom").read_text()
-    assert 'goat_decoy_issued_touches_total{kind="setup-key"} 0' in m
-    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key"} 0' in m
+    assert 'goat_decoy_issued_touches_total{kind="setup-key",test="false"} 0' in m
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="false"} 0' in m
 
 
 def test_hostile_event_meta_cannot_break_the_metrics_file_or_the_journal_line(watch, capsys):
@@ -487,7 +487,7 @@ def test_hostile_event_meta_cannot_break_the_metrics_file_or_the_journal_line(wa
     decoy.issued_watch(cfg, events, 1_800_000_000.0)
     m = (tmp / "goat_decoy_issued.prom").read_text()
     assert all(PROM_LINE.match(ln) for ln in m.splitlines()), m
-    assert m.count("goat_decoy_issued_touches_total{") == 1
+    assert m.count("goat_decoy_issued_touches_total{") == 2      # test="false" and test="true"
     lines = capsys.readouterr().out.splitlines()
     got = {ln["event_id"]: ln for ln in map(json.loads, lines)}
     assert len(lines) == 2 and got["9"]["peer_name"] == hostile and got[hostile]["peer_name"] == "\u2028\x00"
@@ -495,7 +495,7 @@ def test_hostile_event_meta_cannot_break_the_metrics_file_or_the_journal_line(wa
 
 
 def test_issued_watch_refuses_without_its_configuration_and_falls_back_to_the_older_events_path(watch):
-    with pytest.raises(SystemExit, match="DECOY_ISSUED_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES"):
+    with pytest.raises(SystemExit, match="DECOY_ISSUED_SETUP_KEY_IDS, DECOY_ISSUED_TEST_SETUP_KEY_IDS or DECOY_ISSUED_SETUP_KEY_NAMES"):
         decoy.WatchConfig({"NB_API_URL": "u", "NB_API_TOKEN": "t", "DECOY_ISSUED_METRICS_FILE": "m",
                            "DECOY_ISSUED_STATE_FILE": "s"})
     with pytest.raises(SystemExit, match="NB_API_TOKEN"):
@@ -525,3 +525,64 @@ def test_issued_watch_refuses_without_its_configuration_and_falls_back_to_the_ol
     assert decoy.fetch_events(cfg, opener)[0]["id"] == "1"
     assert asked == [("https://mgmt.zagros.example.org/api/events/audit", "Token synthetic"),
                      ("https://mgmt.zagros.example.org/api/events", "Token synthetic")]
+
+
+# ---- the key grants nothing, its expiry, and the test key ---------------------------------------------
+def nb_policy(name, sources=(), destinations=()):
+    g = lambda gid, gname: {"id": gid, "name": gname, "peers_count": 0}  # noqa: E731
+    return {"name": name, "enabled": True, "rules": [{"name": f"{name}-rule", "enabled": True,
+            "sources": [g(*s) for s in sources], "destinations": [g(*d) for d in destinations]}]}
+
+
+def test_a_rule_naming_all_or_the_keys_group_is_an_exposure_and_refused_with_its_code():
+    safe = [nb_policy("ops", [("g1", "operators")], [("g2", "core")])]
+    assert decoy.key_exposures(safe, {"gdecoy"}) == [] and decoy.exposure_refusal([]) is None
+    for pol in (nb_policy("open", [("gall", "All")], [("g2", "core")]),
+                nb_policy("wide", [("g1", "operators")], [("gall", "All")]),
+                nb_policy("own", [("gdecoy", "replica-sync")], [("g2", "core")])):
+        got = decoy.key_exposures(safe + [pol], {"gdecoy"})
+        assert len(got) == 1 and got[0][0] == pol["name"]
+        msg = decoy.exposure_refusal(got)
+        assert msg.startswith("X-DECOY-001: ") and pol["name"] in msg
+    assert decoy.key_exposures([None, {"rules": [None, {"sources": "x"}]}], set()) == []
+
+
+def test_the_watch_records_touches_while_it_refuses_and_reports_expiry_validity_and_exposure(watch, monkeypatch, capsys):
+    cfg, tmp = watch
+    keys = [{"id": KEY_ID, "name": "replica-enroll", "valid": True, "expires": "2027-06-01T00:00:00Z",
+             "auto_groups": ["gdecoy"]},
+            {"id": "ctnoexpiry000000000002", "valid": False, "expires": "0001-01-01T00:00:00Z", "auto_groups": []}]
+    pols = [nb_policy("open", [("gall", "All")], [("g2", "core")])]
+    answers = {f"/api/setup-keys/{KEY_ID}": keys[0], "/api/setup-keys/ctnoexpiry000000000002": keys[1],
+               "/api/policies": pols, "/api/events/audit": [nb_event(7)]}
+    monkeypatch.setattr(decoy, "fetch_json", lambda c, path, opener=None: answers[path])
+    monkeypatch.setattr(decoy, "fetch_events", lambda c, opener=None: answers["/api/events/audit"])
+    cfg.key_ids.add("ctnoexpiry000000000002")
+    monkeypatch.setattr(decoy, "WatchConfig", lambda env: cfg)
+    assert decoy.main(["issued-watch"]) == 2
+    captured = capsys.readouterr()
+    assert "X-DECOY-001" in captured.err and '"event":"decoy_touch"' in captured.out
+    m = (tmp / "goat_decoy_issued.prom").read_text()
+    assert all(PROM_LINE.match(ln) for ln in m.splitlines()), m
+    assert 'goat_decoy_issued_key_exposed{kind="setup-key"} 1' in m
+    assert 'goat_decoy_issued_touches_total{kind="setup-key",test="false"} 1' in m
+    assert f'goat_decoy_issued_key_valid{{kind="setup-key",key_id="{KEY_ID}"}} 1' in m
+    assert 'goat_decoy_issued_key_valid{kind="setup-key",key_id="ctnoexpiry000000000002"} 0' in m
+    assert f'goat_decoy_issued_key_expiry_timestamp_seconds{{kind="setup-key",key_id="{KEY_ID}"}} 1811808000' in m
+    assert 'goat_decoy_issued_key_expiry_timestamp_seconds{kind="setup-key",key_id="ctnoexpiry000000000002"} 0' in m
+    answers["/api/policies"] = []
+    assert decoy.main(["issued-exposure-check"]) == 0
+
+
+def test_a_test_key_touch_is_labelled_test_and_kept_apart(tmp_path, capsys):
+    env = {"NB_API_URL": "https://mgmt.zagros.example.org", "NB_API_TOKEN": "synthetic",
+           "DECOY_ISSUED_TEST_SETUP_KEY_IDS": "cttestkey000000000003",
+           "DECOY_ISSUED_METRICS_FILE": str(tmp_path / "goat_decoy_issued.prom"),
+           "DECOY_ISSUED_STATE_FILE": str(tmp_path / "state.json")}
+    cfg = decoy.WatchConfig(env)
+    st = decoy.issued_watch(cfg, [nb_event(11, initiator="cttestkey000000000003")], 1_800_000_000.0)
+    assert st["total"] == 0 and st["total_test"] == 1
+    m = (tmp_path / "goat_decoy_issued.prom").read_text()
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="true"} 1800000000' in m
+    assert 'goat_decoy_issued_last_touch_timestamp_seconds{kind="setup-key",test="false"} 0' in m
+    assert json.loads(capsys.readouterr().out.splitlines()[0])["test"] is True
