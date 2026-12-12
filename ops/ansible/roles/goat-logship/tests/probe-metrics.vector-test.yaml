@@ -27,12 +27,23 @@ tests:
       - insert_at: http_probe_prep
         type: log
         log_fields:
-          message: '{"RequestMethod":"GET","RequestPath":"/api/users","DownstreamStatus":403,"entryPointName":"websecure","RouterName":"mgmt-read@file"}'
+          message: '{"RequestMethod":"GET","RequestPath":"/api/users","DownstreamStatus":403,"OriginStatus":0,"entryPointName":"websecure","RouterName":"mgmt-read@file"}'
     outputs:
       - extract_from: http_probe_prep
         conditions:
           - type: vrl
-            source: '.probe_path_class == "other" && .probe_status == "403" && .probe_router == "mgmt-read" && .probe_entrypoint == "websecure"'
+            source: '.probe_path_class == "other" && .probe_status == "403" && .probe_router == "mgmt-read" && .probe_entrypoint == "websecure" && .probe_origin == "traefik"'
+  - name: 403 from a backend (a group or scope denial) is tagged backend
+    inputs:
+      - insert_at: http_probe_prep
+        type: log
+        log_fields:
+          message: '{"RequestMethod":"GET","RequestPath":"/admin","DownstreamStatus":403,"OriginStatus":403,"entryPointName":"websecure","RouterName":"id-admin-console@file"}'
+    outputs:
+      - extract_from: http_probe_prep
+        conditions:
+          - type: vrl
+            source: '.probe_status == "403" && .probe_origin == "backend"'
   - name: counter emitted with bounded tags
     inputs:
       - insert_at: http_probe_prep
@@ -43,7 +54,7 @@ tests:
       - extract_from: http_probe_metrics
         conditions:
           - type: vrl
-            source: '.name == "goat_http_probe_requests_total" && .tags.status == "401" && .tags.path_class == "scanner" && .tags.router == "mgmt-public" && .tags.entrypoint == "enrollment"'
+            source: '.name == "goat_http_probe_requests_total" && .tags.status == "401" && .tags.path_class == "scanner" && .tags.router == "mgmt-public" && .tags.entrypoint == "enrollment" && .tags.origin == "traefik"'
   - name: ordinary success is not counted
     inputs:
       - insert_at: http_probe_prep

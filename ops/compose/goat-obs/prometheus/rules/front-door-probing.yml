@@ -1,6 +1,6 @@
 # Front-door probing (docs/design/intrusion-and-probing-observability.md E1, E2, I9).
 #
-# Metric: goat_http_probe_requests_total{host,entrypoint,router,status,path_class}
+# Metric: goat_http_probe_requests_total{host,entrypoint,router,status,path_class,origin}
 # from goat-logship's http_probe_metrics transform over the Traefik access log,
 # scraped as job=goat_logship. A request is counted only when its status is
 # 400, 401, 403, 404, 405 or 429, or its path is a scanner path.
@@ -12,8 +12,12 @@
 #
 #   FrontDoorPathScan          scanner paths on the public entrypoint (enrollment)
 #   FrontDoorAuthRefusals      401/403 on the public entrypoint
-#   FrontDoorMeshOnlyRefusals  403 on websecure: the mesh-source allowlist turning
-#                              away a source outside the mesh (internal indicator)
+#   FrontDoorMeshOnlyRefusals  403 on websecure answered by Traefik itself
+#                              (origin="traefik"): the mesh-source allowlist
+#                              turning away a source outside the mesh. A 403 from
+#                              a backend (partner scope, an operator-only route,
+#                              an oauth2-proxy group denial) is origin="backend"
+#                              and is not counted (internal indicator)
 #
 # The client address on enrollment is a bridge address (the relay HAProxy and
 # rathole carry the connection), so no rule can name the source. Find the
@@ -69,12 +73,13 @@ groups:
 
       - alert: FrontDoorMeshOnlyRefusals
         # Measured background on a development goatnet: no 403 on websecure in
-        # 10 hours. A 403 there is the mesh-source allowlist refusing a source
-        # outside the mesh range, which reaches the host from its LAN or a
-        # misrouted path.
+        # 10 hours. origin="traefik" keeps only the 403s Traefik answered
+        # itself, which on websecure is the mesh-source allowlist: a backend's
+        # own 403 (scope, role, group) is a signed-in user being refused, not
+        # an off-mesh source.
         expr: >-
           sum by (host, router) (
-            increase(goat_http_probe_requests_total{entrypoint="websecure",status="403"}[15m])
+            increase(goat_http_probe_requests_total{entrypoint="websecure",status="403",origin="traefik"}[15m])
           ) > 10
         for: 5m
         labels:
@@ -84,7 +89,9 @@ groups:
         annotations:
           summary: '{{ $labels.host }}: {{ $value | printf "%.0f" }} requests to mesh-only {{ $labels.router }} from outside the mesh in 15m'
           description: >-
-            The mesh-source allowlist refused requests to {{ $labels.router }},
-            which only mesh peers may reach. The sender is on the host's LAN or
+            Traefik's mesh-source allowlist refused requests to
+            {{ $labels.router }} before any backend saw them: the sender's
+            address is outside the mesh range, so it is on the host's LAN or
             reached it by a route that bypasses the mesh. Its address is in the
-            access log (ClientHost) for entryPointName websecure and status 403.
+            access log (ClientHost) for entryPointName websecure, status 403 and
+            OriginStatus 0.

@@ -356,11 +356,15 @@ transforms:
       ep = to_string(r.entryPointName) ?? ""
       if ep == "" { ep = to_string(r.EntryPointName) ?? "" }
       rt = to_string(r.RouterName) ?? ""
+      # OriginStatus is the backend's status; Traefik logs 0 when a middleware
+      # (an allowlist, a redirect, no router) answered and no backend was asked.
+      origin = to_int(r.OriginStatus) ?? 0
       . = {}
       .probe_entrypoint = if ep == "" { "unknown" } else { ep }
       .probe_router = if rt == "" { "none" } else { string!(split(rt, "@")[0]) }
       .probe_status = if counted { to_string(status) } else { "other" }
       .probe_path_class = if scanner { "scanner" } else { "other" }
+      .probe_origin = if origin == 0 { "traefik" } else { "backend" }
 
   http_probe_metrics:
     type: log_to_metric
@@ -375,6 +379,7 @@ transforms:
           router: "{{ '{{' }}probe_router{{ '}}' }}"
           status: "{{ '{{' }}probe_status{{ '}}' }}"
           path_class: "{{ '{{' }}probe_path_class{{ '}}' }}"
+          origin: "{{ '{{' }}probe_origin{{ '}}' }}"
 {% endif %}
 
 {% if logship_http_bandwidth_metrics %}

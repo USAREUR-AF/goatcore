@@ -157,7 +157,9 @@ logship_app_http_drop_path_regexes:
 # Front-door probe counters (docs/design/intrusion-and-probing-observability.md
 # E1-E3, I9). A sibling of the bandwidth counters below on the same `traefik`
 # source and the same exporter: goat_http_probe_requests_total{host,entrypoint,
-# router,status,path_class}. A request is counted only when its status is one of
+# router,status,path_class,origin}. `origin` is "traefik" when Traefik itself
+# answered (OriginStatus 0: a middleware such as the mesh-source allowlist, or
+# no router) and "backend" when a service did. A request is counted only when its status is one of
 # logship_http_probe_statuses or its path matches the scanner expression, so
 # ordinary traffic adds no series. Every label is bounded: entrypoints and
 # routers come from the Traefik configuration, status from the list below (else
