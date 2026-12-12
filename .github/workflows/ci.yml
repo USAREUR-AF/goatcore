@@ -1232,7 +1232,7 @@ jobs:
 
   ci-result:
     if: always()
-    needs: [changes, rust-build, rust-test, go, python-and-ansible, rpi-dracut-tang, python-tests, python-tests-shards, federation-standup-python, peering-forwarder, peering-host-firewall, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards, goat-zenoh-portal-test]
+    needs: [changes, rust-build, rust-test, go, python-and-ansible, rpi-dracut-tang, python-tests-shards, federation-standup-python, peering-forwarder, peering-host-firewall, bats-bash32, go-vuln, zenoh-tls-link-lockfiles, no-identifiers, ops-ci-guards, goat-zenoh-portal-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
