@@ -40,9 +40,13 @@ What it follows:
     `create_dir_all` calls (a directory made, not read) and in `Regex::new`
     (a pattern) are dropped; `#[cfg(test)]` blocks count only in crates whose unit tests run.
   - Scripts. In each shell or Python file reached, every repository path it
-    names is an input, and a named shell or Python file is followed in turn.
+    names is an input, and a named shell or Python file is followed in turn,
+    except where a Python line only reads it (`.read_text()`, `open(`).
     A path is read relative to the repository root and to the file's own
-    directory (`$HERE/...`, `parents[N] / ...`). In shell, comments,
+    directory (`$HERE/...`); in Python, to each directory above it too
+    (`HERE.parent / ...`, `parents[N] / ...`). A glob a followed file runs
+    (`unittest discover -s DIR -p 'test_x_*.py'`) is followed into each file
+    it matches; any other glob is a list of files read and is not followed. In shell, comments,
     message lines (echo, printf, die, ...), case patterns and the directories
     `mkdir` makes are dropped; in Python, comments,
     docstrings and the strings of print, raise and error calls. Python
@@ -126,6 +130,8 @@ FOLDER_RX = re.compile(r"#\[folder\s*=\s*\"([^\"]+)\"")
 RUST_JOIN_RX = re.compile(r"((?:\.join\(\s*\"(?:[^\"\\]|\\.)*\"\s*\)\s*)+)")
 MOD_RX = re.compile(r"(?:#\[path\s*=\s*\"([^\"]+)\"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_][a-z0-9_]*)\s*;")
 CFG_TEST_RX = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+PY_READ = re.compile(r"\.read_(?:text|bytes)\(|\bopen\(|safe_load|json\.load")
+PY_RUN = re.compile(r"subprocess|check_output|Popen|\brun\(|spec_from_file_location|\bexec|[\"']bash[\"']|[\"']sh[\"']|python")
 PY_IMPORT_RX = re.compile(r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*))", re.M)
 
 
@@ -220,11 +226,11 @@ def strip_shell(text: str) -> str:
 def python_strings(text: str) -> tuple[list[str], list[str]]:
     """The string literals of Python code outside comments, docstrings and
     message calls, and the paths built by joining literals (`root / "a" / "b"`,
-    `os.path.join(x, "a", "b")`, `Path("a", "b")`)."""
+    `os.path.join(x, "a", "b")`, `Path("a", "b")`), each with its line."""
     try:
         toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (tokenize.TokenError, SyntaxError, IndentationError):
-        return [text], []
+        return [(text, 0)], []
     lines = text.splitlines(keepends=True)
     offs = [0]
     for ln in lines:
@@ -236,25 +242,26 @@ def python_strings(text: str) -> tuple[list[str], list[str]]:
     fstart = getattr(tokenize, "FSTRING_START", None)
     fend = getattr(tokenize, "FSTRING_END", None)
     items = []  # (kind, value) with kind in {"s", "op", "name", "nl"}
+    rows = []  # the line of each item
     i = 0
     while i < len(toks):
         t = toks[i]
         if t.type == tokenize.STRING:
-            items.append(("s", t.string))
+            items.append(("s", t.string)); rows.append(t.start[0])
         elif fstart is not None and t.type == fstart:
             depth, j = 1, i + 1
             while j < len(toks) and depth:
                 depth += (toks[j].type == fstart) - (toks[j].type == fend)
                 j += 1
-            items.append(("s", text[at(t.start):at(toks[j - 1].end)]))
+            items.append(("s", text[at(t.start):at(toks[j - 1].end)])); rows.append(t.start[0])
             i = j
             continue
         elif t.type == tokenize.OP:
-            items.append(("op", t.string))
+            items.append(("op", t.string)); rows.append(t.start[0])
         elif t.type == tokenize.NAME:
-            items.append(("name", t.string))
+            items.append(("name", t.string)); rows.append(t.start[0])
         elif t.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER):
-            items.append(("nl", ""))
+            items.append(("nl", "")); rows.append(t.start[0])
         i += 1
 
     def value(s: str) -> str:
@@ -290,7 +297,7 @@ def python_strings(text: str) -> tuple[list[str], list[str]]:
             continue
         if prev[0] == "nl" and nxt[0] == "nl":  # a docstring or a bare string statement
             continue
-        strings.append(value(v))
+        strings.append((value(v), rows[k]))
     # Joined literals: `/` chains and join()/Path() argument lists.
     k = 0
     while k < len(items):
@@ -300,7 +307,7 @@ def python_strings(text: str) -> tuple[list[str], list[str]]:
             while j + 1 < len(items) and items[j][1] == "/" and items[j + 1][0] == "s":
                 parts.append(value(items[j + 1][1]))
                 j += 2
-            joins.append("/".join(parts))
+            joins.append(("/".join(parts), rows[k]))
             k = j
             continue
         if kind == "name" and v in ("join", "Path", "PurePath", "PurePosixPath") and k + 1 < len(items) and items[k + 1][1] == "(":
@@ -314,7 +321,7 @@ def python_strings(text: str) -> tuple[list[str], list[str]]:
                     parts.append(value(items[j][1]))
                 j += 1
             if parts:
-                joins.append("/".join(parts))
+                joins.append(("/".join(parts), rows[k]))
             k = j
             continue
         k += 1
@@ -407,7 +414,7 @@ class Inputs:
         self.followed: set[str] = set()
         self.queue: list[str] = []
 
-    def add(self, path: str | None, by: str, follow: bool = True) -> None:
+    def add(self, path: str | None, by: str, follow: bool = True, runs_glob: bool = False) -> None:
         if not path:
             return
         key = (path, by)
@@ -421,9 +428,17 @@ class Inputs:
         if path.endswith("/**") and "/" not in path[:-3]:
             return  # a top-level directory is a root to build paths on, not a walk
         self.named.setdefault(path, set()).add(by)
-        if follow and "*" not in path and path not in self.followed and self.is_script(path):
-            self.followed.add(path)
-            self.queue.append(path)
+        if not follow or path.endswith("/**"):
+            return
+        # A glob the code runs (`unittest discover -p 'test_x_*.py'`) runs each
+        # file it matches; any other glob is a list of files read, not run.
+        if "*" in path and not runs_glob:
+            return
+        rx = glob_rx(path) if "*" in path else None
+        for f in sorted(f for f in self.tree.files if rx.match(f)) if rx else [path]:
+            if f not in self.followed and self.is_script(f):
+                self.followed.add(f)
+                self.queue.append(f)
 
     def is_script(self, rel: str) -> bool:
         if rel.endswith(SCRIPT_EXT):
@@ -442,7 +457,7 @@ class Inputs:
                 self.add(resolve(self.tree, raw, bases), by, follow)
         for m in DISCOVER_RX.finditer(text):
             for b in bases:
-                self.add(resolve(self.tree, f"{m.group(1)}/{m.group(2)}", [b]), by, follow)
+                self.add(resolve(self.tree, f"{m.group(1)}/{m.group(2)}", [b]), by, follow, runs_glob=True)
 
     def drain(self) -> None:
         while self.queue:
@@ -459,13 +474,23 @@ class Inputs:
         text = self.tree.text(f)
         strings, joins = python_strings(text)
         dirs = {here}
-        follow = True
-        for s in strings:
-            self.paths_in(s, f, ["", here], follow)
-        for j in joins:
-            for b in ("", here):
+        # HERE / "x", HERE.parent / "x", parents[N] / "x": the file's directory and each above it.
+        ups = [here]
+        while ups[-1]:
+            ups.append(posixpath.dirname(ups[-1]))
+        lines = text.splitlines()
+
+        def runs(row: int) -> bool:
+            """False where the line only reads the file (`.read_text()`, `open(`)."""
+            line = lines[row - 1] if 0 < row <= len(lines) else ""
+            return not PY_READ.search(line) or bool(PY_RUN.search(line))
+
+        for s, row in strings:
+            self.paths_in(s, f, ["", here], runs(row))
+        for j, row in joins:
+            for b in ups:
                 r = resolve(self.tree, j, [b])
-                self.add(r, f, follow)
+                self.add(r, f, runs(row))
                 if r and r.endswith("/**"):
                     dirs.add(r[:-3])
         for m in PY_IMPORT_RX.finditer(text):

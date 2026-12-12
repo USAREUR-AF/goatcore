@@ -73,6 +73,10 @@ class GoatbuilderPrInputs(unittest.TestCase):
             "docs/tutorials/00-goatlite.md",                  # doc_configs.rs walks docs/ for .md
             "crates/goatbuilder/tests/upgrade/releases.sha256",  # a hashFiles() cache key
             ".github/workflows/goatbuilder-release.yml",      # update.rs's test reads it
+            "ops/lifecycle/validate-hold-records.py",         # test_lifecycle_sweep.py: HERE.parent / "lifecycle" / ...
+            "ops/lifecycle/schema/hold-record.v1.schema.json",
+            "ops/lifecycle/fixtures/hold-records-bad-lines.jsonl",
+            "ops/e2e/vm/founder.sh",                          # test_goatlite_render_netbird.py, run by discover
         ):
             self.assertTrue(starts(p), p)
         for p in (
@@ -137,6 +141,32 @@ class GoatbuilderPrInputs(unittest.TestCase):
             self.assertNotIn("ops/ci/msg.txt", out)            # named only in print()
             self.assertIn("ops/table/**", out)                 # ROOT / 'ops' / 'table'
             self.assertNotIn("ops/ci/mac-only.sh", out)        # the macos job is not followed
+
+    def test_follows_parent_joins_and_run_globs(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            write_tree(r, {
+                ".github/workflows/goatbuilder-pr.yml": "jobs:\n  a:\n    steps:\n      - run: |\n"
+                "          python3 -m unittest discover -s tests -p 'test_r_*.py'\n"
+                "          python3 ops/scripts/lister.py\n",
+                "crates/Cargo.toml": "[workspace]\nmembers = []\n",
+                "tests/test_r_one.py": "from pathlib import Path\nROOT = Path(__file__).parents[1]\n"
+                "TEXT = (ROOT / 'ops/e2e/f.sh').read_text()\n",
+                "ops/e2e/f.sh": "#!/bin/sh\nbash ops/e2e/g.sh\n",
+                "ops/e2e/g.sh": "",
+                "ops/scripts/lister.py": "from pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+                "V = HERE.parent / 'lifecycle' / 'validate.py'\nFILES = sorted(Path('.').glob('ops/lists/l_*.sh'))\n",
+                "ops/lifecycle/validate.py": "",
+                "ops/lists/l_a.sh": "#!/bin/sh\nbash ops/lists/inner.sh\n",
+                "ops/lists/inner.sh": "",
+            })
+            out = set(load("gpi_glob", SCRIPT).derive(r))
+            self.assertIn("tests/test_r_*.py", out)
+            self.assertIn("ops/e2e/f.sh", out)             # the discovered test reads it ...
+            self.assertNotIn("ops/e2e/g.sh", out)          # ... and does not run it
+            self.assertIn("ops/lifecycle/validate.py", out)  # HERE.parent / 'lifecycle' / ...
+            self.assertIn("ops/lists/l_*.sh", out)         # a glob of files read ...
+            self.assertNotIn("ops/lists/inner.sh", out)    # ... is not followed into them
 
     def test_not_run_leaves_a_path_out_only_where_its_file_names_it(self):
         with tempfile.TemporaryDirectory() as d:

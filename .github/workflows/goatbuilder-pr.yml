@@ -133,6 +133,7 @@ jobs:
             ops/dns/**
             ops/e2e/doc-as-test.py
             ops/e2e/test_doc_as_test.py
+            ops/e2e/vm/founder.sh
             ops/enrollment/**
             ops/errors/**
             ops/federation/**
@@ -144,6 +145,10 @@ jobs:
             ops/grant-crypto/keyd/**
             ops/grant-crypto/sdk/core/**
             ops/identity/backfill-console-rows.py
+            ops/lifecycle/fixtures/hold-records-bad-lines.jsonl
+            ops/lifecycle/fixtures/hold-records.jsonl
+            ops/lifecycle/schema/hold-record.v1.schema.json
+            ops/lifecycle/validate-hold-records.py
             ops/netbird/service-identities.yaml
             ops/operators/**
             ops/permissions/group-permissions.yml
