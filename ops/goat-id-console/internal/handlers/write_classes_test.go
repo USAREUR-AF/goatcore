@@ -101,7 +101,7 @@ func gateProbes(t *testing.T, at *Server) []gateProbe {
 	}
 	return []gateProbe{
 		{name: "class 1: mint an invite", method: "POST", path: "/api/onboard/invite", body: map[string]any{"env": "zagros"}, classes: []int{1}},
-		{name: "class 2: claim a proposal", method: "POST", path: "/api/onboard/proposals/" + approved + "/claim", classes: []int{2}},
+		{name: "classes 2 and 1: claim a proposal (its run mints)", method: "POST", path: "/api/onboard/proposals/" + approved + "/claim", classes: []int{2, 1}},
 		{name: "class 2: an onboard result", method: "POST", path: "/api/onboard/proposals/" + onboarding + "/result",
 			body: map[string]any{"status": "failed", "error": "x"}, classes: []int{2}},
 		{name: "class 3: an offboard result on the same route", method: "POST", path: "/api/onboard/proposals/" + offboarding + "/result",
@@ -109,8 +109,8 @@ func gateProbes(t *testing.T, at *Server) []gateProbe {
 		{name: "class 3: revoke an invite", method: "POST", path: "/api/onboard/invites/" + inv.ID + "/revoke", classes: []int{3}},
 		{name: "class 3: an offboard through the decision page", method: "POST", path: "/onboarding/" + onboarded + "/offboard-cut",
 			form: url.Values{}, classes: []int{3}},
-		{name: "class 2: a retry through the decision page", method: "POST", path: "/onboarding/" + approved + "/retry",
-			form: url.Values{}, classes: []int{2}},
+		{name: "classes 2 and 1: a retry through the decision page (its run mints)", method: "POST", path: "/onboarding/" + approved + "/retry",
+			form: url.Values{}, classes: []int{2, 1}},
 		{name: "class 4: intake", method: "POST", path: "/api/onboard/intake", body: map[string]any{}, classes: []int{4}},
 		{name: "class 5: reconcile the key directory", method: "POST", path: "/api/onboard/operator-keys/reconcile", classes: []int{5}},
 		{name: "classes 2 and 3: a group change", method: "POST", path: "/api/users/groups", body: map[string]any{}, classes: []int{2, 3}},

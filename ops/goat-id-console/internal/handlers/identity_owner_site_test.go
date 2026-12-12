@@ -26,8 +26,21 @@ func TestIdentityOwner_recoveryLinkOnlyAtOwner(t *testing.T) {
 	s, rt := tcServer(t)
 	s.Cfg.Site = siteid.Identity{Site: "site_b", Hub: "site_a"}
 
-	ownedBy(rt, tcU, "site_a")
+	// The mint writes a recovery_code_mints row (C48, class 1): while class 1
+	// is closed the route is refused at the owner too, before Kratos is called.
+	ownedBy(rt, tcU, "site_b")
 	rec := tcPost(t, s, tcAsIAM, "/users/"+tcU+"/recovery-link?idp=tenant", url.Values{})
+	if !closed(rec.Code, rec.Body.String()) || len(rt.mints) != 0 {
+		t.Fatalf("mint at the owner site_b with class 1 closed: %d %q mints=%v, want 409 %s and none", rec.Code, rec.Body.String(), rt.mints, codeWriteClassClosed)
+	}
+	wc, err := siteid.ParseWriteClasses("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Cfg.WriteClasses = wc
+
+	ownedBy(rt, tcU, "site_a")
+	rec = tcPost(t, s, tcAsIAM, "/users/"+tcU+"/recovery-link?idp=tenant", url.Values{})
 	if rec.Code != http.StatusConflict || len(rt.mints) != 0 {
 		t.Fatalf("mint at site_b for an identity site_a owns: %d mints=%v, want 409 and none", rec.Code, rt.mints)
 	}
