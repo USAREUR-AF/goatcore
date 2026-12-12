@@ -1,0 +1,98 @@
+---
+# goat-logship's sinks to the obs hosts' log receivers on the site LAN
+# (ADR 1326 decision 2, ADR 1331). With logship_obs_receivers set:
+#   1. refuses, changing nothing, a receiver without an IPv4 address or a DNS
+#      name, an unpinned spiffe-helper image, or a host without the SPIRE
+#      agent's socket;
+#   2. registers goat-logship's SPIRE entry under this host's agent, on the
+#      site's SPIRE server (roles/spire/tasks/entry.yml);
+#   3. renders the sink file (templates/vector-obs-sink.yaml.j2), which the
+#      compose file passes to Vector as a second --config, and the helper's
+#      configuration; starts the helper and waits for its three files, so
+#      Vector never starts without the certificate its sinks name.
+# Empty: removes the sink file, the helper's configuration and the SVID; the
+# compose file then names neither, and `up --remove-orphans` removes the helper.
+
+- name: obs sink | off
+  when: logship_obs_receivers | length == 0
+  block:
+    - name: obs sink | remove the sink file, the helper's configuration and the SVID
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ logship_compose_dir }}/obs-sink.yaml"
+        - "{{ logship_compose_dir }}/spiffe-helper.conf"
+        - "{{ logship_obs_svid_dir }}"
+
+- name: obs sink | on
+  when: logship_obs_receivers | length > 0
+  block:
+    - name: obs sink | refuse incomplete inputs
+      ansible.builtin.assert:
+        that:
+          - logship_obs_receivers | rejectattr('addr', 'defined') | list | length == 0
+          - logship_obs_receivers | rejectattr('dns_name', 'defined') | list | length == 0
+          - logship_obs_receivers | map(attribute='addr') | map('string') | reject('match', '^[0-9]{1,3}([.][0-9]{1,3}){3}$') | list | length == 0
+          - logship_obs_receivers | map(attribute='dns_name') | map('string') | reject('match', '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$') | list | length == 0
+          - logship_obs_spiffe_helper_image is search('@sha256:[0-9a-f]{64}$')
+        fail_msg: >-
+          goat-logship's sinks to the obs hosts on {{ inventory_hostname }} need each
+          entry of logship_obs_receivers to carry addr (the obs host's site LAN IPv4
+          address) and dns_name (the receiver's SVID DNS name), and the spiffe-helper
+          image pinned by digest (logship_obs_spiffe_helper_image: now
+          '{{ logship_obs_spiffe_helper_image }}'). Nothing was changed.
+        quiet: true
+
+    - name: obs sink | the SPIRE agent's socket is on this host
+      ansible.builtin.stat:
+        path: "{{ logship_obs_spire_socket_dir }}/agent.sock"
+      register: _logship_obs_sock
+      failed_when: not _logship_obs_sock.stat.exists
+      check_mode: false
+
+    - name: obs sink | goat-logship's SPIRE entry under this host's agent
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/roles/spire/tasks/entry.yml"
+      args:
+        apply:
+          delegate_to: "{{ logship_obs_spire_server_host }}"
+      vars:
+        spire_entry_spiffe_id: "{{ logship_obs_spiffe_id }}"
+        spire_entry_selector: "docker:label:com.docker.compose.service:goat-logship-spiffe-helper"
+        spire_entry_dns_name: "{{ logship_obs_dns_name }}"
+        spire_entry_parent_path: "{{ spire_agent_node_path | default('agent/' ~ inventory_hostname) }}"
+
+    - name: obs sink | the SVID directory, the collector user's alone
+      ansible.builtin.file:
+        path: "{{ logship_obs_svid_dir }}"
+        state: directory
+        owner: "{{ _logship_uid }}"
+        group: "{{ _logship_gid }}"
+        mode: "0700"
+
+    - name: obs sink | the sink file and the helper's configuration
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ logship_compose_dir }}/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {src: vector-obs-sink.yaml.j2, dest: obs-sink.yaml}
+        - {src: spiffe-helper.conf.j2, dest: spiffe-helper.conf}
+      notify: goat-logship config changed
+
+    - name: obs sink | the helper first
+      ansible.builtin.command:
+        cmd: docker compose up -d goat-logship-spiffe-helper
+        chdir: "{{ logship_compose_dir }}"
+      changed_when: true
+
+    - name: obs sink | wait for the SVID, its key and the bundle
+      ansible.builtin.stat:
+        path: "{{ logship_obs_svid_dir }}/{{ item }}"
+      loop: [logship.crt, logship.key, bundle.crt]
+      register: _logship_obs_svid
+      until: _logship_obs_svid.stat.exists
+      retries: 24
+      delay: 5

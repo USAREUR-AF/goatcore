@@ -352,8 +352,28 @@ goat_logship_packages:
 # Each entry: {addr: the obs host's site LAN address, dns_name: the receiver's
 # SVID DNS name (obs-log-receiver.<obs inventory name>), port: default 6000}.
 # templates/vector-obs-sink.yaml.j2 renders one sink per entry, dialling
-# dns_name, which goat-logship's container resolves to addr; it shows its own
-# SVID, written into logship_obs_svid_mount by a spiffe-helper.
+# dns_name, which goat-logship's container resolves to addr (extra_hosts); it
+# shows its own SVID, written into logship_obs_svid_mount by a spiffe-helper.
+# Empty (the default): no sink file, no helper, no SPIRE entry
+# (tasks/obs-sink.yml).
 logship_obs_receivers: []
 logship_obs_svid_mount: /svid
 logship_obs_buffer_max_bytes: 268435456
+
+# The sender's SVID: the SPIRE entry's path and first DNS name. The receiver
+# admits any SVID that chains to the site bundle and checks no client name
+# (ADR 1331 decision 2); the name identifies the host in SPIRE.
+logship_obs_spiffe_id: goat-logship
+logship_obs_dns_name: "goat-logship.{{ inventory_hostname }}"
+# The spiffe-helper image, pinned by digest, as the site pins it for its other
+# helpers (the obs-log-receiver role reads the same variable).
+logship_obs_spiffe_helper_image: "{{ fabric_health_spiffe_helper_image | default('') }}"
+logship_obs_spiffe_helper_memory_limit: 512M
+# Where the helper writes the SVID, its key and the bundle on the host. Owned
+# by the collector user, 0700: the helper runs as that user, so its 0600 key
+# is Vector's to read and no one else's.
+logship_obs_svid_dir: "{{ logship_compose_dir }}/svid"
+# SPIRE: the agent's Workload API socket on this host, and the server the
+# entry is made on.
+logship_obs_spire_socket_dir: /run/spire/sockets
+logship_obs_spire_server_host: "{{ spire_ca_holder | default(inventory_hostname) }}"

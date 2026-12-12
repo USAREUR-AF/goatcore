@@ -31,3 +31,13 @@
         - {src: vector.yaml.j2, dest: vector.yaml}
         - {src: docker-proxy.nginx.conf.j2, dest: docker-proxy.nginx.conf}
         - {src: logship-expose-guard.nft.j2, dest: logship-expose-guard.nft}
+
+    - name: Render the sink file and the helper's configuration (obs-sink case)
+      ansible.builtin.template:
+        src: "../templates/{{ item.src }}"
+        dest: "{{ out_dir }}/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - {src: vector-obs-sink.yaml.j2, dest: obs-sink.yaml}
+        - {src: spiffe-helper.conf.j2, dest: spiffe-helper.conf}
+      when: logship_obs_receivers | length > 0

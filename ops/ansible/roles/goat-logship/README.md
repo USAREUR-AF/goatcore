@@ -25,6 +25,19 @@ design `cyber-logging-and-conmon-export.md`.
     component is always `durable`, so metrics + absence-alarm are unchanged).
 - **Sink 2 — external-collector egress (default-off):** CEF-over-syslog-5424-TLS,
   rendered only at the boundary, enabled only against a named collector.
+- **Sinks to the obs hosts' log receivers (ADR 1331, off by default):** with
+  `logship_obs_receivers` set, Vector loads `obs-sink.yaml`
+  (`templates/vector-obs-sink.yaml.j2`, one `vector` sink per receiver) as a
+  second `--config`, and sends to each receiver over the site LAN with mutual
+  TLS. Its SVID comes from `goat-logship-spiffe-helper`, which runs as the
+  collector's user with no network and writes the certificate, key and site
+  bundle into `logship_obs_svid_dir` (0700); the role registers its SPIRE entry
+  (`goat-logship`, selector the helper's compose service) under the host's
+  agent and waits for the three files before Vector starts. Each sink dials the
+  receiver's DNS name, mapped to its LAN address with `extra_hosts`, and checks
+  the receiver's certificate against the bundle and that name. The play stops,
+  changing nothing, without an address or DNS name per receiver or a
+  digest-pinned helper image (`tasks/obs-sink.yml`).
 - **Absence-alarm:** `internal_metrics` → `prometheus_exporter`; the rules in
   `prom-rules-goat-logship.yml.j2` fire on stream silence (closes F-169).
 

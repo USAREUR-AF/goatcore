@@ -15,7 +15,13 @@ Checked:
   - the sender refuses a receiver whose certificate does not name the DNS name
     it expects;
   - the role refuses incomplete inputs (no LAN address, an unpinned helper
-    image), and the sink renders one sink per receiver.
+    image), and the sink renders one sink per receiver;
+  - goat-logship's sender tasks (tasks/obs-sink.yml) refuse a receiver
+    without an address and an unpinned helper image, and with no receivers
+    remove the sink file, the helper's configuration and the SVID;
+  - Vector, in the pinned image, loads goat-logship's rendered vector.yaml
+    and the sink file together, as the compose file passes them (`vector
+    validate`).
 
 Run: python3 -m pytest tests/test_obs_log_receiver.py (needs docker, openssl and
 ansible-playbook; skipped without them unless GOAT_TEST_REQUIRE_DOCKER=1).
@@ -135,6 +141,42 @@ class Render(unittest.TestCase):
     def test_off_by_default(self):
         d = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         self.assertFalse(d["obs_log_receiver_enabled"])
+
+    def sender(self, extra):
+        # The role's defaults, then this case's values over them (a later
+        # vars file wins).
+        case = self.tmp / "case.yml"
+        case.write_text(yaml.safe_dump({
+            "site_id": "test-site",
+            "logship_compose_dir": str(self.tmp / "logship"),
+            "logship_obs_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper@sha256:" + "1" * 64,
+            "logship_obs_receivers": [{"addr": "192.0.2.20", "dns_name": "obs-log-receiver.obs-a"}],
+            **extra}))
+        return ansible([{"hosts": "localhost", "gather_facts": False,
+                         "vars_files": [str(LOGSHIP / "defaults/main.yml"), str(case)],
+                         "tasks": [{"ansible.builtin.include_tasks": str(LOGSHIP / "tasks/obs-sink.yml")}]}],
+                       self.tmp)
+
+    def test_the_sender_refuses_a_receiver_without_an_address(self):
+        r = self.sender({"logship_obs_receivers": [{"dns_name": "obs-log-receiver.obs-a"}]})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("addr (the obs host's site LAN IPv4", r.stdout)
+        self.assertIn("Nothing was changed", r.stdout)
+
+    def test_the_sender_refuses_an_unpinned_helper_image(self):
+        r = self.sender({"logship_obs_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper:0.10.1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pinned by digest", r.stdout)
+        self.assertIn("Nothing was changed", r.stdout)
+
+    def test_the_sender_with_no_receivers_removes_its_files(self):
+        d = self.tmp / "logship"
+        (d / "svid").mkdir(parents=True)
+        for f in ("obs-sink.yaml", "spiffe-helper.conf", "svid/logship.key"):
+            (d / f).write_text("x")
+        r = self.sender({"logship_obs_receivers": []})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [])
 
 
 class Stream(unittest.TestCase):
@@ -267,6 +309,34 @@ class Stream(unittest.TestCase):
         m = "olr-" + uuid.uuid4().hex
         self.send("send", m, {"crt_file": None, "key_file": None})
         self.assertNotIn(m, self.received(m, wait=8))
+
+    def test_vector_loads_logship_config_with_the_sink_file(self):
+        t = self.tmp / "logship-render"
+        t.mkdir()
+        recv = [{"addr": "192.0.2.20", "dns_name": "obs-log-receiver.obs-a"},
+                {"addr": "192.0.2.21", "dns_name": "obs-log-receiver.obs-b"}]
+        env = {**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local",
+                            str(LOGSHIP / "tests/render.yml"), "-e", f"out_dir={t}",
+                            "-e", yaml.safe_dump({"logship_obs_receivers": recv,
+                                                  "logship_obs_spiffe_helper_image":
+                                                      "ghcr.io/spiffe/spiffe-helper@sha256:" + "1" * 64},
+                                                 default_flow_style=True).strip()],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        compose = yaml.safe_load((t / "docker-compose.yml").read_text())
+        args = compose["services"]["goat-logship"]["command"]
+        files = [args[i + 1] for i, a in enumerate(args) if a == "--config"]
+        self.assertEqual(files, ["/etc/vector/vector.yaml", "/etc/vector/obs-sink.yaml"])
+        # Environment checks off: the sources' host paths and the receivers
+        # are not here; the configuration, its inputs and TLS files are.
+        v = subprocess.run(["docker", "run", "--rm",
+                            "-v", f"{t}/vector.yaml:/etc/vector/vector.yaml:ro",
+                            "-v", f"{t}/obs-sink.yaml:/etc/vector/obs-sink.yaml:ro",
+                            "-v", f"{self.tmp}/send:/svid:ro",
+                            IMAGE, "validate", "--no-environment", *files],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
 
     def test_the_sender_refuses_a_receiver_with_another_name(self):
         self.run_receiver("wrong")

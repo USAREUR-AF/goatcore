@@ -8,7 +8,7 @@ Vector on Obs A and Obs B listens on the host's site LAN address alone (`obs_log
 |---|---|
 | Receiver: Vector `vector` source with `verify_certificate`, the spiffe-helper that writes its SVID, its SPIRE entry under the host's agent, the OpenObserve sink; refuses without a LAN address, digest-pinned images or the OpenObserve account | built, measured by `tests/test_obs_log_receiver.py` (rendered configuration in the pinned Vector image) |
 | Sender: goat-logship's `templates/vector-obs-sink.yaml.j2`, one sink per entry of `logship_obs_receivers`, verifying the receiver's name | built, measured by the same test |
-| goat-logship reading that file and running its own spiffe-helper | designed |
+| goat-logship reading that file (a second `--config`) and running its own spiffe-helper, its SPIRE entry `goat-logship` under the host's agent (`roles/goat-logship/tasks/obs-sink.yml`), on when `logship_obs_receivers` is set | built, measured by `roles/goat-logship/tests/render.sh` (rendered compose and sink) and the same test (`vector validate` of both files in the pinned image; the sender's refusals) |
 | A host firewall row admitting the receiver's port from the site's machines only | designed (ADR 1326 decision 8, host firewall row) |
 
 The test runs a sender, the receiver and a stand-in OpenObserve: a sender with a site certificate is delivered with basic authentication on the ingest request; a sender with another CA's certificate, or none, is refused by the receiver; a receiver whose certificate names another host is refused by the sender.

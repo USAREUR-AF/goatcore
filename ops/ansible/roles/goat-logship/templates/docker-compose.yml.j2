@@ -30,6 +30,12 @@ services:
     command:
       - --config
       - /etc/vector/vector.yaml
+{% if logship_obs_receivers | length > 0 %}
+      # The sinks to the obs hosts' log receivers (ADR 1331), a second file
+      # Vector merges with the first.
+      - --config
+      - /etc/vector/obs-sink.yaml
+{% endif %}
     environment:
 {% if logship_durable_sink_mode == 's3' %}
       AWS_ACCESS_KEY_ID: "${LOGSHIP_S3_ACCESS_KEY_ID}"
@@ -43,6 +49,11 @@ services:
     volumes:
       - {{ logship_compose_dir }}/vector.yaml:/etc/vector/vector.yaml:ro
       - {{ logship_data_root }}:/var/lib/vector
+{% if logship_obs_receivers | length > 0 %}
+      - {{ logship_compose_dir }}/obs-sink.yaml:/etc/vector/obs-sink.yaml:ro
+      # The SVID, its key and the site bundle the spiffe-helper writes.
+      - {{ logship_obs_svid_dir }}:{{ logship_obs_svid_mount }}:ro
+{% endif %}
 {% if logship_docker_sources_enabled | bool %}
       # The Docker API proxy's unix socket (docker_host in vector.yaml).
       # Read-only: connecting needs no write to the mount.
@@ -85,9 +96,50 @@ services:
 {% endif %}
     networks:
       - goat-logship-net
-{% if logship_docker_sources_enabled | bool %}
+{% if logship_obs_receivers | length > 0 %}
+    # Each sink dials the receiver's DNS name, the name its certificate
+    # carries; it resolves to the obs host's site LAN address.
+    extra_hosts:
+{% for r in logship_obs_receivers %}
+      - "{{ r.dns_name }}:{{ r.addr }}"
+{% endfor %}
+{% endif %}
+{% if logship_docker_sources_enabled | bool or logship_obs_receivers | length > 0 %}
     depends_on:
+{% if logship_docker_sources_enabled | bool %}
       - goat-logship-docker-proxy
+{% endif %}
+{% if logship_obs_receivers | length > 0 %}
+      - goat-logship-spiffe-helper
+{% endif %}
+{% endif %}
+{% if logship_obs_receivers | length > 0 %}
+
+  # Writes goat-logship's SVID from the SPIRE agent's Workload API, and
+  # rewrites it at each rotation (ADR 1331). Runs as the collector's user, so
+  # the 0600 key it writes (spiffe-helper ignores key_file_mode) is Vector's
+  # to read; the directory is that user's alone. No network: it talks only to
+  # the agent's unix socket. The SPIRE entry's selector is this service's
+  # compose label.
+  goat-logship-spiffe-helper:
+    image: {{ logship_obs_spiffe_helper_image }}
+    container_name: goat-logship-spiffe-helper
+    restart: unless-stopped
+    user: "{{ _logship_uid }}:{{ _logship_gid }}"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+    command: ["-config", "/etc/spiffe-helper/helper.conf"]
+    volumes:
+      - {{ logship_obs_spire_socket_dir }}:/run/spire/sockets:ro
+      - {{ logship_compose_dir }}/spiffe-helper.conf:/etc/spiffe-helper/helper.conf:ro
+      - {{ logship_obs_svid_dir }}:/svid
+    deploy:
+      resources:
+        limits: { memory: {{ logship_obs_spiffe_helper_memory_limit }} }
+{% endif %}
+{% if logship_docker_sources_enabled | bool %}
 
   # The only holder of the Docker socket. nginx passes on GET/HEAD for the
   # endpoints docker_logs uses (ping, version, events, container list, inspect,
