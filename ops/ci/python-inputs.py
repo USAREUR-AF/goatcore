@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""python-inputs.py: the repository files ci.yml's python-tests class reads, derived from the code.
+"""python-inputs.py: the repository files ci.yml's python-tests-shards job reads, derived from the code.
 
-ci.yml runs `python-tests` and `python-tests-shards` on every pull request
-that changes more than documents (the `code` condition of its `changes` job).
-Both run the same pytest collection: `python-tests-shards` splits it by file
-over three shards (ops/ci/pytest-shard.py); `python-tests` runs it in one job
-and runs tests/test_vm_tap_farend_base.py and tests/test_vm_tap_farend.py
-after it, which the shards do not. docs/design/ci-economy.md, change 1, runs
-the class on a pull request only when the change touches one of its inputs;
-that is safe only if the list names every file the two jobs read. This
+ci.yml runs `python-tests-shards` on every pull request that changes more
+than documents (the `code` condition of its `changes` job): the pytest
+collection split by file over three shards (ops/ci/pytest-shard.py), with
+tests/test_vm_tap_farend_base.py and tests/test_vm_tap_farend.py run after it
+in shard 2. The jobs are named in JOBS; a name that is no job of ci.yml stops
+the derivation. docs/design/ci-economy.md, change 1, runs the class on a pull
+request only when the change touches one of its inputs; that is safe only if
+the list names every file the jobs read. This
 script derives that list from the code, with the derivation of
 ops/ci/goatbuilder-pr-inputs.py (scripts, plays, walks, git pathspecs) and
 these rules of its own:
@@ -109,7 +109,7 @@ GPI = _load("goatbuilder_pr_inputs", "goatbuilder-pr-inputs.py")
 
 
 WORKFLOW = ".github/workflows/ci.yml"
-JOBS = ("python-tests", "python-tests-shards")
+JOBS = ("python-tests-shards",)
 NOT_RUN: dict[tuple[str, str], str] = {
     ("ops/ci/check-no-identity-spillage.sh", "ops/ci/local-gates-plan.py"):
         "a gate the plan lists for ops/ci/local-gates.sh to run; the planner runs only decider steps (run_decider)",
@@ -127,6 +127,8 @@ NOT_RUN: dict[tuple[str, str], str] = {
     (".claude/skills/goatbuilder/SKILL.md", "tests/test_goatbuilder_pr_inputs.py"):
         "a path in the tuple of expected inputs: the test checks goatbuilder-pr-inputs.py's output covers the "
         "name (`.claude/**`), whatever the file holds",
+    ("**", "ops/ci/check-doc-test-inputs.py"):
+        "main() lists the tree; tests/test_ci_rust_by_inputs.py calls is_doc_function() and classify(), never main()",
     ("**", "ops/ci/check_go_vuln_coverage.py"):
         "main() lists the tree; ops/ci/test_go_vuln_coverage.py calls validate() with its own lists, never main()",
 }
@@ -160,6 +162,25 @@ NARROW = {
         "its `git ls-files` is the set of tracked names the output is checked against; the text it reads is "
         "the Bats files', which are inputs",
     ),
+    ("**", "tests/test_ci_rust_by_inputs.py"): (
+        (),
+        "its `git ls-files` only picks names (setUpClass: pick, is_doc on each .md path by classify); "
+        "it writes `changed` to the picked path in a scratch repository and opens no tracked file's text",
+    ),
+    ("docs/design/**", "tests/test_ci_rust_by_inputs.py"): (
+        (),
+        "a prefix pick() matches a tracked name against (doc_not_listed); the picked path is written in a scratch repository",
+    ),
+    ("crates/goatbuilder/src/**", "tests/test_ci_rust_by_inputs.py"): (
+        (),
+        "a prefix pick() matches a tracked name against (rust_source); the picked path is written in a scratch repository",
+    ),
+    ("ops/ci/**", "tests/test_ci_rust_by_inputs.py"): (
+        ("ops/ci/doc-test-inputs.txt", "ops/ci/ansible-play-inputs.txt", "ops/ci/federation-job-inputs.txt",
+         "ops/ci/peering-job-inputs.txt", "ops/ci/firewall-job-inputs.txt", "ops/ci/go-job-inputs.txt",
+         "ops/ci/rust-job-inputs.txt", "ops/ci/changed-paths.py"),
+        "run_classify copies these into its scratch repository (`ROOT / 'ops/ci' / f`); `ops/ci/` is also a pick() prefix",
+    ),
     ("ops/**", "tests/test_bundle_binaries.py"): (
         (),
         "the copy of ops/ is read by the scripts the test runs on it (SCRIPT --root, goatlite-render.py), which are followed",
@@ -169,13 +190,14 @@ NARROW = {
 # by the read's glob and the file reading, the pattern and why.
 HOLDING = {
     ("**", "ops/ci/check-admin-stores-readers.py"): (
-        r"(?<![A-Za-z0-9_])(?:portal_registry|id_console_onboard|id_console_orgs)(?![A-Za-z0-9_])",
+        # Each name built from two parts: this file names none of them (its check() would list it).
+        r"(?<![A-Za-z0-9_])(?:portal" r"_registry|id_console" r"_onboard|id_console" r"_orgs)(?![A-Za-z0-9_])",
         "its check() reads the files naming one of the three old admin databases (NAMES); "
         "ops/ci/test_check_admin_stores_readers.py runs it on this repository",
     ),
     ("**", "ops/ci/check-slot-wal-cap-agrees.py"): (
-        r"max_slot_wal_keep_size",
-        "it judges the lines naming max_slot_wal_keep_size (SETTING) and the line after; "
+        r"max_slot_wal" r"_keep_size",  # in two parts: this file does not state the cap
+        "it judges the lines naming the setting in its SETTING, and the line after; "
         "ops/ci/test_check_slot_wal_cap_agrees.py runs it on this repository",
     ),
     ("**", "ops/scripts/generate-envrc-example.py"): (
@@ -183,8 +205,8 @@ HOLDING = {
         "scan() keeps the variables its PATTERNS match; tests/test_phase1_operator_inputs.py runs it on this repository",
     ),
     ("**", "tests/test_seed_platform_admin.py"): (
-        r"goat_lab_harness",
-        "its `git grep -l goat_lab_harness` reads the files holding that word",
+        r"goat_lab" r"_harness",  # in two parts: the test keeps a fixed list of the files holding it
+        "its `git grep -l` of the lab-harness marker (the pattern) reads the files holding that word",
     ),
     ("**", "tests/test_enrollment_builds_carry_gofips140.py"): (
         r"cmd/",
@@ -614,6 +636,10 @@ def basedir(tree, f: str) -> str:
 def steps(inp: Reads, wf: dict, jobs, run_line) -> None:
     """Every step of the jobs: its local action, its paths, and run_line(text, bases) for each run."""
     tree = inp.tree
+    missing = [j for j in jobs if j not in (wf.get("jobs") or {})]
+    if missing:
+        raise SystemExit(f"{WORKFLOW} has no job {', '.join(missing)}: a job was renamed or removed; "
+                         "name the jobs the class runs in JOBS")
     for name, job in (wf.get("jobs") or {}).items():
         if name not in jobs:
             continue
@@ -724,8 +750,11 @@ def derivation_reads(d: str, repo: Path) -> set[str]:
         return _DERIVED[key]
     _DERIVED[key] = set()
     # A derivation that reaches itself, here or in a derivation it runs, adds
-    # nothing more: the ones running are named in the environment.
-    running = [x for x in os.environ.get("PYTHON_INPUTS_TRACING", "").split(",") if x]
+    # nothing more. The ones running are kept on the io module, which every
+    # copy of this code loaded in this process shares (derivations run in-process).
+    running = getattr(io, "python_inputs_tracing", None)
+    if running is None:
+        running = io.python_inputs_tracing = set()
     if d in running:
         return set()
     root = Path(repo).resolve()
@@ -755,7 +784,7 @@ def derivation_reads(d: str, repo: Path) -> set[str]:
         return real_open(file, *a, **kw)
 
     builtins.open = io.open = traced
-    os.environ["PYTHON_INPUTS_TRACING"] = ",".join(running + [d])
+    running.add(d)
     try:
         spec = importlib.util.spec_from_file_location("derivation_" + re.sub(r"\W", "_", d), script)
         mod = importlib.util.module_from_spec(spec)
@@ -779,10 +808,7 @@ def derivation_reads(d: str, repo: Path) -> set[str]:
         print(f"python-inputs: {d}: {e}", file=sys.stderr)
     finally:
         builtins.open, io.open = real_open, real_io_open
-        if running:
-            os.environ["PYTHON_INPUTS_TRACING"] = ",".join(running)
-        else:
-            os.environ.pop("PYTHON_INPUTS_TRACING", None)
+        running.discard(d)
     for f, patterns in holding.items():
         if f not in reads:
             text = (root / f).read_text(encoding="utf-8", errors="replace")

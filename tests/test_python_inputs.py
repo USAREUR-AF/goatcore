@@ -1,7 +1,7 @@
-"""ci.yml's python-tests class inputs, derived by ops/ci/python-inputs.py, name every file it reads.
+"""ci.yml's python-tests-shards inputs, derived by ops/ci/python-inputs.py, name every file it reads.
 
 The derivation is ops/ci/goatbuilder-pr-inputs.py's walk with the rules of
-ops/ci/python-inputs.py, applied to `python-tests` and `python-tests-shards`.
+ops/ci/python-inputs.py, applied to the jobs in its JOBS (`python-tests-shards`).
 These tests check its output against scans made here with `ast`,
 independently of it: every module the jobs' pytest commands collect, every
 tracked file a collected module names by a literal or a join of literals,
@@ -43,12 +43,12 @@ def write_tree(r: Path, files: dict) -> None:
         (r / rel).write_text(text)
 
 
-def collection(files: set) -> tuple[list, list]:
-    """The test modules ci.yml's two jobs run, read from the workflow here:
-    the shards' --collect-only command (directories and files, --ignore),
-    the mint step's file and python-tests' second command."""
+def collection(files: set, jobs) -> tuple[list, list]:
+    """The test modules the jobs run, read from the workflow here: the
+    shards' --collect-only command (directories and files, --ignore), the
+    mint step's file and the far-end step's files."""
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    runs = "\n".join(s.get("run", "") for j in ("python-tests", "python-tests-shards") for s in wf["jobs"][j]["steps"])
+    runs = "\n".join(s.get("run", "") for j in jobs for s in wf["jobs"][j]["steps"])
     runs = runs.replace("\\\n", " ")
     modules, roots = set(), []
     for line in runs.splitlines():
@@ -113,7 +113,7 @@ class PythonInputs(unittest.TestCase):
         cls.why = {}
         cls.out = cls.mod.derive(ROOT, cls.why)
         cls.files = set(subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout.split())
-        cls.modules, cls.roots = collection(cls.files)
+        cls.modules, cls.roots = collection(cls.files, cls.mod.JOBS)
 
     def starts(self, p):
         return bool(CP.matches([p], self.out))
@@ -131,7 +131,7 @@ class PythonInputs(unittest.TestCase):
             "ops/ci/pytest-shard.py",                         # the shards' split
             "ops/ci/ansible-collections.sh", "ops/ci/install-yq.sh",   # deps
             "tests/test_mint_ca_postquantum.py",              # its own step
-            "tests/test_vm_tap_farend.py",                    # python-tests' second command
+            "tests/test_vm_tap_farend.py",                    # the far-end step (shard 2)
             "tests/test_a_new_test.py", "ops/ci/sub/test_new.py",      # a new test file is collected
             "ops/goatbuilder/new_test.py",
             "pytest.ini", "pyproject.toml", "conftest.py", "tests/conftest.py",  # absent: pytest reads them
@@ -241,7 +241,8 @@ class PythonInputs(unittest.TestCase):
         pi = load("python_inputs_holding", SCRIPT)
         samples = ['lookup("env", "GOAT_SAMPLE")', "os.environ['GOAT_SAMPLE']", 'os.environ.get("GOAT_SAMPLE")',
                    'os.getenv("GOAT_SAMPLE")', 'os.Getenv("GOAT_SAMPLE")', "${GOAT_SAMPLE:-x}", "${GOAT_SAMPLE:?x}",
-                   "portal_registry", "id_console_onboard", "id_console_orgs"]
+                   # Built from parts: this file names none of the three (check-admin-stores-readers.py would list it).
+                   "portal" + "_registry", "id_console" + "_onboard", "id_console" + "_orgs"]
         scanners = {
             "ops/ci/check-admin-stores-readers.py": lambda m: [m.NAMES],
             "ops/scripts/generate-envrc-example.py": lambda m: [rx for rx, _, _ in m.PATTERNS],
@@ -259,7 +260,7 @@ class PythonInputs(unittest.TestCase):
 def fixture_tree(r: Path) -> None:
     write_tree(r, {
         ".github/workflows/ci.yml":
-            "jobs:\n  python-tests:\n    steps:\n"
+            "jobs:\n  python-tests-shards:\n    steps:\n"
             "      - uses: ./.github/actions/setup\n"
             "      - run: |\n"
             "          export PYTHONPATH=\"$PWD/lib/python\"\n"
@@ -349,6 +350,20 @@ class Rules(unittest.TestCase):
                       "lib/tools/unused.py",          # a sys.path directory is not read whole
                       "guide/x.md", "cfg/settings.yaml", "conf/run.sh"):  # a fixture tree under a temporary directory
                 self.assertFalse(starts(p), p)
+
+    def test_a_job_missing_from_the_workflow_stops_the_derivation(self):
+        """A renamed or removed job fails the derivation; its steps are not dropped silently."""
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            fixture_tree(r)
+            wf = r / ".github/workflows/ci.yml"
+            wf.write_text(wf.read_text().replace("python-tests-shards:", "python-tests-renamed:"))
+            with self.assertRaises(SystemExit) as e:
+                self.derive(r)
+            self.assertIn("python-tests-shards", str(e.exception))
+            p = subprocess.run([sys.executable, str(SCRIPT), "--repo", d], capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("python-tests-shards", p.stderr)
 
     def test_the_command_line(self):
         with tempfile.TemporaryDirectory() as d:

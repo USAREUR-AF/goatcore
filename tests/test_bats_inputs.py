@@ -208,6 +208,16 @@ class Rules(unittest.TestCase):
             self.assertTrue(CP.matches(["tests/sub/b.bats"], out))
             self.assertTrue(CP.matches(["ops/sub-only.sh"], out))
 
+    def test_a_job_missing_from_the_workflow_stops_the_derivation(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            fixture_tree(r)
+            wf = r / ".github/workflows/ci.yml"
+            wf.write_text(wf.read_text().replace("bats-bash32:", "bats-renamed:"))
+            with self.assertRaises(SystemExit) as e:
+                self.derive(r)
+            self.assertIn("bats-bash32", str(e.exception))
+
     def test_the_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             fixture_tree(Path(d))
