@@ -45,7 +45,6 @@ rustls = { version = "=0.23.43", default-features = false, features = ["std", "f
 aws-lc-rs = { version = "=1.17.1", features = ["fips"] }
 aws-lc-fips-sys = "=0.13.11"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
-rustls-pki-types = "1"
 
 # rustls 0.23.43 with the upstream fixes for RUSTSEC-2026-0285 and
 # RUSTSEC-2026-0349 backported, and rustls-webpki 0.103.13 with the upstream
