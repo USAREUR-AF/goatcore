@@ -21,8 +21,10 @@ path under ops/, .github/, crates/, scripts/, signal-server/, tests/ or tools/ e
 `cd dir && ./x` or `working-directory:`, a script with no extension, `python -m module`, and a script
 called by another script (those callees are owned by hand in CODEOWNERS).
 
-Those same jobs must check out with `persist-credentials: false`, so the job's token is not left in
-.git/config for every later step to read; a step that pushes is given the token itself.
+Every job in every workflow that holds a write scope (or runs under pull_request_target, workflow_run or
+workflow_call, with its caller's or the base repository's token) must check out with
+`persist-credentials: false`, so the job's token is not left in .git/config for every later step to read;
+a step that pushes is given the token itself. This rule covers every workflow, owned or not.
 
 A new workflow that gains one of these, or an existing one that does, therefore fails until CODEOWNERS
 names it, and the CODEOWNERS change itself needs a code owner's review. It also fails on a CODEOWNERS
@@ -129,11 +131,6 @@ def job_texts(text: str) -> list[str]:
     return out
 
 
-# Workflows whose write-scoped checkouts move to persist-credentials: false in a later change. Shrink-only:
-# delete a line when its workflow is fixed; a fixed workflow still listed fails the check.
-PERSIST_PENDING = {".github/workflows/postgres-spock.yml"}
-
-
 def persisted_checkouts(text: str) -> list[str]:
     """Jobs that hold a write scope (or every job under pull_request_target or workflow_run) and check
     out with the token left in .git/config: actions/checkout without `persist-credentials: false`."""
@@ -195,16 +192,11 @@ def check(repo: Path) -> list[str]:
     tracked = {p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts}
     for p in wf:
         rel = p.relative_to(repo).as_posix()
-        if rel not in owned:
-            continue
-        persisted = persisted_checkouts(p.read_text(errors="replace"))
-        if rel in PERSIST_PENDING:
-            if not persisted:
-                problems.append(f"{rel}: no longer persists checkout credentials; remove it from PERSIST_PENDING")
-            persisted = []
-        for job in persisted:
+        for job in persisted_checkouts(p.read_text(errors="replace")):
             problems.append(f"{rel}: job {job} holds a write scope and checks out with persisted credentials; "
                             "set `persist-credentials: false` and pass the token to the step that pushes")
+        if rel not in owned:
+            continue
         for f in runs_unowned(repo, p.read_text(errors="replace"), pats, tracked):
             problems.append(f"{rel}: a job that holds a secret or a write scope runs /{f}, which CODEOWNERS "
                             "does not own; add it to CODEOWNERS")
@@ -243,16 +235,21 @@ def self_test() -> int:
             "jobs:\n  w:\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@abc\n"
             "  ok:\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@abc\n"
             "        with:\n          persist-credentials: false\n")
+        (t / ".github/workflows/un.yml").write_text(
+            "jobs:\n  u:\n    permissions:\n      issues: write\n    steps:\n      - uses: actions/checkout@abc\n")
+        (t / ".github/workflows/_c.yml").write_text(
+            "on:\n  workflow_call:\njobs:\n  k:\n    steps:\n      - uses: actions/checkout@abc\n")
         (t / "CODEOWNERS").write_text("/.github/workflows/pub.yml @o\n/.github/workflows/gone.yml @o\n"
                                       "/.github/workflows/prt.yml @o\n/.github/workflows/act.yml @o\n"
                                       "/.github/workflows/_x.yml @o\n/.github/workflows/co.yml @o\n")
         got = check(t)
-        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh", "ops/scan.sh", "/ops/x/act", "/ops/edge.sh", "job w "]
-        if len(got) != 8 or not all(any(w in g for g in got) for w in want) or any(
+        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh", "ops/scan.sh", "/ops/x/act", "/ops/edge.sh", "job w ",
+                "un.yml: job u ", "_c.yml: job k "]
+        if len(got) != 10 or not all(any(w in g for g in got) for w in want) or any(
                 "plain" in g or "tok.yml" in g or "lint.sh" in g or "job ok " in g for g in got):
-            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml, ops/build.sh, ops/scan.sh, ops/x/act, ops/edge.sh and co.yml job w only, got:", got)
+            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml, ops/build.sh, ops/scan.sh, ops/x/act, ops/edge.sh, co.yml job w, unowned un.yml job u and unowned callee _c.yml job k only, got:", got)
             return 1
-    print("[self-test ok] an unowned sensitive workflow, an unowned script a write-scoped job runs, persisted checkout credentials and a stale line are refused")
+    print("[self-test ok] an unowned sensitive workflow, an unowned script a write-scoped job runs, persisted checkout credentials in any write-scoped job, owned or not, and a stale line are refused")
     return 0
 
 
