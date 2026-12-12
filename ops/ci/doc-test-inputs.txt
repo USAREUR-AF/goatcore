@@ -27,3 +27,4 @@ docs/operations/goatbuilder-first-run.md
 docs/operations/goatnet-standup.md
 docs/operations/host-site-node-credentialing.md
 docs/operations/sovereign-federation-runbook.md
+ops/release/works-with.md
