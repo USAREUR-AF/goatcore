@@ -32,11 +32,14 @@
 
 #![allow(missing_docs)]
 
+mod ready_gate;
+
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -162,6 +165,13 @@ impl Relay {
         // path it reports (ws_ktls.rs prints one of two lines at start).
         let tls_mode = Arc::new(Mutex::new("unreported".to_string()));
         let stderr = child.stderr.take().expect("relay stderr");
+        // From here on the relay is owned by `Relay`, whose Drop kills it,
+        // so a panic below or in a run does not leave it running.
+        let mut relay = Relay {
+            child,
+            addr,
+            tls_mode: Arc::clone(&tls_mode),
+        };
         let mode = Arc::clone(&tls_mode);
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -174,7 +184,7 @@ impl Relay {
         });
         let deadline = Instant::now() + Duration::from_secs(15);
         while TcpStream::connect(addr).is_err() {
-            if let Some(status) = child.try_wait().expect("relay status") {
+            if let Some(status) = relay.child.try_wait().expect("relay status") {
                 panic!("goat-relay exited before listening: {status}");
             }
             assert!(
@@ -183,11 +193,7 @@ impl Relay {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        Relay {
-            child,
-            addr,
-            tls_mode,
-        }
+        relay
     }
 
     /// Peak resident set in KiB, from `/proc/<pid>/status`; `None` where
@@ -199,8 +205,10 @@ impl Relay {
             .find_map(|l| l.strip_prefix("VmHWM:"))
             .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
     }
+}
 
-    fn stop(mut self) {
+impl Drop for Relay {
+    fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -246,8 +254,9 @@ struct Window {
 }
 
 /// One flow on its own thread and its own current-thread runtime, as the
-/// relay's shards are: connect and authenticate both peers, wait for every
-/// flow to be ready, then send and count until the window closes.
+/// relay's shards are: connect and authenticate both peers, report ready,
+/// wait to be released with every other flow, then send and count until the
+/// window closes.
 #[allow(clippy::too_many_arguments)]
 fn run_flow(
     addr: SocketAddr,
@@ -255,7 +264,8 @@ fn run_flow(
     secret: String,
     index: u16,
     payload_bytes: usize,
-    ready: Arc<Barrier>,
+    ready: Sender<()>,
+    go: Arc<Barrier>,
     window: Arc<Mutex<Option<Window>>>,
     received: Arc<AtomicU64>,
 ) {
@@ -273,7 +283,8 @@ fn run_flow(
         )
         .await;
         let sender = connect(addr, tls, auth_frame(secret.as_bytes(), sender_id)).await;
-        ready.wait();
+        ready.send(()).expect("the run waits for every flow");
+        go.wait();
         let (open, close) = {
             let w = window.lock().unwrap();
             let w = w.as_ref().expect("window set before the barrier releases");
@@ -331,36 +342,42 @@ fn one_run(
     flows: usize,
 ) -> (f64, Option<u64>, String) {
     let relay = Relay::start(dir, secret, cfg.shards);
-    let ready = Arc::new(Barrier::new(flows + 1));
+    let (ready, ready_rx) = channel();
+    let go = Arc::new(Barrier::new(flows + 1));
     let window = Arc::new(Mutex::new(None));
     let received = Arc::new(AtomicU64::new(0));
     let threads: Vec<_> = (0..flows)
         .map(|i| {
             let (tls, secret) = (Arc::clone(tls), secret.to_string());
-            let (ready, window, received) = (
-                Arc::clone(&ready),
+            let (ready, go, window, received) = (
+                ready.clone(),
+                Arc::clone(&go),
                 Arc::clone(&window),
                 Arc::clone(&received),
             );
             let (addr, payload) = (relay.addr, cfg.payload_bytes);
             std::thread::spawn(move || {
                 run_flow(
-                    addr, tls, secret, i as u16, payload, ready, window, received,
+                    addr, tls, secret, i as u16, payload, ready, go, window, received,
                 )
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
+    drop(ready);
+    let mut threads = threads;
+    // A flow that panics while connecting fails the run here, at once.
+    ready_gate::wait_ready(&ready_rx, &mut threads, flows);
     // Every flow is connected; set the window, then release them together.
     let open = Instant::now() + Duration::from_secs(cfg.warmup_seconds);
     let close = open + Duration::from_secs(cfg.seconds);
     *window.lock().unwrap() = Some(Window { open, close });
-    ready.wait();
+    go.wait();
     for t in threads {
         t.join().expect("flow thread");
     }
     let peak = relay.peak_rss_kib();
     let tls_mode = relay.tls_mode.lock().unwrap().clone();
-    relay.stop();
+    drop(relay);
     let mbit = received.load(Ordering::Relaxed) as f64 * 8.0 / 1e6 / cfg.seconds as f64;
     (mbit, peak, tls_mode)
 }
