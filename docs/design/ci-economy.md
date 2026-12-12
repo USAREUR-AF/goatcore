@@ -18,7 +18,7 @@ Heavy suites stay on pull requests rather than moving into the queue: a failure 
 
 ## Measured
 
-`ci-minutes.py` (pull request #2608) over the sample of its newest baseline, `baseline-2026-12-11-to-2026-12-12.md`: 40 of the 93 pull requests merged from 11 December 2026 to 08:17Z on 12 December, when the list was read, one from the middle of each of 40 equal slices by merge time (#3084 to #3468, merged from 00:11Z on 11 December to 08:17Z on 12 December). `ci-result` took `rust-build`, `rust-test` and `python-tests-shards` for all of them (#3135, #3139, #3288). Runner-minutes per merged pull request:
+`ci-minutes.py` (pull request #2608) over the sample of its newest baseline, `baseline-2026-12-11-to-2026-12-12.md`: 40 of the 93 pull requests merged from 11 December 2026 to 08:17Z on 12 December, when the list was read, one from the middle of each of 40 equal slices by merge time; the first sampled merged at 00:11Z on 11 December and the last at 08:17Z on 12 December. `ci-result` took `rust-build`, `rust-test` and `python-tests-shards` for all of them (#3135, #3139, #3288). Runner-minutes per merged pull request:
 
 | Trigger | Median | Mean |
 |---|---:|---:|
@@ -28,7 +28,7 @@ Heavy suites stay on pull requests rather than moving into the queue: a failure 
 | `schedule`, shared over the window's merged pull requests | 88 | 88 |
 | Total | 1,007 | 1,162 |
 
-Six of the forty change only documents. A pull request cost 53 to 4,765 minutes and had 2.1 heads on average.
+Six of the forty change only documents. A pull request cost 141 to 4,853 minutes with its 88-minute share of the scheduled runs, and had 2.1 heads on average.
 
 Mean minutes per pull request, largest workflows:
 
@@ -65,4 +65,4 @@ That is 112 fewer minutes per merged pull request, 10%, most of it change 1: the
 
 ## Order
 
-`ci.yml` and `ansible-syntax-check.yml` are also changed by open pull request #2569, and `ci.yml` by #3311; changes 1 to 3 follow them. Each change is measured with `ci-minutes.py` on the next 20 merged pull requests.
+`ci.yml` and `ansible-syntax-check.yml` are also changed by open pull request #2569, and `ci.yml` by #3311; changes 1 to 3 follow them. Each change is measured with `ci-minutes.py` on 40 pull requests merged after it, sampled as this baseline is, and compared with it.
