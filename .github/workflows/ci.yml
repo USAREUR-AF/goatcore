@@ -233,7 +233,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.0
-          components: rustfmt, clippy
       # Saved from main only: a pull request's or the queue's copy (1.07 GB)
       # is visible to that ref alone and pushes main's out of the 10 GB
       # budget. actions-cache.yml rebuilds main's copy nightly when it is
