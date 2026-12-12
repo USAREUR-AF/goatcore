@@ -111,6 +111,19 @@ A load-bearing decision — one a later contributor would need to know the reaso
 
 Reviewers look for: the change does what its subject says and nothing else; the gates pass; the design document moved with the code; status words are honest; no identifier of a real deployment (an address, a hostname, a key, a person) entered the tree. Review comments are about the change, not the author.
 
+## Changes written by agents
+
+A change written by an AI agent has four roles ([ADR 1334](docs/adr/1334-a-change-written-by-an-agent-is-authored-under-the-agents-own-identity-and-approved-by-a-human-code-owner.md)):
+
+| Role | Who |
+|---|---|
+| Author | the agent, under the organization's agent GitHub App, never a person's account |
+| Automated review | CodeQL code scanning |
+| Automated review | CodeRabbit, on public repositories; an in-house reviewer on repositories that hold unpublished security fixes |
+| Approver | a human code owner from the owners team |
+
+Only the human approval counts. Before you ask for it, fix or answer every CodeQL and CodeRabbit finding in the pull request. An answer says why the finding does not apply or where it is handled.
+
 ## Outside contributions
 
 A required check, `contributor-trust`, asks who wrote each pull request ([ADR 1221](docs/adr/1221-outside-contributions-need-a-known-author-or-a-recorded-security-review.md)):
