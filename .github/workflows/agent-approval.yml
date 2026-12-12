@@ -1,0 +1,59 @@
+name: agent-approval
+
+# ADR 1334: on a pull request the agent App opened, an approval at the head
+# must come from a member of the approver team, and on a path CODEOWNERS lists
+# from a member who is not an author or committer of its commits. The check is
+# .github/agent-approval/check.py; it reads the pull request, its reviews,
+# commits and files, and the team's members from the API, and CODEOWNERS from
+# the base branch. It never checks out or runs pull-request code.
+#
+# Configuration: repository variables AGENT_APP_LOGIN and AGENT_APPROVER_TEAM,
+# and the secret AGENT_APPROVAL_TOKEN, a token that holds read:org. Without
+# them the check fails closed and names what to supply. A pull request not
+# opened by the App is decided from the event alone and passes.
+#
+# Under pull_request_review GitHub runs this file as the pull request has it.
+# The App holds no workflows permission, and this file is a CODEOWNERS path,
+# so a change to it on the App's pull request needs a second approver.
+
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] runs this file and its script from the base branch; never checks out or runs pull-request code (W4)
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-approval:
+    name: agent-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: check out the base branch (the check as merged)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          sparse-checkout: |
+            .github/agent-approval
+            CODEOWNERS
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          AGENT_APP_LOGIN: ${{ vars.AGENT_APP_LOGIN }}
+          AGENT_APPROVER_TEAM: ${{ vars.AGENT_APPROVER_TEAM }}
+          AGENT_APPROVAL_TOKEN: ${{ secrets.AGENT_APPROVAL_TOKEN }}
+        run: python3 .github/agent-approval/check.py

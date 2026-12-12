@@ -66,6 +66,8 @@
 /.github/workflows/_release-binary.yml                      @USAREUR-AF/goat-owners
 /.github/workflows/admit-audit-image.yml                    @USAREUR-AF/goat-owners
 /.github/workflows/agent-references.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/agent-approval.yml                       @USAREUR-AF/goat-owners
+/.github/agent-approval/                                    @USAREUR-AF/goat-owners
 /.github/workflows/ansible-collections.yml                  @USAREUR-AF/goat-owners
 /.github/workflows/commit-identity.yml                      @USAREUR-AF/goat-owners
 /.github/workflows/consistency-console-image.yml            @USAREUR-AF/goat-owners
