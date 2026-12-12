@@ -405,7 +405,7 @@ jobs:
           for gm in $(git ls-files '*go.mod' | sed 's|/go.mod||'); do
             echo "== $gm"
             ( cd "$gm" && go build ./... && go vet ./... && go mod verify ) || rc=1
-            # These tests link the Rust library; its own crate is tested in rust-test.
+            # These tests link the Rust library; the SDK is its own workspace, tested by grant-crypto.yml.
             [ "$gm" = ops/grant-crypto/sdk/bindings/go ] && continue
             ( cd "$gm" && go test ./... ) || rc=1
           done
