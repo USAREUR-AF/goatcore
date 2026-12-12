@@ -2,11 +2,12 @@
 
 **Status: WIP.** The sender and the monitor are built and run on one goatnet with synthetic data only. The TCP transport, the
 synthetic-only guard, fixed per-feed source ports, the ansible role (`ops/ansible/simple-bn.yml`) and the egress relay
-(`--input relay`), the fabric input (`--input fabric`), encryption stage 1 (WireGuard interface, key and peer) and stage 2
-with IPsec are built. The pseudo boundary node is designed, not built. Each link is declared outbound, inbound or both;
-both directions are built, and the inbound direction (§2a) runs with synthetic data only. The gate that lifts WIP: one
-non-synthetic feed leaves through an encrypted stage and the monitor shows it for seven days without a gap. Decision
-records: [ADR 1253](../adr/1253-simple-boundary-node-pseudo-boundary-node-and-one-boundary-monitor.md),
+(`--input relay`), the fabric input (`--input fabric`), encryption stage 1 (WireGuard interface, key, peer and the peer's
+optional preshared key) and stage 2 with IPsec, with its hybrid ML-KEM key exchange on Ubuntu 26.04, are built. The pseudo
+boundary node is designed, not built. Each link is declared outbound, inbound or both; both directions are built, and the
+inbound direction (§2a) runs with synthetic data only. The gate that lifts WIP: one non-synthetic feed leaves through an
+encrypted stage and the monitor shows it for seven days without a gap. Decision records:
+[ADR 1253](../adr/1253-simple-boundary-node-pseudo-boundary-node-and-one-boundary-monitor.md),
 [ADR 1263](../adr/1263-simple-boundary-node-partner-ipsec-gateway-fails-closed-and-real-data-needs-a-validated-module.md) for
 stage 2 with IPsec and which stage may carry real data, and
 [ADR 1327](../adr/1327-a-simple-boundary-nodes-link-is-declared-outbound-inbound-or-both-and-inbound-messages-enter-under-the-outside-systems-own-slot.md)
@@ -238,8 +239,8 @@ stage it may use depends on who the receiver is ([ADR 1263](../adr/1263-simple-b
 | Stage | Transport | Real data allowed | Status |
 |---|---|---|---|
 | 0 | plain UDP to the receiver's public address | never: integration testing with synthetic data only (SIM bit set) | built |
-| 1 | a point-to-point WireGuard tunnel from the simple-bn to the receiver, separate from NetBird | between goatnets of our own sovereign; to an outside receiver only where an authorizing official has accepted it for that interconnection | built: interface and key, and the peer when `wireguard.peer` is declared (`simple-bn-wg-prepare.yml`) |
-| 2 | the receiver's own protected transport; built for an IPsec gateway (IKEv2, strongSwan `swanctl`) | to a receiver outside our organization, with strongSwan's cryptography from a CMVP-validated module | IPsec built and measured against a live route-based gateway, as responder behind NAT (§8a); the validated module is not yet on the boundary-host image; other transports designed, per case |
+| 1 | a point-to-point WireGuard tunnel from the simple-bn to the receiver, separate from NetBird | between goatnets of our own sovereign; to an outside receiver only where an authorizing official has accepted it for that interconnection | built: interface and key, the peer when `wireguard.peer` is declared, and the peer's preshared key when `wireguard.peer.psk_env` is declared (`simple-bn-wg-prepare.yml`) |
+| 2 | the receiver's own protected transport; built for an IPsec gateway (IKEv2, strongSwan `swanctl`) | to a receiver outside our organization, with strongSwan's cryptography from a CMVP-validated module | IPsec built and measured against a live route-based gateway, as responder behind NAT (§8a); the hybrid ML-KEM key exchange (`encryption.ipsec.hybrid`) built on Ubuntu 26.04 and negotiated in CI; the validated module is not yet on the boundary-host image; other transports designed, per case |
 
 **Which stage carries real data.** WireGuard's primitives (ChaCha20-Poly1305, Curve25519, BLAKE2s) are not on the FIPS
 Approved list, and the system's WireGuard waiver excludes traffic across an organizational boundary. Real data to a
@@ -271,6 +272,15 @@ deployment step that follows goatbuilder 1.0.
   or a call that reads the key back. Neither side ever holds the other's private key. Our public key, the receiver's
   public key, the receiver's tunnel endpoint and the tunnel addresses are recorded in the private overlay. Our private key
   lives only on the simple-bn host, never on disk elsewhere ([ADR 1186](../adr/1186-credentials-at-rest-are-references-only.md)).
+- **Preshared key (optional).** `wireguard.peer.psk_env` names the env var holding a WireGuard preshared key for the one
+  peer. WireGuard mixes it into every handshake, so a recorded session stays secret against a future quantum computer
+  for as long as the key does. Generate it with `wg genpsk` straight into the secret store and give it to the receiver
+  by a one-time link; it is resolved by `with-secrets`, refused unless it is a 44-character WireGuard key (the error
+  names the variable, never the value), written only to `/etc/goat-peering-wg/<interface>.psk` (mode 600, root) by a
+  `no_log` task and piped to `wg set ... preshared-key`, never put on a command line or printed. To rotate it, change
+  the value in the store with the receiver and re-run `simple-bn-wg-prepare.yml`: a changed key restarts the link.
+  Without `psk_env` the peer has no preshared key, and one set earlier is removed. The federation boundary node, which
+  shares `goat-peering-wg`, sets none.
 - **Addressing.** The tunnel carries only the receiver's port (`AllowedIPs` = the receiver's tunnel address /32). The
   sender's destination changes from the public address to the tunnel address. Nothing else in the sender changes.
 - **What the receiver gets.** A one-page instruction sheet: our public key, our public endpoint, the tunnel addresses and
@@ -352,7 +362,33 @@ receiver's transport presents. For an IPsec gateway the role builds it from `enc
   or the addresses in `encryption.ipsec.remote_ts_env`. The role refuses a gateway address that lies inside it: the
   tunnel carries traffic to an address behind the gateway, never to the gateway itself.
 - **Proposals.** Default IKE `aes256gcm16-prfsha384-ecp384`, ESP `aes256gcm16-ecp384`; a receiver's gateway may need
-  others, set in the declaration. An initiator's lifetimes are strongSwan's defaults unless `ike_rekey_time`,
+  others, set in the declaration.
+- **Hybrid post-quantum key exchange (built).** `encryption.ipsec.hybrid` adds ML-KEM as IKEv2's first additional key
+  exchange (RFC 9370) after each proposal's classical one, so the keys hold if either exchange holds.
+
+  | `hybrid` | Proposals rendered | Use |
+  |---|---|---|
+  | `off` (default) | as declared | a host where the hybrid is not available |
+  | `preferred` | each proposal with `-ke1_<kem>`, then every declared proposal | a receiver whose gateway may not have RFC 9370: it picks a classical proposal |
+  | `required` | each proposal that names a key exchange carries `-ke1_<kem>` | our own receivers, and a receiver that negotiates it |
+
+  `hybrid_kem` is `mlkem768` (default) or `mlkem1024`. `preferred` sends the hybrid and the classical proposals as
+  separate proposals: a gateway without RFC 9370 rejects a proposal holding a transform type it does not know, so
+  RFC 9370's optional `ke1_none` inside one proposal would make it refuse the whole offer. IKE_AUTH authenticates the
+  IKE_SA_INIT exchange, so an attacker who strips the hybrid proposals fails authentication. An ESP proposal with no
+  key exchange of its own (no PFS) is kept as declared; its keys come from the hybrid IKE SA. The run's tunnel report
+  shows the negotiated additional exchange (`KE1 ML_KEM_768`, or `none`).
+
+  The hybrid needs strongSwan 6.0.2 or later with OpenSSL 3.5, which Ubuntu 26.04's own packages are (strongSwan 6.0.4,
+  OpenSSL 3.5.5): ML-KEM comes from charon's `openssl` plugin. With `hybrid` set, the role refuses, naming the key, a
+  release other than 26.04 (24.04's strongSwan 5.9.13 cannot load the proposal), a strongSwan older than 6.0.2,
+  OpenSSL providers that offer no ML-KEM (`openssl list -kem-algorithms`), and a running charon that does not register
+  it (`swanctl --list-algs`). It also refuses a declared proposal that already names `ke1_` to `ke7_`.
+
+  With `simple_bn_fips`, ML-KEM must come from the FIPS provider itself; the role refuses the hybrid when the provider
+  on the host does not offer it, and the proposal token list admits `ke1_mlkem768` and `ke1_mlkem1024` only. The
+  provider of row 2's probe, OpenSSL FIPS Provider 3.1.2, has no ML-KEM. Real data under FIPS therefore stays
+  classical until a validated provider with ML-KEM is measured on the boundary host: designed, not built. An initiator's lifetimes are strongSwan's defaults unless `ike_rekey_time`,
   `child_rekey_time` or `child_life_time` is set; a responder's are above.
 - **Authentication.** Certificates are the default for real data; a pre-shared key is used when the partner's gateway
   requires one (ADR 1263, decision 7). `psk`: generate the key (at least 32 random characters), keep it in the secret
@@ -373,7 +409,11 @@ receiver's transport presents. For an IPsec gateway the role builds it from `enc
   behind NAT (IKEv2, PSK, FQDN peer identity, `0.0.0.0/0` selectors, a /30 tunnel subnet): about 30 datagrams/s into
   `sbn-xfrm`, no send errors, the receiver's capture matching ours. Policy mode and the initiator have not been run
   against a live gateway. CI loads the rendered initiator (PSK and pubkey), responder and route-mode connections into a
-  real charon (`boundary-and-door.yml`, job `ipsec`).
+  real charon (`boundary-and-door.yml`, job `ipsec`). CI job `ipsec-hybrid` runs strongSwan gateways in Ubuntu 26.04
+  and 24.04 containers ([`ipsec-hybrid-peers.sh`](../../ops/simple-bn/tests/ipsec-hybrid-peers.sh)): two 26.04 gateways
+  requiring the hybrid establish an IKE SA with `ECP_384/KE1_ML_KEM_768`, a 26.04 gateway preferring it falls back to
+  `ECP_384` with a 24.04 gateway, 24.04 refuses to load a hybrid proposal, and 26.04 loads the role's rendered
+  `mlkem768` and `mlkem1024` connections.
 
 ## 5. Pseudo boundary node
 
@@ -619,6 +659,7 @@ simple_bn:
     format: ASTERIX CAT034/CAT048
   encryption: {stage: 0}                              # 1 = wireguard: our_pubkey, peer_pubkey, peer_endpoint, tunnel /30; 2 = ipsec below
   wireguard: {interface: sbn-<receiver>, listen_port: <udp port, not 51820>}   # stage 1 tunnel, made by simple-bn-wg-prepare.yml
+  # wireguard.peer: {public_key_env: <ENV VAR>, address: <ours/prefix>, peer_address: <theirs>, psk_env: <ENV VAR, optional>}
   feeds: [<name>, <name>]
   profiles: <path to the profiles JSON in the overlay>
   sac: <0-255>
@@ -657,6 +698,8 @@ Stage 2 with IPsec (§4) adds `ipsec` under `encryption`. Values that name a par
       remote_id: <id>                                 # initiator: optional, default the gateway address; responder: REQUIRED
       ike_proposals: aes256gcm16-prfsha384-ecp384     # optional (this is the default)
       esp_proposals: aes256gcm16-ecp384               # optional (this is the default)
+      hybrid: off                                     # off | preferred | required: ML-KEM after the classical exchange (26.04 hosts)
+      hybrid_kem: mlkem768                            # mlkem768 | mlkem1024
       dpd_delay: 30s                                  # optional; ike_rekey_time, child_rekey_time, child_life_time likewise
       # route mode only: each of tunnel_cidr, tunnel_local, tunnel_remote is literal or <key>_env
       tunnel_cidr: <tunnel subnet, e.g. a /30>
@@ -778,7 +821,7 @@ has one home in the declaration.
 | The receiving host's inside address and UDP port | the feeds go to that host, not to their tunnel end | `receiver.dest_env` (secret store) |
 | Their gateway's public address, or "none, we are behind NAT" | decides initiator or responder | `gateway_env`, or `initiator: false` |
 | Route-based or policy-based; for route-based, the tunnel subnet and which address is theirs | decides `mode` | `mode`, `tunnel_cidr`, `tunnel_local`, `tunnel_remote` |
-| IKE version, proposals, IKE and ESP lifetimes | our proposals and timers | `ike_proposals`, `esp_proposals`, `child_life_time` (their ESP lifetime + 15 min) |
+| IKE version, proposals, IKE and ESP lifetimes; whether their gateway negotiates RFC 9370 additional key exchanges with ML-KEM | our proposals and timers | `ike_proposals`, `esp_proposals`, `child_life_time` (their ESP lifetime + 15 min); `hybrid: required` if it does, `preferred` if unsure |
 | PSK or certificates | authentication | `auth`; the key goes to the secret store, never chat |
 | The IKE identity their gateway sends, type and exact string | with `%any` as the peer address it is what admits them | `remote_id` |
 | SAC/SIC values they want, or acceptance of ours | their decoder | the profiles file |

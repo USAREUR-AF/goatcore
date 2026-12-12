@@ -35,6 +35,13 @@ simple_bn_packages_fabric:
 simple_bn_packages_inbound:
   - nftables
 
+# Hybrid post-quantum key exchange on stage 2 (encryption.ipsec.hybrid: preferred or required): ML-KEM
+# as IKEv2's first additional key exchange (RFC 9370), from strongSwan's openssl plugin on OpenSSL 3.5
+# or later. Ubuntu's own strongSwan has it from 26.04 on; the role refuses the hybrid on any other
+# release, below this strongSwan version, or where charon does not register the ML-KEM method.
+simple_bn_ipsec_hybrid_releases: ['26.04']
+simple_bn_ipsec_hybrid_min_strongswan: "6.0.2"
+
 # Validated cryptography on this host (docs/design/validated-encryption-every-hop.md, row 2; ADR 1263
 # decision 8). Off by default; deployment follows goatbuilder 1.0. When on, the host's OpenSSL FIPS
 # provider (Ubuntu Pro FIPS, or OpenSSL's validated release built from source) must already be
@@ -47,8 +54,9 @@ simple_bn_fips_cmvp_certificate: ""
 simple_bn_fips_module_cnf: /usr/lib/ssl/fipsmodule.cnf
 simple_bn_fips_openssl_conf: "{{ simple_bn_etc }}/openssl-fips.cnf"
 # Proposal tokens on the FIPS Approved list (ADR 1263 decision 6). Every token of every IKE and ESP
-# proposal must match; anything else (chacha20poly1305, curve25519, sha1, modp1024 ...) is refused.
-simple_bn_fips_proposal_token: '^(aes(128|192|256)(gcm(8|12|16))?|prfsha(256|384|512)|sha(256|384|512)|ecp(256|384|521)|modp(2048|3072|4096|6144|8192)|esn|noesn)$'
+# proposal must match (ML-KEM is FIPS 203; the module must provide it, checked in tasks/ipsec.yml);
+# anything else (chacha20poly1305, curve25519, sha1, modp1024 ...) is refused.
+simple_bn_fips_proposal_token: '^(aes(128|192|256)(gcm(8|12|16))?|prfsha(256|384|512)|sha(256|384|512)|ecp(256|384|521)|modp(2048|3072|4096|6144|8192)|ke1_mlkem(768|1024)|esn|noesn)$'
 
 # TLS on both monitors: TLS 1.3 only, a client certificate from simple_bn_monitor_tls_client_ca
 # required. The three files must already be on the host (made or issued for it); systemd hands them

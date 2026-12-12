@@ -33,6 +33,15 @@ case "${1:-up}" in
       else
         wg set "$WG_IFNAME" peer "$WG_PEER_KEY" allowed-ips "$WG_PEER_ALLOWED"
       fi
+      # An optional preshared key, mixed into every handshake (it adds post-quantum resistance
+      # while it stays secret). Piped in like the private key; without one, any earlier
+      # preshared key is removed (/dev/null is wg's way to say none).
+      if [ -n "${WG_PEER_PSK_FILE:-}" ]; then
+        [ -r "$WG_PEER_PSK_FILE" ] || { echo "$WG_PEER_PSK_FILE is not readable" >&2; exit 1; }
+        cat "$WG_PEER_PSK_FILE" | wg set "$WG_IFNAME" peer "$WG_PEER_KEY" preshared-key /dev/stdin
+      else
+        wg set "$WG_IFNAME" peer "$WG_PEER_KEY" preshared-key /dev/null
+      fi
     fi
     # `-f` replaces only the table the file declares; docker's own rules are untouched.
     [ -z "${WG_NFT_FILE:-}" ] || nft -f "$WG_NFT_FILE"

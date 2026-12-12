@@ -14,6 +14,12 @@
 # the receiver as the interface's one peer and our tunnel address. The receiver dials us, so no
 # endpoint is set. Without it, an existing peer on the host is left as it is (the role writes the
 # interface-only file with force: false).
+#
+# peer.psk_env, optional, names the env var holding the peer's WireGuard preshared key (resolved
+# from the secret store by with-secrets; `wg genpsk` makes one, and the receiver gets it by
+# one-time link). It is mixed into every handshake, written only to
+# /etc/goat-peering-wg/<interface>.psk (mode 600) and never printed. Without it, the peer has no
+# preshared key, and one set earlier is removed. A changed key restarts the link.
 - name: simple-bn WireGuard prepare (interface and key, no peer)
   hosts: "{{ target }}"
   gather_facts: true
@@ -53,6 +59,35 @@
               simple_bn.wireguard.peer needs public_key_env (set in the environment to a 44-character
               WireGuard public key), address (ours, with prefix) and peer_address.
 
+        - name: The preshared key, when declared, is a WireGuard key
+          ansible.builtin.assert:
+            that:
+              - lookup('env', simple_bn.wireguard.peer.psk_env) is match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
+            fail_msg: >-
+              simple_bn.wireguard.peer.psk_env names {{ simple_bn.wireguard.peer.psk_env }}, which must be set in the
+              environment to a 44-character WireGuard preshared key (wg genpsk), resolved from the secret store.
+            quiet: true
+          when: simple_bn.wireguard.peer.psk_env is defined
+
+        - name: The preshared key (mode 600, never printed)
+          no_log: true
+          diff: false
+          ansible.builtin.copy:
+            dest: "/etc/goat-peering-wg/{{ simple_bn.wireguard.interface }}.psk"
+            owner: root
+            group: root
+            mode: "0600"
+            content: "{{ lookup('env', simple_bn.wireguard.peer.psk_env) }}\n"
+          register: _sbn_wg_psk
+          when: simple_bn.wireguard.peer.psk_env is defined
+
+        - name: No preshared key file when none is declared
+          ansible.builtin.file:
+            path: "/etc/goat-peering-wg/{{ simple_bn.wireguard.interface }}.psk"
+            state: absent
+          register: _sbn_wg_psk_off
+          when: simple_bn.wireguard.peer.psk_env is not defined
+
         - name: Link environment with the peer
           diff: false
           ansible.builtin.copy:
@@ -67,13 +102,16 @@
               WG_LINK_ADDR={{ simple_bn.wireguard.peer.address }}
               WG_PEER_KEY={{ lookup('env', simple_bn.wireguard.peer.public_key_env) }}
               WG_PEER_ALLOWED={{ simple_bn.wireguard.peer.peer_address }}/32
+              {% if simple_bn.wireguard.peer.psk_env is defined %}
+              WG_PEER_PSK_FILE=/etc/goat-peering-wg/{{ simple_bn.wireguard.interface }}.psk
+              {% endif %}
           register: _sbn_wg_env
 
         - name: Apply the peer
           ansible.builtin.systemd:
             name: "goat-peering-wg@{{ simple_bn.wireguard.interface }}"
             state: restarted
-          when: _sbn_wg_env.changed
+          when: _sbn_wg_env.changed or (_sbn_wg_psk.changed | default(false)) or (_sbn_wg_psk_off.changed | default(false))
 
     - name: Our public key
       ansible.builtin.command: wg show {{ simple_bn.wireguard.interface }} public-key
@@ -86,4 +124,6 @@
           - "give {{ simple_bn.receiver.label }}:"
           - "  our WireGuard public key: {{ _sbn_wg_pub.stdout }}"
           - "  our endpoint: <our source address>:{{ simple_bn.wireguard.listen_port }}/udp"
+          - "  preshared key: {{ ('the value of ' ~ simple_bn.wireguard.peer.psk_env ~ ' in the secret store, by one-time link')
+                                if (simple_bn.wireguard.peer.psk_env | default('')) else 'none' }}"
           - "  our firewall must admit UDP {{ simple_bn.wireguard.listen_port }} from the receiver's address only"
