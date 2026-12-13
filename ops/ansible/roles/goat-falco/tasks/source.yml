@@ -25,7 +25,9 @@
     owner: root
     group: root
     mode: "0644"
-  when: not goat_falco_from_bundle
+  when:
+    - not goat_falco_from_bundle
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
 - name: goat-falco | Falco's apt source
   ansible.builtin.copy:
@@ -35,9 +37,13 @@
     group: root
     mode: "0644"
   register: goat_falco_source_added
-  when: not goat_falco_from_bundle
+  when:
+    - not goat_falco_from_bundle
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
 - name: goat-falco | refresh apt after adding Falco's source
   ansible.builtin.apt:
     update_cache: true
-  when: goat_falco_source_added is changed
+  when:
+    - goat_falco_source_added is changed
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
