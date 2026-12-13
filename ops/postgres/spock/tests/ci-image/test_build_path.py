@@ -53,7 +53,7 @@ def evaluate(cond, event, scope, path="source", src="success", layered="skipped"
     if unknown:
         raise AssertionError(f"the build job's condition {cond!r} reads {sorted(unknown)}, which this test does not model")
     expr = re.sub(r"\b[a-z_]+(?:\.[a-z_]+)+\b", lambda m: repr(values[m.group(0)]), cond)
-    expr = re.sub(r"startsWith\(([^,()]+),\s*([^()]+)\)", r"str(\1).startswith(\2)", expr)
+    expr = re.sub(r"startsWith\(([^,()]+),\s*([^()]+)\)", r"(\1).startswith(\2)", expr)
     expr = expr.replace("&&", " and ").replace("||", " or ").replace("!(", " not (")
     return bool(eval(expr, {"__builtins__": {}}, {}))
 
