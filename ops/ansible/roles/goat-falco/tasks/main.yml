@@ -5,14 +5,15 @@
 - name: goat-falco | off on this host
   ansible.builtin.debug:
     msg: >-
-      goat-falco: goat_falco_enabled is false for {{ inventory_hostname }}: nothing
-      installed; any Falco health file of an earlier run is removed.
+      goat-falco: goat_falco_enabled is false for {{ inventory_hostname }}: Falco, if
+      installed, is stopped and disabled (the package stays); goat-edr's file for
+      it and its health series are removed.
   when: not goat_falco_enabled | bool
 
-# No unit-state series for a host that runs no Falco: EdrSensorStopped would
-# read an old one as a stopped sensor.
-- name: goat-falco | no health series where Falco is off
-  ansible.builtin.include_tasks: health-off.yml
+# A host turned off runs no Falco, gives goat-edr no Falco file, and has no
+# unit-state series, which EdrSensorStopped would read as a stopped sensor.
+- name: goat-falco | Falco off where it is turned off
+  ansible.builtin.include_tasks: off.yml
   when: not goat_falco_enabled | bool
 
 - name: goat-falco | run
@@ -44,14 +45,8 @@
           goat_falco_skipped{reason="no-btf"} reads 1, and the dashboard lists the host.
       when: goat_host_detection_tier != 'ebpf'
 
-    - name: goat-falco | goat-edr reads no Falco file on a skipped host
-      ansible.builtin.file:
-        path: "{{ goat_edr_sensors_dir }}/falco.json"
-        state: absent
-      when: goat_host_detection_tier != 'ebpf'
-
-    - name: goat-falco | no health series on a skipped host
-      ansible.builtin.include_tasks: health-off.yml
+    - name: goat-falco | no Falco on a skipped host
+      ansible.builtin.include_tasks: off.yml
       when: goat_host_detection_tier != 'ebpf'
 
     - name: goat-falco | install and configure

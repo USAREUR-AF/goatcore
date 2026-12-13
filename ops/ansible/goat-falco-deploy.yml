@@ -10,7 +10,7 @@
 # Verify after (on the host):
 #   systemctl is-active falco-modern-bpf.service   # active
 #   sudo tail -1 /var/log/falco/events.json         # a goat rule's JSON line, once one fires
-#   cat /etc/goat-edr/sensors.d/falco.json          # the file goat-edr reads
+#   cat /etc/goat-edr/sensors.d/falco.json          # what the goat-edr role puts in goat-edr\'s configuration
 #   cat <textfile dir>/goat_falco.prom              # goat_falco_skipped{reason="no-btf"} 0
 #
 # Roll back: systemctl disable --now falco-modern-bpf.service; apt-get remove
@@ -19,7 +19,8 @@
 # Its health series: systemctl disable --now goat-falco-health.timer; delete
 # {goat_falco_health_script}, /etc/systemd/system/goat-falco-health.{service,timer} and
 # <textfile dir>/goat_edr_sensor_falco.prom (or rerun with goat_falco_enabled: false,
-# which does all of this but the package removal).
+# which does all of this but the package removal). Its apt source and key:
+# delete {{goat_falco_apt_sources_list}} and {{goat_falco_apt_keyring}}.
 
 - name: Falco, modern eBPF, goat rules, detect-only
   hosts: "{{ target | mandatory }}"
