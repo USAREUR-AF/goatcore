@@ -138,6 +138,26 @@ class Wiring(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(re.findall(r'"R=\[(.*?)\]"', p.stdout), [want for _, _, want in cases])
 
+    def test_the_postgres_a_spiffe_helper_image_is_read_only_when_postgres_tls_is_on(self):
+        entries = next(t for t in load(MGMT_HOST)[0]["pre_tasks"]
+                       if imports(t, "tasks/ghcr-pull-preflight.yml"))["vars"]["ghcr_preflight_images"]
+        helper = next(e for e in entries if "postgres_a_spiffe_helper_image" in e)
+        cases = [({"postgres_a_spiffe_helper_image": "H"}, {}, ""),
+                 ({"postgres_a_spiffe_helper_image": "H", "postgres_tls": "off"}, {}, ""),
+                 ({"postgres_a_spiffe_helper_image": "H", "postgres_tls": "on"}, {}, "H"),
+                 ({"fabric_health_spiffe_helper_image": "G", "postgres_tls": "required"}, {}, "G"),
+                 ({"postgres_tls": "on"}, {"POSTGRES_A_SPIFFE_HELPER_IMAGE": "E"}, "E")]
+        with tempfile.TemporaryDirectory() as d:
+            tasks = [{"ansible.builtin.debug": {"msg": "R=[" + helper + "]"}, "vars": dict(v, _mgmt_env_images=e)}
+                     for v, e, _ in cases]
+            (Path(d) / "p.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "connection": "local",
+                                                             "gather_facts": False, "tasks": tasks}]))
+            p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(Path(d) / "p.yml")], capture_output=True,
+                               text=True, timeout=300, env=dict(os.environ, ANSIBLE_NOCOLOR="1",
+                               ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_CACHE_PLUGIN_CONNECTION=str(Path(d) / "f")))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(re.findall(r'"R=\[(.*?)\]"', p.stdout), [want for _, _, want in cases])
+
     def test_the_standalone_play_reads_the_named_pin_on_each_host(self):
         play = load(ANSIBLE / "ghcr-pull-preflight.yml")[0]
         self.assertEqual(play["hosts"], "{{ target | mandatory }}")

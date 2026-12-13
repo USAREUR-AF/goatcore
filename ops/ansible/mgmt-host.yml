@@ -150,7 +150,12 @@
                if (signal_federation_proxy_enabled | default(false) | bool
                    or 'federation-proxy' in (_mgmt_env_images.get('COMPOSE_PROFILES', '') | split(',') | map('trim')))
                else '' }}
-          - "{{ postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) or _mgmt_env_images.get('POSTGRES_A_SPIFFE_HELPER_IMAGE', '') }}"
+          # postgres-a-spiffe-helper is profile-gated and started only on a host whose
+          # postgres_tls is on or required (tasks/postgres-a-tls.yml).
+          - >-
+            {{ (postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true)
+                or _mgmt_env_images.get('POSTGRES_A_SPIFFE_HELPER_IMAGE', ''))
+               if (postgres_tls | default('', true) | string) in ['on', 'required'] else '' }}
       tags: [always]
 
   tasks:
