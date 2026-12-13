@@ -866,9 +866,15 @@ def test_host_facts_read_the_issued_record(tmp_path):
     f = tmp_path / "issued-ports.json"
     f.write_text('{"700": {"ssh": 2200}}')
     assert decoy.host_facts([], "", str(f))["issued_ports"] == {"700": {"ssh": 2200}}
-    f.write_text("not json")
-    assert decoy.host_facts([], "", str(f))["issued_ports"] == {}
     assert decoy.host_facts([], "", str(tmp_path / "absent"))["issued_ports"] == {}
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]"])
+def test_a_record_that_exists_and_cannot_be_read_stops_the_run(tmp_path, text):
+    f = tmp_path / "issued-placements.json"
+    f.write_text(text)
+    with pytest.raises(decoy.Refused, match="record"):
+        decoy.host_facts([], "", issued_placements_file=str(f))
 
 
 def _plant_dirs(plan, facts):
@@ -968,6 +974,32 @@ def test_a_file_whose_directory_is_still_planted_is_retired_by_itself_and_kept_o
     assert r["keep_root"] is True
     assert old in again["issued_placements"]["701"]
     assert not any(x["keep_root"] for x in again["retire"] if x["root"] != root)
+
+
+def test_a_rewrite_stopped_before_its_copy_keeps_the_content_still_on_disk_acceptable():
+    f = next(x for x in _plan(epoch=700)["plant"] if x["root"])
+    on_disk = dict(f, sha256="a" * 64)        # what an earlier run in this period planted at the path
+    again = _plan(epoch=700, facts=dict(RFACTS, issued_placements={"700": [on_disk]}))
+    rec = again["issued_placements"]["700"]
+    assert {x["sha256"] for x in rec if x["path"] == f["path"]} == {f["sha256"], "a" * 64}
+    assert "a" * 64 in next(x for x in again["plant"] if x["path"] == f["path"])["accept"]
+    # The run stopped before the copy; at the rotation the file is retired with either content.
+    later = _plan(epoch=701, facts=dict(RFACTS, issued_placements={"700": rec}))
+    r = next(x for x in later["retire"] if x["path"] == f["path"])
+    assert set(r["accept"]) == {f["sha256"], "a" * 64}
+
+
+def test_one_directory_written_two_ways_is_reserved_once():
+    t = decoy.Templates(TDIR)
+    t.words = ["archive"]
+    eps = [{"kind": "false-documentation", "hosts": "zagros_hosts", "count": 10, "parents": [p], "names": ["README.md"]}
+           for p in ("/opt", "/opt/.")]
+    doc = {"deception_service_zone": ZONE, "deception_entry_points": eps}
+    facts = dict(RFACTS, dirs={"/opt": [], "/opt/.": []})
+    for epoch in range(700, 706):
+        roots = [f["root"] for f in decoy.plan(doc, SEED, t, "zagros_hosts", "zagros-a", facts, epoch)["plant"]]
+        assert len(roots) == len(set(roots)) == 20
+        assert all(r.startswith("/opt/") and "/./" not in r for r in roots)
 
 
 def test_host_facts_leave_the_roles_own_directory_out_of_the_names_a_draw_imitates(tmp_path):

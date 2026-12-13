@@ -423,7 +423,10 @@ def draw_dir(draw, rkey, slot, parents, facts, words):
     st = draw.stream("dir", slot)
     parent = st.pick(parents)
     body = _form(st, DIR_FORMS, stem=st.pick(_stems(facts, parent, words, rkey)), sfx=st.pick(DIR_SUFFIXES))
-    return f"{parent.rstrip('/')}/{marked(rkey, body, st.pick(MARK_ENCODINGS), st.pick(DIR_MARK_SEPS))}"
+    # One spelling per directory (/opt, /opt/, /opt/. and //opt are one), so a reservation and
+    # the record compare the directory, not how a declaration wrote it.
+    base = os.path.normpath("/" + parent.lstrip("/")).rstrip("/")
+    return f"{base}/{marked(rkey, body, st.pick(MARK_ENCODINGS), st.pick(DIR_MARK_SEPS))}"
 
 
 def choose(text, stream):
@@ -652,6 +655,8 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     for ports in was:
         for f in render_all(ports, epoch * days * 86400) + files_at(epoch, ports):
             earlier.setdefault(f["path"], set()).add(f["sha256"])
+    for f in placed.get(epoch, []):
+        earlier.setdefault(f["path"], set()).add(f["sha256"])
     for f in plant:
         f["accept"] = sorted({f["sha256"]} | earlier.get(f["path"], set()))
     current = {f["path"] for f in plant}
@@ -661,12 +666,15 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     # is checked against the content recorded for it; a recomputed one accepts every variant. A
     # file whose directory this period still plants is retired by itself (`keep_root`).
     window = range(epoch - RETIRE_EPOCHS, epoch + 1)
-    recorded = {f["path"]: f for e in window for f in placed.get(e, [])}
+    recorded = {}   # path -> every recorded entry for it; each recorded content is accepted
+    for e in window:
+        for f in placed.get(e, []):
+            recorded.setdefault(f["path"], []).append(f)
     retiring = {}
     for e in window:
         cands = placed.get(e, []) + ([f for ports in port_sets(e) for f in files_at(e, ports)] if e < epoch else [])
         for f in cands:
-            if f["path"] in current or (f["path"] in recorded and f is not recorded[f["path"]]):
+            if f["path"] in current or (f["path"] in recorded and not any(f is r for r in recorded[f["path"]])):
                 continue
             r = retiring.setdefault(f["path"], {"path": f["path"], "root": f["root"], "sha256": f["sha256"],
                                                 "accept": set(), "keep_root": f["root"] in current_roots})
@@ -709,10 +717,12 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     # The record the role writes on this host: the drawn files this run plants, and those of the
     # earlier periods a later rotation still retires.
     placed_out = {str(e): placed[e] for e in sorted(placed) if epoch - RETIRE_EPOCHS <= e < epoch}
-    # This period's record keeps what an earlier run in it placed and this run retires, so a file
-    # whose removal fails, or a run stopped before it, is still known to the next run.
-    placed_out[str(epoch)] = ([{k: f[k] for k in ("path", "root", "sha256")} for f in plant if f.get("root")]
-                              + [f for f in placed.get(epoch, []) if f["path"] not in current])
+    # This period's record keeps what an earlier run in it placed and this run retires or rewrites,
+    # so a file whose removal fails, or a run stopped before its copy, is still known, with the
+    # content it may still hold, to the next run.
+    now_files = [{k: f[k] for k in ("path", "root", "sha256")} for f in plant if f.get("root")]
+    now_keys = {(x["path"], x["sha256"]) for x in now_files}
+    placed_out[str(epoch)] = now_files + [f for f in placed.get(epoch, []) if (f["path"], f["sha256"]) not in now_keys]
     return {"epoch": epoch, "rotation_days": days, "plant": plant, "retire": retire, "listeners": listeners,
             "retire_units": retire_units, "issued_ports": issued_out, "issued_placements": placed_out}
 
@@ -793,13 +803,19 @@ def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_fi
     for key, path in (("issued_ports", issued_ports_file), ("issued_placements", issued_placements_file)):
         if not path:
             continue
+        # No record is a first install. A record that exists and cannot be read is not: planning
+        # from nothing would drop what it holds from retirement and the touch check, so the run stops.
         try:
             with open(path, encoding="utf-8") as fh:
                 rec = json.load(fh)
-            if isinstance(rec, dict):
-                out[key] = rec
-        except (OSError, ValueError):
-            pass
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            raise Refused(f"{path}: the record cannot be read ({e.__class__.__name__}); restore it, or remove it "
+                          "to start a new record") from e
+        if not isinstance(rec, dict):
+            raise Refused(f"{path}: the record is not a JSON object; restore it, or remove it to start a new record")
+        out[key] = rec
     try:
         with open("/etc/machine-id", encoding="utf-8") as fh:
             out["machine_id"] = fh.read().strip()
