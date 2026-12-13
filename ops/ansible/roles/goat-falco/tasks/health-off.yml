@@ -1,0 +1,14 @@
+---
+# goat-falco — no Falco health timer or unit-state series on this host.
+
+- name: goat-falco | health timer off
+  ansible.builtin.systemd:
+    name: goat-falco-health.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: goat-falco | no health series
+  ansible.builtin.file:
+    path: "{{ goat_falco_textfile_dir }}/goat_edr_sensor_falco.prom"
+    state: absent

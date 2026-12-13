@@ -4,7 +4,15 @@
 
 - name: goat-falco | off on this host
   ansible.builtin.debug:
-    msg: "goat-falco: goat_falco_enabled is false for {{ inventory_hostname }}: nothing installed or changed."
+    msg: >-
+      goat-falco: goat_falco_enabled is false for {{ inventory_hostname }}: nothing
+      installed; any Falco health file of an earlier run is removed.
+  when: not goat_falco_enabled | bool
+
+# No unit-state series for a host that runs no Falco: EdrSensorStopped would
+# read an old one as a stopped sensor.
+- name: goat-falco | no health series where Falco is off
+  ansible.builtin.include_tasks: health-off.yml
   when: not goat_falco_enabled | bool
 
 - name: goat-falco | run
@@ -40,6 +48,10 @@
       ansible.builtin.file:
         path: "{{ goat_edr_sensors_dir }}/falco.json"
         state: absent
+      when: goat_host_detection_tier != 'ebpf'
+
+    - name: goat-falco | no health series on a skipped host
+      ansible.builtin.include_tasks: health-off.yml
       when: goat_host_detection_tier != 'ebpf'
 
     - name: goat-falco | install and configure

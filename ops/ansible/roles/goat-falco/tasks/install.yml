@@ -90,6 +90,27 @@
   # A check run before the first install has no unit yet.
   ignore_errors: "{{ ansible_check_mode }}"
 
+- name: goat-falco | health script
+  ansible.builtin.template:
+    src: goat-falco-health.sh.j2
+    dest: "{{ goat_falco_health_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: goat-falco | health timer
+
+- name: goat-falco | health units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - goat-falco-health.service
+    - goat-falco-health.timer
+  notify: goat-falco | health timer
+
 - name: goat-falco | the file goat-edr reads, named for it
   ansible.builtin.copy:
     dest: "{{ goat_edr_sensors_dir }}/falco.json"

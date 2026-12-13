@@ -66,6 +66,11 @@ goat_falco_output_fields:
 # sensor, goat-edr's SensorConfig (crates/goat-edr/src/config.rs).
 goat_edr_sensors_dir: /etc/goat-edr/sensors.d
 
+# Health: a host timer writes goat_edr_sensor_unit_active for Falco's unit to
+# goat_edr_sensor_falco.prom every interval; EdrSensorStopped reads it.
+goat_falco_health_interval: 60s
+goat_falco_health_script: /usr/local/sbin/goat-falco-health
+
 goat_falco_textfile_dir: "{{ node_exporter_textfile_host_dir | default('/var/lib/node_exporter/textfile') }}"
 # false only in tests, which run without root.
 goat_falco_files_owned: true

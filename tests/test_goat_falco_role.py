@@ -56,6 +56,13 @@ class GoatFalco(unittest.TestCase):
         self.assertEqual(src["packages"], "goat-falco:goat_falco_packages")
         self.assertRegex(self.defaults["goat_falco_apt_key_sha256"], r"^[0-9a-f]{64}$")
 
+    def test_the_health_timer_writes_the_unit_state_series_edr_sensor_stopped_reads(self):
+        sh = (ROLE / "templates/goat-falco-health.sh.j2").read_text()
+        self.assertIn("goat_edr_sensor_falco.prom", sh)
+        self.assertIn('goat_edr_sensor_unit_active{sensor="falco",unit="{{ goat_falco_service }}"} $up', sh)
+        self.assertIn('mktemp "$out.XXXXXX"', sh)
+        self.assertEqual(self.defaults["goat_falco_health_interval"], "60s")
+
     def test_it_is_off_until_a_goatnet_turns_it_on_and_rules_are_detect_only(self):
         self.assertIs(self.defaults["goat_falco_enabled"], False)
         self.assertEqual(self.defaults["goat_falco_rules_mode"], "detect-only")

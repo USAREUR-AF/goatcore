@@ -16,13 +16,19 @@
   pre_tasks:
     - name: a Falco file goat-edr would read
       ansible.builtin.file:
-        path: "{{ goat_edr_sensors_dir }}"
+        path: "{{ item }}"
         state: directory
         mode: "0755"
+      loop: ["{{ goat_edr_sensors_dir }}", "{{ goat_falco_textfile_dir }}"]
     - name: its content
       ansible.builtin.copy:
         dest: "{{ goat_edr_sensors_dir }}/falco.json"
         content: "{}\n"
+        mode: "0644"
+    - name: an old health file
+      ansible.builtin.copy:
+        dest: "{{ goat_falco_textfile_dir }}/goat_edr_sensor_falco.prom"
+        content: "x 1\n"
         mode: "0644"
   roles:
     - role: goat-falco
@@ -32,4 +38,5 @@
         that:
           - lookup('file', goat_falco_textfile_dir ~ '/goat_falco.prom') is search('(?m)^goat_falco_skipped\{reason="no-btf"\} 1$')
           - not (goat_edr_sensors_dir ~ '/falco.json') is exists
+          - not (goat_falco_textfile_dir ~ '/goat_edr_sensor_falco.prom') is exists
         quiet: true
