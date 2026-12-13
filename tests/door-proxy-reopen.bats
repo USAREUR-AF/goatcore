@@ -145,7 +145,8 @@ open_door() {
   set +m
   for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 "$PORT" 2>/dev/null && break; sleep 0.5; done
   [ "$(opens)" = 2 ]
-  proxy > "$FIXTURE/out.first" 2>&1 &
+  # the script itself: HUP to a backgrounded proxy() reaches only its subshell
+  "$FIXTURE/ops/scripts/door-proxy.sh" zagros "$PORT" tester 100.127.0.9 22 3>&- > "$FIXTURE/out.first" 2>&1 &
   first=$!
   # The first 5 s read of the silent door is over; a second read in this script
   # would still be running. ssh's ConnectTimeout is 10 s (ansible.cfg).
@@ -173,7 +174,8 @@ open_door() {
   open_door
   kill_forward
   export OPEN_DELAY=3
-  proxy > "$FIXTURE/out.first" 2>&1 &
+  # the script itself: HUP to a backgrounded proxy() reaches only its subshell
+  "$FIXTURE/ops/scripts/door-proxy.sh" zagros "$PORT" tester 100.127.0.9 22 3>&- > "$FIXTURE/out.first" 2>&1 &
   first=$!
   sleep 1
   kill -HUP "$first"   # what ssh does to its ProxyCommand at ConnectTimeout
