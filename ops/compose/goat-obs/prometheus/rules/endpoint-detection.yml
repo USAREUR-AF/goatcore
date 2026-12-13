@@ -16,9 +16,10 @@ groups:
       # dashboard and never page. goat-edr creates a finding series at its
       # first finding with the value 1, so increase() alone reads 0 for it; a
       # series with no sample in the day before the last five minutes counts
-      # its whole value. A series that returns after a scrape gap (a host
-      # reboot, a Prometheus restart) still has samples in that day, so it
-      # does not page again.
+      # its whole value. A series above its highest value in that day pages,
+      # so a finding recorded during a scrape gap (a host reboot, a Prometheus
+      # restart) pages when the series returns; one that returns unchanged
+      # does not page again. increase() covers a counter that restarted at 0.
       - alert: EdrFindingPage
         # The finding's own severity moves to finding_severity: the alert's
         # severity label is the pager tier and replaces it.
@@ -27,6 +28,9 @@ groups:
             sum by (instance, peer, rule, severity) (
                 (goat_edr_findings_total{mode="active", severity=~"high|critical"}
                   unless max_over_time(goat_edr_findings_total{mode="active", severity=~"high|critical"}[1d] offset 5m))
+              or
+                (goat_edr_findings_total{mode="active", severity=~"high|critical"}
+                  > max_over_time(goat_edr_findings_total{mode="active", severity=~"high|critical"}[1d] offset 5m))
               or
                 increase(goat_edr_findings_total{mode="active", severity=~"high|critical"}[5m])
             ) > 0,

@@ -245,7 +245,7 @@ obs_rule_files:
   # Safe where the role has not run: no series, no absent(), silence.
   - host-audit.yml
   # Endpoint detection pages: an active rule's high or critical finding, a
-  # sensor gone silent (ADR 1338). Safe where goat-edr has not run: no series,
+  # stalled goat-edr (ADR 1338). Safe where goat-edr has not run: no series,
   # no absent(), silence.
   - endpoint-detection.yml
   - mesh-path-quality.yml
