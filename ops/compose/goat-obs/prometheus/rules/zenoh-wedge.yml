@@ -318,19 +318,20 @@ groups:
       # carries it is removed (relay-health removes the probe's own
       # zenoh-router-probe.prom once the bridge writes zenoh-health.prom), and
       # nothing writes the series again, both match nothing and stay silent.
-      # Same 6h guard as ZenohTopicBudgetSourceAbsent: only where the series
-      # existed in the last 6h.
+      # Per router: a series seen in the last 6h that is not present now (the
+      # 6h window as ZenohTopicBudgetSourceAbsent's guard). absent() would fire
+      # only when every router's report is gone, not when one of several is.
       - alert: ZenohHealthReportAbsent
-        expr: absent(goat_zenoh_report_timestamp_seconds) and on() (count_over_time(goat_zenoh_report_timestamp_seconds[6h]) > 0)
+        expr: max_over_time(goat_zenoh_report_timestamp_seconds[6h]) unless goat_zenoh_report_timestamp_seconds
         for: 15m
         labels:
           severity: warning
           component: zenoh-router
         annotations:
-          summary: "zenoh router health report DISAPPEARED (not stale — gone)"
+          summary: "zenoh router {{ $labels.router }} health report DISAPPEARED (not stale — gone)"
           description: |
-            goat_zenoh_report_timestamp_seconds was published within the last 6h
-            and is now absent, so ZenohHealthReportStale and
+            goat_zenoh_report_timestamp_seconds for this router was published
+            within the last 6h and is now absent, so ZenohHealthReportStale and
             ZenohHealthExporterStale have nothing to compare and stay silent.
             No textfile on the Thor carries the goat_zenoh_* band: neither the
             bridge's zenoh-health.prom nor the probe's zenoh-router-probe.prom.
