@@ -45,8 +45,8 @@
 - name: ghcr-pull-preflight | the images the deploy would pull, so this host must read them
   ansible.builtin.set_fact:
     _ghcr_preflight_to_read: >-
-      {{ _ghcr_preflight_refs | difference(_ghcr_preflight_held.results | default([])
-         | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0) | map(attribute='item') | list) }}
+      {{ _ghcr_preflight_refs | reject('in', _ghcr_preflight_held.results | default([])
+         | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0) | map(attribute='item') | list) | list }}
 
 - name: ghcr-pull-preflight | check mode logs in to nothing and reads nothing
   ansible.builtin.debug:
