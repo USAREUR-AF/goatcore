@@ -45,7 +45,7 @@
 
 - rule: goat ptrace
   desc: A process called ptrace.
-  condition: evt.type=ptrace and evt.dir=>
+  condition: evt.type=ptrace and evt.dir=<
   output: "goat ptrace {{ out }}"
   priority: NOTICE
   tags: [goat, {{ goat_falco_rules_mode }}, process]
