@@ -18,5 +18,10 @@
     path: "{{ goat_edr_sensors_dir }}/osquery.json"
     state: absent
 
+- name: goat-osquery | no pack series
+  ansible.builtin.file:
+    path: "{{ goat_osquery_textfile_dir }}/goat_osquery.prom"
+    state: absent
+
 - name: goat-osquery | no health series
   ansible.builtin.include_tasks: health-off.yml

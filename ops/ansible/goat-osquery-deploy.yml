@@ -14,13 +14,17 @@
 #   cat <textfile dir>/goat_osquery.prom                     # goat_osquery_pack{set="full"} 1
 #
 # Roll back: systemctl disable --now osqueryd.service; apt-get remove osquery;
-# delete /etc/osquery/osquery.flags, osquery.conf, packs/goat-host.conf and
-# /etc/goat-edr/sensors.d/osquery.json.
+# delete /etc/osquery/osquery.flags, osquery.conf, packs/goat-host.conf,
+# /etc/goat-edr/sensors.d/osquery.json and <textfile dir>/goat_osquery.prom.
 # Its health series: systemctl disable --now goat-osquery-health.timer; delete
-# {goat_osquery_health_script}, /etc/systemd/system/goat-osquery-health.{service,timer} and
-# <textfile dir>/goat_edr_sensor_osquery.prom (or rerun with goat_osquery_enabled: false,
-# which does all of this but the package removal). Its apt source and key:
-# delete {{goat_osquery_apt_sources_list}} and {{goat_osquery_apt_keyring}}.
+# the health script (goat_osquery_health_script),
+# /etc/systemd/system/goat-osquery-health.{service,timer} and
+# <textfile dir>/goat_edr_sensor_osquery.prom. Its apt source and key: delete
+# goat_osquery_apt_sources_list and goat_osquery_apt_keyring. A rerun with
+# goat_osquery_enabled: false stops and disables osqueryd and the health
+# timer and removes sensors.d/osquery.json and both textfiles; it keeps the
+# package, osquery's flags, configuration and pack, the health script and
+# units, and the apt source.
 
 - name: osquery, standalone, goat packs
   hosts: "{{ target | mandatory }}"

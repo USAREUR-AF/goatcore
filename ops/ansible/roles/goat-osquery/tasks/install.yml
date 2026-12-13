@@ -46,6 +46,58 @@
     - {path: "{{ goat_osquery_log_dir }}", mode: "0750"}
     - {path: "{{ goat_edr_sensors_dir }}", mode: "0755"}
 
+# The flags, configuration and pack are rendered into a directory of the
+# check's own and checked there first, with the check's own database and
+# pidfile (a running osqueryd holds the lock on the configured database).
+# Only files the check accepts are written where osqueryd reads them.
+- name: goat-osquery | the configuration and pack parse
+  when: not ansible_check_mode
+  block:
+    - name: goat-osquery | a directory for the check
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: goat-osquery-check.
+      register: _goat_osquery_check_dir
+      changed_when: false
+
+    - name: goat-osquery | the candidate pack directory
+      ansible.builtin.file:
+        path: "{{ _goat_osquery_check_dir.path }}/packs"
+        state: directory
+        mode: "0700"
+      changed_when: false
+
+    - name: goat-osquery | the candidate files
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ _goat_osquery_check_dir.path }}/{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - {src: osquery.flags.j2, dest: osquery.flags}
+        - {src: osquery.conf.j2, dest: osquery.conf}
+        - {src: goat-host.conf.j2, dest: packs/goat-host.conf}
+      vars:
+        goat_osquery_config_path: "{{ _goat_osquery_check_dir.path }}/osquery.conf"
+        goat_osquery_packs_dir: "{{ _goat_osquery_check_dir.path }}/packs"
+      changed_when: false
+
+    - name: goat-osquery | osqueryd --config_check on the candidate files
+      ansible.builtin.command:
+        argv:
+          - osqueryd
+          - "--flagfile={{ _goat_osquery_check_dir.path }}/osquery.flags"
+          - --config_check
+          - "--database_path={{ _goat_osquery_check_dir.path }}/osquery.db"
+          - "--pidfile={{ _goat_osquery_check_dir.path }}/osqueryd.pid"
+      changed_when: false
+  always:
+    - name: goat-osquery | the check's directory removed
+      ansible.builtin.file:
+        path: "{{ _goat_osquery_check_dir.path }}"
+        state: absent
+      changed_when: false
+      when: _goat_osquery_check_dir.path is defined
+
 - name: goat-osquery | flags (standalone, filesystem config and logger, no events)
   ansible.builtin.template:
     src: osquery.flags.j2
@@ -73,34 +125,23 @@
     mode: "0644"
   notify: goat-osquery | restart osqueryd
 
-# The check opens its own database and pidfile in a directory of its own: a
-# running osqueryd holds the lock on the configured database.
-- name: goat-osquery | the configuration and pack parse
-  when: not ansible_check_mode
-  block:
-    - name: goat-osquery | a directory for the check
-      ansible.builtin.tempfile:
-        state: directory
-        prefix: goat-osquery-check.
-      register: _goat_osquery_check_dir
-      changed_when: false
-
-    - name: goat-osquery | osqueryd --config_check
-      ansible.builtin.command:
-        argv:
-          - osqueryd
-          - "--flagfile={{ goat_osquery_flags_path }}"
-          - --config_check
-          - "--database_path={{ _goat_osquery_check_dir.path }}/osquery.db"
-          - "--pidfile={{ _goat_osquery_check_dir.path }}/osqueryd.pid"
-      changed_when: false
-  always:
-    - name: goat-osquery | the check's directory removed
-      ansible.builtin.file:
-        path: "{{ _goat_osquery_check_dir.path }}"
-        state: absent
-      changed_when: false
-      when: _goat_osquery_check_dir.path is defined
+# A run cut off after writing these files and before the restart leaves
+# osqueryd on what it loaded; the next run finds the files unchanged. So a
+# running osqueryd that started before the newest of them was written is
+# restarted, whatever this run changed.
+- name: goat-osquery | whether the running osqueryd loaded the current files
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      [ "$(systemctl is-active {{ goat_osquery_service }})" = active ] || { echo not-running; exit 0; }
+      started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value {{ goat_osquery_service }})" +%s) || { echo unknown; exit 0; }
+      newest=$(stat -c %Y {{ goat_osquery_flags_path }} {{ goat_osquery_config_path }} {{ goat_osquery_packs_dir }}/goat-host.conf | sort -n | tail -1)
+      if [ "$newest" -gt "$started" ]; then echo stale; else echo current; fi
+    executable: /bin/sh
+  register: _goat_osquery_loaded
+  changed_when: _goat_osquery_loaded.stdout == 'stale'
+  notify: goat-osquery | restart osqueryd
+  check_mode: false
 
 - name: goat-osquery | osqueryd runs
   ansible.builtin.systemd:
