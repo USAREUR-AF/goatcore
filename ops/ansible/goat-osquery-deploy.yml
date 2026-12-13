@@ -10,7 +10,7 @@
 # Verify after (on the host):
 #   systemctl is-active osqueryd.service                     # active
 #   sudo tail -1 /var/log/osquery/osqueryd.results.log       # a differential line, after the first interval
-#   cat /etc/goat-edr/sensors.d/osquery.json                 # the file goat-edr reads
+#   cat /etc/goat-edr/sensors.d/osquery.json                 # what the goat-edr role puts in goat-edr\'s configuration
 #   cat <textfile dir>/goat_osquery.prom                     # goat_osquery_pack{set="full"} 1
 #
 # Roll back: systemctl disable --now osqueryd.service; apt-get remove osquery;
@@ -19,7 +19,8 @@
 # Its health series: systemctl disable --now goat-osquery-health.timer; delete
 # {goat_osquery_health_script}, /etc/systemd/system/goat-osquery-health.{service,timer} and
 # <textfile dir>/goat_edr_sensor_osquery.prom (or rerun with goat_osquery_enabled: false,
-# which does all of this but the package removal).
+# which does all of this but the package removal). Its apt source and key:
+# delete {{goat_osquery_apt_sources_list}} and {{goat_osquery_apt_keyring}}.
 
 - name: osquery, standalone, goat packs
   hosts: "{{ target | mandatory }}"

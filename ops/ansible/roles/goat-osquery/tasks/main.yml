@@ -5,14 +5,15 @@
 - name: goat-osquery | off on this host
   ansible.builtin.debug:
     msg: >-
-      goat-osquery: goat_osquery_enabled is false for {{ inventory_hostname }}: nothing
-      installed; any osquery health file of an earlier run is removed.
+      goat-osquery: goat_osquery_enabled is false for {{ inventory_hostname }}: osquery, if
+      installed, is stopped and disabled (the package stays); goat-edr's file for
+      it and its health series are removed.
   when: not goat_osquery_enabled | bool
 
-# No unit-state series for a host that runs no osquery: EdrSensorStopped would
-# read an old one as a stopped sensor.
-- name: goat-osquery | no health series where osquery is off
-  ansible.builtin.include_tasks: health-off.yml
+# A host turned off runs no osquery, gives goat-edr no osquery file, and has no
+# unit-state series, which EdrSensorStopped would read as a stopped sensor.
+- name: goat-osquery | osquery off where it is turned off
+  ansible.builtin.include_tasks: off.yml
   when: not goat_osquery_enabled | bool
 
 - name: goat-osquery | run
