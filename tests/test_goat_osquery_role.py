@@ -44,6 +44,12 @@ class GoatOsquery(unittest.TestCase):
         self.assertEqual(src["packages"], "goat-osquery:goat_osquery_packages")
         self.assertRegex(self.d["goat_osquery_apt_key_sha256"], r"^[0-9a-f]{64}$")
 
+    def test_the_health_timer_writes_the_unit_state_series_edr_sensor_stopped_reads(self):
+        sh = (ROLE / "templates/goat-osquery-health.sh.j2").read_text()
+        self.assertIn("goat_edr_sensor_osquery.prom", sh)
+        self.assertIn('goat_edr_sensor_unit_active{sensor="osquery",unit="{{ goat_osquery_service }}"} $up', sh)
+        self.assertEqual(self.d["goat_osquery_health_interval"], "60s")
+
     def test_it_is_off_until_a_goatnet_turns_it_on(self):
         self.assertIs(self.d["goat_osquery_enabled"], False)
         self.assertEqual(self.d["goat_osquery_pack_set"], "auto")

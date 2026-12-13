@@ -1,0 +1,14 @@
+---
+# goat-osquery — no osquery health timer or unit-state series on this host.
+
+- name: goat-osquery | health timer off
+  ansible.builtin.systemd:
+    name: goat-osquery-health.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: goat-osquery | no health series
+  ansible.builtin.file:
+    path: "{{ goat_osquery_textfile_dir }}/goat_edr_sensor_osquery.prom"
+    state: absent

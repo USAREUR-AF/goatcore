@@ -74,6 +74,27 @@
   # A check run before the first install has no unit yet.
   ignore_errors: "{{ ansible_check_mode }}"
 
+- name: goat-osquery | health script
+  ansible.builtin.template:
+    src: goat-osquery-health.sh.j2
+    dest: "{{ goat_osquery_health_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: goat-osquery | health timer
+
+- name: goat-osquery | health units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - goat-osquery-health.service
+    - goat-osquery-health.timer
+  notify: goat-osquery | health timer
+
 - name: goat-osquery | the file goat-edr reads, named for it
   ansible.builtin.copy:
     dest: "{{ goat_edr_sensors_dir }}/osquery.json"
