@@ -6,6 +6,14 @@ engine:
 # Falco adapter reads (crates/goat-edr/src/falco.rs).
 rules_files:
   - {{ goat_falco_rules_path }}
+# config.d appends to falco.yaml's lists, so the package's default rules files
+# still load; Falco fires only the first rule an event matches, so they would
+# take events from goat's rules. Every rule is off but goat's.
+rules:
+  - disable:
+      rule: "*"
+  - enable:
+      tag: goat
 json_output: true
 json_include_output_property: true
 json_include_tags_property: true

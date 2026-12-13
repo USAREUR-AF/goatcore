@@ -38,6 +38,7 @@
         that:
           - _config.engine.kind == 'modern_ebpf'
           - _config.rules_files == [goat_falco_rules_path]
+          - "_config.rules == [{'disable': {'rule': '*'}}, {'enable': {'tag': 'goat'}}]"
           - _config.json_output
           - _config.file_output.enabled and not _config.file_output.keep_alive
           - _config.file_output.filename == goat_falco_events_path
