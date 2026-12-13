@@ -970,8 +970,13 @@ for G in $MEMBERS; do
               ../scripts/ansible-preflight.sh $INV$PLAY_INV ghcr-pull-preflight.yml -e "target=$G" -e "ghcr_preflight_var=$VAR" "${READ_LIMIT[@]}" ) > "$GHCR_LOG" 2>&1 \
             && GHCR_RC=0 || GHCR_RC=$?
         }
+        ghcr_recap() { sed -n '/PLAY RECAP/,$p' "$GHCR_LOG" | grep -E ' ok=[0-9]' || true; }
         ghcr_read
-        if [ "$GHCR_RC" != 0 ] && [ "${GOAT_DEPLOY_TRANSPORT_RETRY:-1}" != 0 ] && transport_failed "$GHCR_LOG"; then
+        # Only a dropped connection is read again: a read in which any host was refused
+        # stands as it is, so a host refused on the first read never passes as unreachable
+        # on the second.
+        if [ "$GHCR_RC" != 0 ] && [ "${GOAT_DEPLOY_TRANSPORT_RETRY:-1}" != 0 ] && transport_failed "$GHCR_LOG" \
+            && ! grep -qE 'failed=[1-9]' <<< "$(ghcr_recap)"; then
           note "$G: the connection dropped during the image read (log $GHCR_LOG); re-opening the transport and reading once more"
           [ "$TRANSPORT_KIND" != door ] || open_door || true
           mv "$GHCR_LOG" "$GHCR_LOG.first"
@@ -983,7 +988,7 @@ for G in $MEMBERS; do
         # of its own as before. Any other failure, a refusal on any host (the group's
         # hosts share its pin) among them, fails the group with its play not run. Every
         # row of the recap is read, however many hosts the group has.
-        GHCR_RECAP="$(sed -n '/PLAY RECAP/,$p' "$GHCR_LOG" | grep -E ' ok=[0-9]' || true)"
+        GHCR_RECAP="$(ghcr_recap)"
         if [ "$GHCR_RC" != 0 ] && [ -n "$GHCR_RECAP" ] && ! printf '%s' "$GHCR_RECAP" | grep -qE 'failed=[1-9]' \
             && printf '%s' "$GHCR_RECAP" | grep -qE 'unreachable=[1-9]'; then
           note "$G: a host was unreachable during the image read, and no host was refused; the play runs and reports its own hosts — log $GHCR_LOG"

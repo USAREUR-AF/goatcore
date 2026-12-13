@@ -39,7 +39,8 @@ YAML
   # with-aws: logs "ghcr <args>" for the image read and "play <args>" for the play.
   # The Nth read's outcome is line N of $STUBS/ghcr (the last line past the end):
   # ok | refused | unreachable | error (an ERROR! with no line the run quotes) | ninth (host-1
-  # unreachable, host-9 refused: a recap longer than eight rows).
+  # unreachable, host-9 refused: a recap longer than eight rows) | mixed (host-a refused,
+  # host-b unreachable).
   cat > "$FIXTURE/ops/scripts/with-aws" <<'SH'
 #!/usr/bin/env bash
 shift 2
@@ -55,6 +56,7 @@ case "$1" in
         refused) printf 'fatal: [host-a]: FAILED! => {"msg": "GB-683: host-a cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\nhost-a : ok=2 changed=0 unreachable=0 failed=1\n' "$REF"; exit 2 ;;
         unreachable) printf 'fatal: [host-b]: UNREACHABLE! => {"msg": "Connection timed out"}\nPLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\nhost-b : ok=0 changed=0 unreachable=1 failed=0\n'; exit 4 ;;
         error) printf 'ERROR! the playbook could not be loaded\n'; exit 1 ;;
+        mixed) printf 'fatal: [host-a]: FAILED! => {"msg": "GB-683: host-a cannot read %s from ghcr.io (denied)."}\nfatal: [host-b]: UNREACHABLE! => {"msg": "Connection timed out"}\nPLAY RECAP\nhost-a : ok=2 changed=0 unreachable=0 failed=1\nhost-b : ok=0 changed=0 unreachable=1 failed=0\n' "$REF"; exit 2 ;;
         ninth) printf 'fatal: [host-1]: UNREACHABLE! => {"msg": "Connection timed out"}\nfatal: [host-9]: FAILED! => {"msg": "GB-683: host-9 cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\n' "$REF"
           printf 'host-1 : ok=0 changed=0 unreachable=1 failed=0\n'
           for h in 2 3 4 5 6 7 8; do printf 'host-%s : ok=3 changed=0 unreachable=0 failed=0\n' "$h"; done
@@ -152,6 +154,16 @@ kinds() { [ -f "$STUBS/calls" ] && cut -d' ' -f1 "$STUBS/calls" | tr '\n' ' '; }
   [[ "$output" == *"its play did not run and nothing changed"* ]]
   [[ "$output" != *"no host was refused"* ]]
   [[ "$(kinds)" != *play* ]]
+}
+
+@test "a host refused on the first read fails the group, and the read is not tried again" {
+  # Read again, host-a would show as unreachable (line 2) and the refusal would be lost.
+  printf 'mixed\nunreachable\n' > "$STUBS/ghcr"
+  deploy
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GB-683: host-a cannot read $REF"* ]]
+  [[ "$output" == *"its play did not run and nothing changed"* ]]
+  [ "$(kinds)" = "ghcr " ]
 }
 
 @test "a failed read with no line to quote fails the group, and the run goes on to verify" {
