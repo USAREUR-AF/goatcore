@@ -1411,8 +1411,10 @@ BEGIN
   END IF;
 
   -- Seeds this site's rows from the sessions it still holds (the latest
-  -- issued_at per person) and turns the trigger on, in one transaction, so no
-  -- login falls between the two. Returns 'started', 'on' when the trigger was
+  -- issued_at per person) and turns the trigger on, in one transaction. The
+  -- lock on public.sessions first waits for the logins in flight and holds new
+  -- ones until the transaction ends, so no login falls between the seed's read
+  -- and the trigger turning on. Returns 'started', 'on' when the trigger was
   -- already on, or 'no-node' on a goatnet of one site (the trigger is turned
   -- on there too; it writes nothing while the site has no Spock node).
   CREATE OR REPLACE FUNCTION goat_identity_seen_start() RETURNS text
@@ -1420,6 +1422,7 @@ BEGIN
   DECLARE
     me text := goat_this_site();
   BEGIN
+    LOCK TABLE public.sessions IN SHARE ROW EXCLUSIVE MODE;
     IF (SELECT tgenabled FROM pg_trigger
          WHERE tgname = 'goat_identity_seen_record'
            AND tgrelid = 'public.sessions'::regclass) <> 'D' THEN

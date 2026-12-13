@@ -89,7 +89,14 @@ check "a login while it is off writes nothing" "$(q "SELECT count(*) FROM goat_i
 echo "== goat_identity_seen_start(): seed from this site's sessions, then on"
 login "$P" '2026-12-03 09:00'
 login "$R" '2026-11-20 09:00'
+# A login in flight when start begins: start waits for it, and the seed has it.
+Q=77777777-7777-4777-8777-777777777777
+as_kratos "INSERT INTO sessions (identity_id, issued_at) VALUES ('$Q', '2026-12-04 09:00'); SELECT pg_sleep(3);" >/dev/null &
+writer=$!
+sleep 1
 check "start at zagros_b" "$(q "SELECT goat_identity_seen_start();")" started
+wait "$writer"
+check "seed: a login committed while start waited" "$(seen "$Q" zagros_b)" 2026-12-04
 check "the trigger after start" "$(state)" O
 check "seed: the latest session of P" "$(seen "$P" zagros_b)" 2026-12-03
 check "seed: R" "$(seen "$R" zagros_b)" 2026-11-20

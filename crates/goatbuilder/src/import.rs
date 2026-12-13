@@ -390,25 +390,46 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         "not_run",
         format!("the sponsor's cap (vendors.sponsor_max_tier) {HUB_NOT_READ}"),
     ));
-    // last_active is the UTC date of the person's latest login at any site
-    // (goat_identity_seen, phoenix-provenance.md §4).
-    match f["last_active"]
+    // ADR 1089's dormancy signal: the later of the person's latest login at any
+    // site (last_active, the UTC date from goat_identity_seen,
+    // phoenix-provenance.md §4) and the latest last seen of the mesh peers
+    // whose peers.user_id is the person (the extract's mesh_peer machines).
+    let login = f["last_active"]
         .as_str()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-    {
-        Some(d) if d > c.now.date_naive() => checks.push(check(
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let mesh = doc["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m["fields"]["kind"] == "mesh_peer"
+                && m["fields"]["sponsor"].as_str().is_some()
+                && m["fields"]["sponsor"] == p["id"]
+        })
+        .filter_map(|m| time_of(&m["fields"]["last_seen"]))
+        .max();
+    let today = c.now.date_naive();
+    let mesh = mesh.map(|t| t.date_naive());
+    let latest = match (login, mesh) {
+        (Some(d), Some(m)) if m > d => Some((m, "a mesh peer last seen")),
+        (Some(d), _) => Some((d, "last active")),
+        (None, Some(m)) => Some((m, "a mesh peer last seen")),
+        (None, None) => None,
+    };
+    match latest {
+        _ if login.is_some_and(|d| d > today) => checks.push(check(
             "dormancy",
             "fail",
-            format!("last active {d}, after today"),
+            format!("last active {}, after today", login.unwrap_or(today)),
         )),
-        Some(d) if (c.now.date_naive() - d).num_days() <= c.dormancy_days => {
-            checks.push(check("dormancy", "pass", format!("last active {d}")))
+        Some((d, what)) if (today - d).num_days() <= c.dormancy_days => {
+            checks.push(check("dormancy", "pass", format!("{what} {d}")))
         }
-        Some(d) => {
+        Some((d, what)) => {
             checks.push(check(
                 "dormancy",
                 "fail",
-                format!("last active {d}, more than {} days ago", c.dormancy_days),
+                format!("{what} {d}, more than {} days ago", c.dormancy_days),
             ));
             indicators.push(indicator(
                 "dormant",
@@ -1546,7 +1567,9 @@ mod tests {
         assert_eq!(check_result(find(&es, "pb2"), "dormancy"), "fail");
         // A person's last active date, 14 days before now: within; 15: dormant.
         assert_eq!(check_result(find(&es, "a1"), "dormancy"), "pass");
-        assert_eq!(check_result(find(&es, "b2"), "dormancy"), "fail");
+        // b2's last login is 15 days before now, but b2's mesh peer pb1 was
+        // seen 2026-12-08 (ADR 1089: the later of the two).
+        assert_eq!(check_result(find(&es, "b2"), "dormancy"), "pass");
         assert_eq!(check_result(find(&es, "c3"), "dormancy"), "unrecorded");
         let mut ahead = doc();
         ahead["people"][2]["fields"]["last_active"] = json!("2026-12-11");
@@ -1568,7 +1591,27 @@ mod tests {
                 .collect()
         };
         assert_eq!(names("a1"), ["recent_change"]);
-        assert_eq!(names("b2"), ["no_sponsor", "dormant", "owner_site"]);
+        assert_eq!(names("b2"), ["no_sponsor", "owner_site"]);
+        // Without pb1, only pb2 (seen 2026-10-01) and the login: dormant.
+        let mut gone = doc();
+        gone["machines"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["id"] != "pb1");
+        let g = comb_of(&gone);
+        assert_eq!(check_result(find(&g, "b2"), "dormancy"), "fail");
+        assert!(find(&g, "b2")["indicators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "dormant"));
+        // A mesh peer alone is a last activity for a person with no recorded login.
+        let mut seen = doc();
+        seen["machines"].as_array_mut().unwrap().push(json!({"id": "pc3", "fields": {"kind": "mesh_peer", "groups": [], "sponsor": "c3", "last_seen": "2026-12-09T00:00:00Z"}}));
+        assert_eq!(
+            check_result(find(&comb_of(&seen), "c3"), "dormancy"),
+            "pass"
+        );
         assert_eq!(names("pb2"), ["dormant"]);
         // Report-only: the hub checks did not run, so no element is released.
         assert!(es.iter().all(|e| e["verdict"] != "released"));
