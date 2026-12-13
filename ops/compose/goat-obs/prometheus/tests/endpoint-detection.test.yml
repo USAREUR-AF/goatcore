@@ -16,17 +16,18 @@ tests:
       - {eval_time: 15m, alertname: EdrFindingPage, exp_alerts: []}
       - {eval_time: 15m, alertname: EdrAdapterStalled, exp_alerts: []}
 
-  # The first finding of an active high-severity rule pages, though its series
-  # starts at 1. The same finding from a detect-only rule, and an active rule's
-  # medium-severity finding, are counted and do not page.
+  # The first finding of an active high-severity rule pages: its series is
+  # written at 0 from goat-edr's first poll and rises to 1. The same finding
+  # from a detect-only rule, and an active rule's medium-severity finding, are
+  # counted and do not page.
   - interval: 1m
     input_series:
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
-        values: '_ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1'
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="mesh-key-read", severity="high", mode="detect-only"}'
-        values: '_ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1'
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="new-listener", severity="medium", mode="active"}'
-        values: '_ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1'
     alert_rule_test:
       - eval_time: 6m
         alertname: EdrFindingPage
@@ -55,8 +56,8 @@ tests:
               description: "goat-edr on obs-a recorded a finding of the active rule decoy-file-read in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-obs-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
       - {eval_time: 14m, alertname: EdrFindingPage, exp_alerts: []}
 
-  # A finding series that stops being scraped at 10 m (host reboot, Prometheus
-  # restart) and returns unchanged at 16 m does not page again.
+  # A scrape gap from 11 m to 15 m (host reboot, Prometheus restart); the
+  # series returns unchanged at 16 m and does not page again.
   - interval: 1m
     input_series:
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
@@ -66,8 +67,8 @@ tests:
       - {eval_time: 17m, alertname: EdrFindingPage, exp_alerts: []}
       - {eval_time: 20m, alertname: EdrFindingPage, exp_alerts: []}
 
-  # A finding recorded during a scrape gap: the series is absent from 11 m to
-  # 17 m and returns at 2. It pages when it returns.
+  # A finding recorded during a scrape gap (11 m to 17 m): the series returns
+  # at 2 and pages.
   - interval: 1m
     input_series:
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
@@ -82,9 +83,8 @@ tests:
               summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
               description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
 
-  # goat-edr restarts with its counts restored (the contract): its series is
-  # absent from 11 m to 15 m and returns at 3, unchanged, and does not page;
-  # a finding after the restart takes it to 4, which pages.
+  # goat-edr restarts with its counts kept (the contract) and returns at the
+  # old count, 3: no page. A later finding takes it to 4 and pages.
   - interval: 1m
     input_series:
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
@@ -92,6 +92,45 @@ tests:
     alert_rule_test:
       - {eval_time: 17m, alertname: EdrFindingPage, exp_alerts: []}
       - eval_time: 21m
+        alertname: EdrFindingPage
+        exp_alerts:
+          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
+            exp_annotations:
+              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
+              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
+
+  # goat-edr restarts above the old count: a finding while it started. Pages.
+  - interval: 1m
+    input_series:
+      - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
+        values: '3x10 _x5 4x10'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: EdrFindingPage
+        exp_alerts:
+          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
+            exp_annotations:
+              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
+              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
+      - eval_time: 20m
+        alertname: EdrFindingPage
+        exp_alerts:
+          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
+            exp_annotations:
+              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
+              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
+      - {eval_time: 22m, alertname: EdrFindingPage, exp_alerts: []}
+
+  # goat-edr restarts below the old count: its state was lost, so the series
+  # starts again at 0 (written from its first poll) and a finding takes it to
+  # 1. The reset is an increase: it pages.
+  - interval: 1m
+    input_series:
+      - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
+        values: '3x10 _x5 0x2 1x10'
+    alert_rule_test:
+      - {eval_time: 17m, alertname: EdrFindingPage, exp_alerts: []}
+      - eval_time: 19m
         alertname: EdrFindingPage
         exp_alerts:
           - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}

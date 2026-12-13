@@ -13,20 +13,19 @@ groups:
     rules:
       # A finding of an active rule at high or critical severity pages. A
       # detect-only rule's findings are counted and shown on the Endpoint
-      # dashboard and never page. goat-edr keeps each finding count across its
-      # own restarts (endpoint-detection.md, contract), so a count only rises.
-      # A series with no sample in the day before the last five minutes is new
-      # and counts its whole value (goat-edr creates it at 1); any other
-      # series pages when it is above its last value before the last five
-      # minutes, scrape gap or not. One that returns unchanged does not page.
+      # dashboard and never page. goat-edr's rule engine writes each loaded
+      # rule's series at 0 from its first poll and keeps the counts across its
+      # restarts (endpoint-detection.md, contract), so a finding is an
+      # increase. A count that rose while the series was not scraped (a host
+      # reboot, a Prometheus restart) pages when the series returns above its
+      # last value; one that returns unchanged does not.
       - alert: EdrFindingPage
         # The finding's own severity moves to finding_severity: the alert's
         # severity label is the pager tier and replaces it.
         expr: |
           label_replace(
             sum by (instance, peer, rule, severity) (
-                (goat_edr_findings_total{mode="active", severity=~"high|critical"}
-                  unless last_over_time(goat_edr_findings_total{mode="active", severity=~"high|critical"}[1d] offset 5m))
+                increase(goat_edr_findings_total{mode="active", severity=~"high|critical"}[5m])
               or
                 (goat_edr_findings_total{mode="active", severity=~"high|critical"}
                   > last_over_time(goat_edr_findings_total{mode="active", severity=~"high|critical"}[1d] offset 5m))
