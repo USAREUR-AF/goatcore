@@ -600,8 +600,13 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
 
     placed = {}   # this host's drawn files, per period, as the role recorded them when it planted
     for e, rec in ((facts or {}).get("issued_placements") or {}).items():
-        if str(e).lstrip("-").isdigit() and isinstance(rec, list):
-            placed[int(e)] = [r for r in rec if isinstance(r, dict) and drawn_root(r)]
+        # The role writes this record; a period it cannot have written is a damaged record, and
+        # planning past it would drop that period from retirement. An entry outside a marked
+        # directory is never acted on.
+        if not (str(e).lstrip("-").isdigit() and isinstance(rec, list) and all(isinstance(r, dict) for r in rec)):
+            raise Refused(f"the placement record's period {e!r} is not a list of placements; restore the record, "
+                          "or remove it to start a new one")
+        placed[int(e)] = [r for r in rec if drawn_root(r)]
     issued = {}   # period -> kind -> every port planted for that kind in that period, on any host
     for e, rec in ((resp.get("facts") or {}).get("issued_ports") or {}).items():
         if str(e).lstrip("-").isdigit() and isinstance(rec, dict):
@@ -633,11 +638,13 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
 
     def files_at(e, ports):
         files, taken = [], set()   # one allocation order, the same for a reconstruction
+        # An earlier period is rebuilt from today's host facts, which may leave fewer free names
+        # than it had: that rebuild keeps what it can draw and never stops this period's plan.
         for i, ep in enumerate(doc.get("deception_entry_points") or []):
             if ep.get("hosts") not in groups or ep.get("path"):
                 continue
             files += drawn_files(ep, i, Draw(seed, host_id, e), rkey, pkey, zone, templates, facts, ports,
-                                 e * days * 86400, taken)
+                                 e * days * 86400, taken, partial=e < epoch)
         return files
 
     cur, *was = port_sets(epoch)
@@ -727,10 +734,11 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
             "retire_units": retire_units, "issued_ports": issued_out, "issued_placements": placed_out}
 
 
-def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoch_start, taken=None):
+def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoch_start, taken=None, partial=False):
     """The files one drawn entry point plants on one host in one period. `taken` holds the
     directories earlier slots drew; a slot that draws one of them draws again, so two slots never
-    write the same file."""
+    write the same file. A plan refuses a slot with no free directory; a reconstruction of an
+    earlier period (`partial`) keeps the copies it could draw and stops there."""
     taken = set() if taken is None else taken
     kind = ep.get("kind")
     bait = ep.get("bait") if kind == "bait-file" else ("doc" if kind == "false-documentation" else None)
@@ -740,10 +748,14 @@ def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoc
     for copy in range(int(ep.get("count", 1))):
         slot = f"{index}:{copy}"
         parents = ep.get("parents") or (["/home", "/srv", "/opt", "/var/lib"] if bait == "ssh-key" else DIR_PARENTS)
+        if any(os.path.normpath("/" + str(p).lstrip("/")) == "/" for p in parents):
+            raise Refused(f"entry point {index}: / is not a parent; name a directory under it")
         root = draw_dir(draw, rkey, slot, parents, facts, templates.words)
         again = 0
         while root in taken:
             again += 1
+            if again > 64 and partial:
+                return out
             if again > 64:
                 raise Refused(f"entry point {index}: no free directory for copy {copy}; give it more parents or names")
             root = draw_dir(draw, rkey, f"{slot}#{again}", parents, facts, templates.words)
@@ -895,6 +907,8 @@ def lint(doc, mesh_hosts_text):
             for parent in ep.get("parents") or []:
                 if not os.path.isabs(parent):
                     problems.append(f"entry point {i}: parent {parent!r} is not absolute")
+                elif os.path.normpath("/" + parent.lstrip("/")) == "/":
+                    problems.append(f"entry point {i}: / is not a parent; name a directory under it")
             if not 1 <= int(ep.get("count", 1)) <= 10:
                 problems.append(f"entry point {i}: count is 1 to 10")
             continue

@@ -1002,6 +1002,31 @@ def test_one_directory_written_two_ways_is_reserved_once():
         assert all(r.startswith("/opt/") and "/./" not in r for r in roots)
 
 
+def test_an_earlier_period_that_no_longer_draws_in_full_never_stops_this_periods_plan(monkeypatch):
+    real = decoy.draw_dir
+    # Today's host facts leave the earlier period one directory name: every slot draws it.
+    monkeypatch.setattr(decoy, "draw_dir", lambda draw, *a: "/opt/" + decoy.marked(
+        decoy.recognition_key(SEED), "full", "hex", "-") if draw.epoch < 701 else real(draw, *a))
+    p = _plan(epoch=701)
+    assert [f for f in p["plant"] if f["root"]]
+    with pytest.raises(decoy.Refused, match="no free directory"):
+        _plan(epoch=700)
+
+
+@pytest.mark.parametrize("bad", [{"700": {"path": "/opt/x/a"}}, {"700": ["not a placement"]}, {"x": []}])
+def test_a_damaged_placement_record_stops_the_plan(bad):
+    with pytest.raises(decoy.Refused, match="placement record"):
+        _plan(epoch=701, facts=dict(RFACTS, issued_placements=bad))
+
+
+def test_the_filesystem_root_is_not_a_parent():
+    t = decoy.Templates(TDIR)
+    ep = {"kind": "false-documentation", "hosts": "zagros_hosts", "count": 1, "parents": ["/"]}
+    doc = {"deception_service_zone": ZONE, "deception_entry_points": [ep]}
+    with pytest.raises(decoy.Refused, match="not a parent"):
+        decoy.plan(doc, SEED, t, "zagros_hosts", "zagros-a", RFACTS, 700)
+
+
 def test_host_facts_leave_the_roles_own_directory_out_of_the_names_a_draw_imitates(tmp_path):
     parent = tmp_path / "lib"
     for n in ("goat-decoy", "postgresql", "docker"):
