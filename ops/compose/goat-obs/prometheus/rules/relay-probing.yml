@@ -67,6 +67,8 @@ groups:
       # An outside client completed TLS and closed before any HTTP. The
       # goatnet's own probes are dropped at the publisher
       # (relay_metrics_probe_sources), so this reads 0 in normal operation.
+      # With that list empty the publishers write tls_closed_early as null (no
+      # sample), so a goatnet that has not declared its probes gets no alert.
       # Info: connect-and-close is what TLS banner scanners do; it is recorded
       # (ALERTS, the dashboard, the weekly report) and pages nobody.
       - alert: RelayTlsClosedEarlyOutside

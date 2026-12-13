@@ -232,12 +232,23 @@ func authRejectBlockFromLogs(al string, windowMin int) AuthReject {
 		BadToken:         countLinesExcept(al, authRejectValidatorRe, authRejectTokNotRe),
 		MalformedFrame:   countMatchingLines(al, authRejectMalformedRe),
 		WSUpgradeFailed:  countLinesExcept(al, authRejectUpgradeRe, authRejectEarlyNotRe),
-		TLSClosedEarly:   countMatchingLines(al, authRejectEarlyRe),
+		TLSClosedEarly:   intp(countMatchingLines(al, authRejectEarlyRe)),
 		TLSFailed:        countLinesExcept(al, authRejectTLSRe, authRejectEOFRe),
 		RejectSources:    rejectSources(al),
 		WindowMin:        windowMin,
 		TopOffenders:     topAuthOffenders(al),
 	}
+}
+
+// probeSourcesDeclared reports whether RELAY_PROBE_SOURCES names at least one
+// address. Without one, tls_closed_early is published as null.
+func probeSourcesDeclared(sources string) bool {
+	for _, s := range strings.Split(sources, ",") {
+		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // dropProbeSourceLines removes the log lines of this goatnet's own probes
@@ -374,6 +385,8 @@ func deliveryBlock(al string, stats *relayStatsDoc, windowMin int) Delivery {
 }
 
 func ptr(v int64) *int64 { return &v }
+
+func intp(v int) *int { return &v }
 func atoi64(s string) int64 {
 	v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 	return v
@@ -389,7 +402,11 @@ func setDeliveryMeasurements(deep *Deep, logs string, logErr error, stats *relay
 	if logErr != nil {
 		return
 	}
-	ar := authRejectBlockFromLogs(dropProbeSourceLines(logs, os.Getenv("RELAY_PROBE_SOURCES")), windowMin)
+	sources := os.Getenv("RELAY_PROBE_SOURCES")
+	ar := authRejectBlockFromLogs(dropProbeSourceLines(logs, sources), windowMin)
+	if !probeSourcesDeclared(sources) {
+		ar.TLSClosedEarly = nil // the own probe's early closes are in it
+	}
 	ar.MeasuredAt = time.Now().Unix()
 	dv := deliveryBlock(logs, stats, windowMin)
 	deep.AuthReject, deep.Delivery = &ar, &dv

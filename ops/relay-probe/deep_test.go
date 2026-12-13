@@ -248,7 +248,7 @@ func TestAuthRejectBlock_ProbeReasonsAndSources(t *testing.T) {
 		{"MalformedFrame", got.MalformedFrame, 2},
 		{"WSUpgradeFailed", got.WSUpgradeFailed, 1},
 		// The obs host's blackbox tls_connect: TLS, then close before any HTTP.
-		{"TLSClosedEarly", got.TLSClosedEarly, 2},
+		{"TLSClosedEarly", *got.TLSClosedEarly, 2},
 		{"TLSFailed", got.TLSFailed, 1}, // the eof hand-off is benign and excluded
 		{"WSHandoffEOF", got.WSHandoffEOF, 1},
 		// 198.51.100.7, .8, .9, [2001:db8::5], 192.0.2.10, 192.0.2.50,
@@ -308,9 +308,14 @@ func TestDropProbeSourceLines(t *testing.T) {
 		`ws: handshake failed for 198.51.100.78:5001: expected binary frame as handshake, got Text("for 192.0.2.50:1"); closing silently`
 	got := authRejectBlockFromLogs(dropProbeSourceLines(logs, "192.0.2.50, 2001:db8::9"), 5)
 	// 192.0.2.5 is not 192.0.2.50: the whole address is compared.
-	if got.TLSClosedEarly != 2 || got.RejectSources != 3 || got.MalformedFrame != 1 {
+	if *got.TLSClosedEarly != 2 || got.RejectSources != 3 || got.MalformedFrame != 1 {
 		t.Errorf("TLSClosedEarly=%d RejectSources=%d MalformedFrame=%d, want 2, 3 and 1",
-			got.TLSClosedEarly, got.RejectSources, got.MalformedFrame)
+			*got.TLSClosedEarly, got.RejectSources, got.MalformedFrame)
+	}
+	for in, want := range map[string]bool{"": false, " , ": false, "192.0.2.50": true, " ,2001:db8::9": true} {
+		if probeSourcesDeclared(in) != want {
+			t.Errorf("probeSourcesDeclared(%q) = %v, want %v", in, !want, want)
+		}
 	}
 	if dropProbeSourceLines(logs, "") != logs {
 		t.Error("an empty source list must leave the log unchanged")

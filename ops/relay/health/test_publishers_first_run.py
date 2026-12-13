@@ -96,6 +96,16 @@ class FirstRun(unittest.TestCase):
         self.assertEqual(ar["malformed_frame"], 1)
         self.assertEqual(ar["reject_sources"], 1)
 
+    def test_metrics_publish_tls_closed_early_null_without_probe_sources(self):
+        logs = "ws: WS upgrade failed for 192.0.2.50:6000: WebSocket protocol error: Handshake not finished"
+        for sources in ("", " , "):
+            doc = self.run_publisher(HERE.parent / "metrics-publish.sh",
+                                     dict(self.RELAY_ENV, DOCKER_LOGS=logs, RELAY_PROBE_SOURCES=sources),
+                                     docker=True)
+            ar = doc["deep"]["auth_reject"]
+            self.assertIsNone(ar["tls_closed_early"], repr(sources))
+            self.assertEqual(ar["reject_sources"], 1)
+
     def test_metrics_publish_failed_log_read_publishes_no_zero(self):
         doc = self.run_publisher(HERE.parent / "metrics-publish.sh", self.RELAY_ENV, docker=True)
         ar = doc["deep"]["auth_reject"]

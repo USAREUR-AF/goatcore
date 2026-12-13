@@ -111,6 +111,12 @@ arsrc=$(printf '%s\n' "$alp" | grep -E 'handshake failed|handshake timed out|WS 
 if [ "$al_ok" = 0 ]; then
   arsig=null artok=null armal=null arupg=null arearly=null artls=null arsrc=null
 fi
+# With no probe source declared, the goatnet's own tls_connect probe closes
+# early on every scrape and cannot be told from an outside client, so
+# tls_closed_early is no measurement: null, as in collect.go.
+if [ -z "$(printf '%s' "${RELAY_PROBE_SOURCES:-}" | tr -d ' \t,')" ]; then
+  arearly=null
+fi
 # --- delivery health --------------------------------------------
 # The wedge class that cost months of investigation was INVISIBLE from every
 # surface: the relay counted its silent drops on the ADR 1055 stats endpoint
