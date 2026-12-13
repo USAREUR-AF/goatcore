@@ -299,6 +299,7 @@
     block: |
       PEER_NODE_EXPORTER_TARGET={{ peer_node_exporter_target }}
       PEER_SIGNAL_METRICS_TARGET={{ peer_signal_metrics_target }}
+      NODE_EXPORTER_TEXTFILE_HOST_DIR={{ node_exporter_textfile_host_dir | default('/var/lib/node_exporter/textfile') }}
       POSTGRES_EXPORTER_PASSWORD={{ postgres_exporter_password }}
       POSTGRES_EXPORTER_SPOCK_DATABASES={{ pg_monitoring_spock_databases | join(',') }}
       {% if _pedt_db_tls %}
