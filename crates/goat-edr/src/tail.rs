@@ -171,14 +171,17 @@ impl Tail {
         ctx: &mut Ctx,
         sink: &mut dyn FnMut(&[Event]) -> Result<()>,
     ) -> Result<usize> {
-        let at_path = fs::metadata(&self.path).ok().map(|m| m.ino());
+        let stat = fs::metadata(&self.path);
+        let at_path = stat.as_ref().ok().map(|m| m.ino());
         if self.file.is_none() && self.inode != 0 {
             self.file = self.open_current()?;
         }
         if self.file.is_none() {
-            match at_path {
-                Some(_) => self.restart(adapter, ctx, sink)?,
-                None => return Ok(0),
+            match stat {
+                Ok(_) => self.restart(adapter, ctx, sink)?,
+                // No sensor file yet: nothing to read.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+                Err(e) => return Err(e).with_context(|| format!("stat {}", self.path.display())),
             }
         }
         let mut buf = Vec::new();
@@ -223,14 +226,17 @@ impl Tail {
             let offset = self.read_at + start as u64;
             // Before `skip_to`, a line the last run wrote into an event is not
             // handed to the adapter again; one it held is.
+            // It still counts as read, so held records age as they did.
             if offset >= self.skip_to || self.replay.contains(&offset) {
                 self.held.push((self.seq, offset));
-                self.seq += 1;
                 let line = String::from_utf8_lossy(&buf[start..end]);
                 events.extend(adapter.translate_line(&line, ctx));
-                let keep = adapter.held();
-                self.held.retain(|(s, _)| keep.binary_search(s).is_ok());
+            } else {
+                events.extend(adapter.skip_line(ctx));
             }
+            self.seq += 1;
+            let keep = adapter.held();
+            self.held.retain(|(s, _)| keep.binary_search(s).is_ok());
             lines += 1;
             start = end + 1;
         }
@@ -249,12 +255,31 @@ impl Tail {
     }
 }
 
+/// Takes group and other access off the open output file.
+fn owner_only(f: &fs::File, output: &Path) -> Result<()> {
+    let meta = f
+        .metadata()
+        .with_context(|| format!("stat {}", output.display()))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        f.set_permissions(fs::Permissions::from_mode(
+            meta.permissions().mode() & 0o700,
+        ))
+        .with_context(|| format!("chmod {}", output.display()))?;
+    }
+    Ok(())
+}
+
 /// Appends events to the output file, one JSON line each, and syncs it. The
 /// file is created `0600`, and an existing one loses any group or other access:
 /// events carry process arguments. A write that fails is rolled back.
 pub fn append(output: &Path, events: &[Event]) -> Result<()> {
     if events.is_empty() {
-        return Ok(());
+        // Nothing to write: an existing file still loses group and other access.
+        return match fs::File::open(output) {
+            Ok(f) => owner_only(&f, output),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("open {}", output.display())),
+        };
     }
     let mut text = String::new();
     for e in events {
@@ -268,13 +293,7 @@ pub fn append(output: &Path, events: &[Event]) -> Result<()> {
         .mode(0o600)
         .open(output)
         .with_context(|| format!("open {}", output.display()))?;
-    let meta = f
-        .metadata()
-        .with_context(|| format!("stat {}", output.display()))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        f.set_permissions(fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("chmod {}", output.display()))?;
-    }
+    owner_only(&f, output)?;
     let len = whole_lines(&mut f).with_context(|| format!("read {}", output.display()))?;
     if let Err(e) = f.write_all(text.as_bytes()).and_then(|()| f.sync_data()) {
         // The offset is not saved, so these events are written again: what
@@ -460,6 +479,79 @@ mod tests {
         assert_eq!(written.len(), 2);
         let raw = written[1].raw.as_ref().unwrap().to_string();
         assert!(raw.contains("audit(1.0:7)"), "{raw}");
+    }
+
+    #[test]
+    fn an_empty_batch_secures_an_existing_output_and_creates_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("events.jsonl");
+        append(&out, &[]).unwrap();
+        assert!(!out.exists());
+        fs::write(&out, "").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
+        append(&out, &[]).unwrap();
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_sensor_directory_that_cannot_be_searched_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sensor");
+        fs::create_dir(&sub).unwrap();
+        let log = sub.join("s.log");
+        append_to(&log, "a\n");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = fs::metadata(&log).is_err();
+        let (mut a, mut c) = (Lines::default(), ctx());
+        let mut sink = |_: &[Event]| Ok(());
+        let got = Tail::new(&log, dir.path(), "falco").poll(&mut a, &mut c, &mut sink);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        if !refused {
+            return; // run as root: nothing is refused
+        }
+        let err = got.unwrap_err();
+        assert!(format!("{err:#}").contains("s.log"), "{err:#}");
+    }
+
+    #[test]
+    fn lines_skipped_after_a_restart_still_age_a_held_record() {
+        use crate::auditd::Auditd;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("audit.log");
+        let rec = "type=SYSCALL msg=audit(1.0:7): arch=c000003e syscall=4 pid=5 key=\"x\"";
+        append_to(&log, &format!("{rec}\n{}", "garbage\n".repeat(62)));
+        let mut written: Vec<Event> = Vec::new();
+        {
+            let (mut a, mut c) = (Auditd::default(), ctx());
+            let mut sink = |e: &[Event]| {
+                written.extend_from_slice(e);
+                Ok(())
+            };
+            // One poll: the record held, 62 lines written.
+            Tail::new(&log, dir.path(), "auditd")
+                .poll(&mut a, &mut c, &mut sink)
+                .unwrap();
+        }
+        assert_eq!(written.len(), 62);
+        // Two more lines: the second is the 64th after the record, as in a
+        // run that never stopped, so one poll gives the record up.
+        append_to(&log, "garbage\ngarbage\n");
+        let (mut a, mut c) = (Auditd::default(), ctx());
+        let mut sink = |e: &[Event]| {
+            written.extend_from_slice(e);
+            Ok(())
+        };
+        Tail::new(&log, dir.path(), "auditd")
+            .poll(&mut a, &mut c, &mut sink)
+            .unwrap();
+        assert_eq!(written.len(), 65);
+        assert!(written[62..].iter().any(|e| e
+            .raw
+            .as_ref()
+            .is_some_and(|r| r.to_string().contains("audit(1.0:7)"))));
     }
 
     #[test]
