@@ -118,6 +118,7 @@ class Wiring(unittest.TestCase):
                                             "SIGNAL_SERVER_IMAGE ghcr.io/zagros/c:1",
                                             "COMPOSE_PROFILES federation-proxy"])
 
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
     def test_the_federation_proxy_image_is_read_only_under_its_profile(self):
         entries = next(t for t in load(MGMT_HOST)[0]["pre_tasks"]
                        if imports(t, "tasks/ghcr-pull-preflight.yml"))["vars"]["ghcr_preflight_images"]
@@ -138,6 +139,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(re.findall(r'"R=\[(.*?)\]"', p.stdout), [want for _, _, want in cases])
 
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
     def test_the_postgres_a_spiffe_helper_image_is_read_only_when_postgres_tls_is_on(self):
         entries = next(t for t in load(MGMT_HOST)[0]["pre_tasks"]
                        if imports(t, "tasks/ghcr-pull-preflight.yml"))["vars"]["ghcr_preflight_images"]
