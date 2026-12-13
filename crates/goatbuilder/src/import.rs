@@ -397,7 +397,7 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
     let login = f["last_active"]
         .as_str()
         .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    let mesh = doc["machines"]
+    let peers: Vec<&Value> = doc["machines"]
         .as_array()
         .into_iter()
         .flatten()
@@ -406,10 +406,24 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
                 && m["fields"]["sponsor"].as_str().is_some()
                 && m["fields"]["sponsor"] == p["id"]
         })
+        .collect();
+    let mesh = peers
+        .iter()
         .filter_map(|m| time_of(&m["fields"]["last_seen"]))
-        .max();
+        .max()
+        .map(|t| t.date_naive());
+    // A linked peer whose last seen the extract does not hold (NetBird keeps
+    // it in peer_connections, local to its site): the mesh part is unknown.
+    let mesh_unrecorded = peers
+        .iter()
+        .find(|m| is_unrecorded(&m["fields"]["last_seen"]))
+        .map(|m| {
+            m["fields"]["last_seen"]["unrecorded"]
+                .as_str()
+                .unwrap_or("a mesh peer's last seen is unrecorded")
+                .to_string()
+        });
     let today = c.now.date_naive();
-    let mesh = mesh.map(|t| t.date_naive());
     let latest = match (login, mesh) {
         (Some(d), Some(m)) if m > d => Some((m, "a mesh peer last seen")),
         (Some(d), _) => Some((d, "last active")),
@@ -417,14 +431,31 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         (None, None) => None,
     };
     match latest {
-        _ if login.is_some_and(|d| d > today) => checks.push(check(
-            "dormancy",
-            "fail",
-            format!("last active {}, after today", login.unwrap_or(today)),
-        )),
+        _ if login.is_some_and(|d| d > today) || mesh.is_some_and(|m| m > today) => {
+            let (d, what) = match login.filter(|d| *d > today) {
+                Some(d) => (d, "last active"),
+                None => (mesh.unwrap_or(today), "a mesh peer last seen"),
+            };
+            checks.push(check(
+                "dormancy",
+                "fail",
+                format!("{what} {d}, after today"),
+            ))
+        }
         Some((d, what)) if (today - d).num_days() <= c.dormancy_days => {
             checks.push(check("dormancy", "pass", format!("{what} {d}")))
         }
+        // Older than the threshold, but a linked peer's last seen is not
+        // known: the evidence cannot say the person is unused.
+        Some((d, what)) if mesh_unrecorded.is_some() => checks.push(check(
+            "dormancy",
+            "unrecorded",
+            format!(
+                "{what} {d}, more than {} days ago, and {}",
+                c.dormancy_days,
+                mesh_unrecorded.unwrap_or_default()
+            ),
+        )),
         Some((d, what)) => {
             checks.push(check(
                 "dormancy",
@@ -439,9 +470,12 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         None => checks.push(check(
             "dormancy",
             "unrecorded",
-            f["last_active"]["unrecorded"]
-                .as_str()
-                .unwrap_or("the extract records no last activity as a date"),
+            mesh_unrecorded.unwrap_or_else(|| {
+                f["last_active"]["unrecorded"]
+                    .as_str()
+                    .unwrap_or("the extract records no last activity as a date")
+                    .to_string()
+            }),
         )),
     }
     if let Some(o) = f["owner_site"].as_str() {
@@ -1612,6 +1646,28 @@ mod tests {
             check_result(find(&comb_of(&seen), "c3"), "dormancy"),
             "pass"
         );
+        // A linked peer seen after today fails, as a login after today does.
+        let mut ahead_peer = doc();
+        ahead_peer["machines"][2]["fields"]["last_seen"] = json!("2026-12-11T00:00:00Z");
+        assert_eq!(
+            check_result(find(&comb_of(&ahead_peer), "b2"), "dormancy"),
+            "fail"
+        );
+        // A linked peer whose last seen is unrecorded: an old login alone is
+        // not dormant, and adds no indicator.
+        let mut local = gone.clone();
+        for m in local["machines"].as_array_mut().unwrap() {
+            if m["fields"]["sponsor"] == "b2" {
+                m["fields"]["last_seen"] = json!({"unrecorded": "peer_connections"});
+            }
+        }
+        let l = comb_of(&local);
+        assert_eq!(check_result(find(&l, "b2"), "dormancy"), "unrecorded");
+        assert!(!find(&l, "b2")["indicators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "dormant"));
         assert_eq!(names("pb2"), ["dormant"]);
         // Report-only: the hub checks did not run, so no element is released.
         assert!(es.iter().all(|e| e["verdict"] != "released"));
