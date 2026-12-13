@@ -128,6 +128,7 @@ GB-683. In check mode the host is logged in to nothing and nothing is read.
 | `mgmt-host.yml` | `pre_tasks`, before the `mgmt-host-compose-watch` pause and the roles; tag `always` | every image the stack's `.env` pins, from group_vars or else the key the `.env` already holds (`netbird_mgmt_image`, `signal_server_image`, `postgres_spock_image`, `mgmt_host_bootstrap_image`, the Ory, Traefik, federation-proxy and SPIFFE-helper images) |
 | `coordinated-upgrade.yml` | phase 1, before the pause and the stop of `management-a`; `any_errors_fatal`, so one host's refusal stops every site | `target_image` |
 | `ghcr-pull-preflight.yml` | on its own, for a deploy tool to run before a component's play: `-e target=<group> -e ghcr_preflight_var=<pin variable>` | the image that variable holds on each host; a host where it is not set to an image fails |
+| `ops/scripts/deploy-component.sh` | before each group's component play (not for a release artifact), as `ghcr-pull-preflight.yml` with the component's pin variable, limited to the group or the `--node` machine; a refusal fails that group with its play not run | the component's pinned image |
 
 A host that fails here was not paused and had nothing changed.
 

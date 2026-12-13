@@ -942,6 +942,9 @@ for G in $MEMBERS; do
     [ -z "$IMAGE_ORG" ] || SHOWN="$(printf '%s' "$WANT" | sed "s#{{ ghcr_org }}#${IMAGE_ORG}#g")"
     note "$G: deploying $SHOWN"
     if [ "$DRY" = 1 ]; then
+      if [ "$RELEASE" = 0 ] && [ -f "$REPO/ops/ansible/ghcr-pull-preflight.yml" ]; then
+        note "DRY: first (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV ghcr-pull-preflight.yml -e target=$G -e ghcr_preflight_var=$VAR ${LIMIT[*]:--l $G}) > $LOGDIR/goat-deploy-$COMP-$G-$TS-ghcr.log"
+      fi
       note "DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${GROUP_LIMIT:+ -l $G}${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}}${EXTRA_VARS[*]:+ ${EXTRA_VARS[*]}}${LIMIT[*]:+ ${LIMIT[*]}}) > $LOG"
     else
       [ "$TRANSPORT_KIND" != door ] || open_door || note "$G: door to $NAME did not re-open; trying the play anyway"
@@ -951,6 +954,36 @@ for G in $MEMBERS; do
             ../scripts/ansible-preflight.sh $INV$PLAY_INV "$PLAY_WORD" ${TARGET_FLAG}"$G" ${GROUP_LIMIT:+-l "$G"} ${ROUTER_VARS[@]+"${ROUTER_VARS[@]}"} ${EXTRA_VARS[@]+"${EXTRA_VARS[@]}"} ${LIMIT[@]+"${LIMIT[@]}"} ) > "$1" 2>&1 \
           && DEPLOY_RC=0 || DEPLOY_RC=$?
       }
+      # Before the component's play changes a host: each target host logs in to
+      # ghcr.io and reads $VAR's pinned image (ops/ansible/ghcr-pull-preflight.yml).
+      # A host the registry refuses fails here in seconds with GB-683, with nothing
+      # on it changed and mgmt-host-compose-watch not paused. A release artifact
+      # pulls no image; a tree without the play skips the read and says so.
+      if [ "$RELEASE" = 0 ] && [ -f "$REPO/ops/ansible/ghcr-pull-preflight.yml" ]; then
+        GHCR_LOG="$LOGDIR/goat-deploy-$COMP-$G-$TS-ghcr.log"
+        # Limited to the group, or to the --node machine, so the gates in
+        # ansible-preflight.sh (the rehearsal gate among them) judge these hosts.
+        READ_LIMIT=(-l "$G"); [ "${#LIMIT[@]}" -eq 0 ] || READ_LIMIT=("${LIMIT[@]}")
+        ghcr_read() {
+          # shellcheck disable=SC2086 # INV and PLAY_INV are words; the names in them hold no space
+          ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+              ../scripts/ansible-preflight.sh $INV$PLAY_INV ghcr-pull-preflight.yml -e "target=$G" -e "ghcr_preflight_var=$VAR" "${READ_LIMIT[@]}" ) > "$GHCR_LOG" 2>&1 \
+            && GHCR_RC=0 || GHCR_RC=$?
+        }
+        ghcr_read
+        if [ "$GHCR_RC" != 0 ] && [ "${GOAT_DEPLOY_TRANSPORT_RETRY:-1}" != 0 ] && transport_failed "$GHCR_LOG"; then
+          note "$G: the connection dropped during the image read (log $GHCR_LOG); re-opening the transport and reading once more"
+          [ "$TRANSPORT_KIND" != door ] || open_door || true
+          mv "$GHCR_LOG" "$GHCR_LOG.first"
+          ghcr_read
+        fi
+        if [ "$GHCR_RC" != 0 ]; then
+          note "$G: a target host cannot read $COMP's pinned image, so its play did not run and nothing changed — log $GHCR_LOG"
+          grep -oE 'GB-683: [^"]*|fatal:.*|REFUSE.*' "$GHCR_LOG" | head -3 | cut -c1-400 | sed 's/^/      /'; RC=1; continue
+        fi
+      elif [ "$RELEASE" = 0 ]; then
+        note "$G: this tree has no ops/ansible/ghcr-pull-preflight.yml; the hosts' read of the pinned image is skipped"
+      fi
       run_play "$LOG"
       # A dropped connection, not a failed task: re-open the door (door transport)
       # and run the play once more. The play is idempotent, so a second run after
