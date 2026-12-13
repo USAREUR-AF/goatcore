@@ -16,6 +16,10 @@
 # Roll back: systemctl disable --now falco-modern-bpf.service; apt-get remove
 # falco; delete /etc/falco/config.d/goat.yaml, /etc/falco/rules.d/goat.yaml,
 # /etc/logrotate.d/goat-falco and /etc/goat-edr/sensors.d/falco.json.
+# Its health series: systemctl disable --now goat-falco-health.timer; delete
+# {goat_falco_health_script}, /etc/systemd/system/goat-falco-health.{service,timer} and
+# <textfile dir>/goat_edr_sensor_falco.prom (or rerun with goat_falco_enabled: false,
+# which does all of this but the package removal).
 
 - name: Falco, modern eBPF, goat rules, detect-only
   hosts: "{{ target | mandatory }}"

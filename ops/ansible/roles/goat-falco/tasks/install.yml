@@ -7,6 +7,19 @@
 # The package's own setup chooses no driver and enables no falcoctl: the role
 # starts the modern eBPF unit itself, and nothing fetches rules from outside
 # the goatnet (falcoctl's artifact follower stays masked below).
+# Offline (GOAT_DEPLOY_OFFLINE=1) Falco comes only from the site bundle: a
+# host whose bundle lists no Falco source stops here unless Falco is
+# already installed, so a source left from an earlier online run is never
+# used to fetch it.
+- name: goat-falco | offline, Falco comes from the site bundle
+  ansible.builtin.assert:
+    that: goat_falco_from_bundle or _goat_falco_is_installed
+    fail_msg: >-
+      goat-falco: GOAT_DEPLOY_OFFLINE=1 and the site bundle lists no Falco source,
+      and Falco is not installed. Build the bundle with Falco's source, or run online.
+    quiet: true
+  when: lookup('env', 'GOAT_DEPLOY_OFFLINE') == '1'
+
 - name: goat-falco | packages
   ansible.builtin.apt:
     name: "{{ goat_falco_packages }}"
@@ -109,7 +122,18 @@
   loop:
     - goat-falco-health.service
     - goat-falco-health.timer
+  register: _goat_falco_health_units
   notify: goat-falco | health timer
+
+# On every run, not only when a unit changed: a host turned off and on again
+# has unchanged units and a stopped timer.
+- name: goat-falco | health timer runs
+  ansible.builtin.systemd:
+    name: goat-falco-health.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ _goat_falco_health_units is changed }}"
+  ignore_errors: "{{ ansible_check_mode }}"
 
 - name: goat-falco | the file goat-edr reads, named for it
   ansible.builtin.copy:

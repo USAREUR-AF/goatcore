@@ -5,6 +5,18 @@
 # Falco's internet source with the key this role pins. Either way apt checks
 # the source's signature against that key.
 
+- name: goat-falco | whether Falco is installed
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Status}", falco]
+  register: _goat_falco_dpkg
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: goat-falco | installed or not
+  ansible.builtin.set_fact:
+    _goat_falco_is_installed: "{{ 'install ok installed' in (_goat_falco_dpkg.stdout | default('')) }}"
+
 - name: goat-falco | the site bundle's apt source on this node
   ansible.builtin.slurp:
     src: "{{ goat_falco_bundle_apt_source }}"
@@ -41,9 +53,11 @@
     - not goat_falco_from_bundle
     - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
+# Also when Falco is not installed yet, so a run after a refresh that failed
+# refreshes again rather than finding the source unchanged.
 - name: goat-falco | refresh apt after adding Falco's source
   ansible.builtin.apt:
     update_cache: true
   when:
-    - goat_falco_source_added is changed
+    - goat_falco_source_added is changed or not _goat_falco_is_installed
     - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'

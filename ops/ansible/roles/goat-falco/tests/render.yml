@@ -44,10 +44,14 @@
           - _config.file_output.filename == goat_falco_events_path
         quiet: true
 
+    - name: the rule set holds goat's rules
+      ansible.builtin.assert:
+        that: _rules | length >= 6
+        fail_msg: "{{ _rules | length }} rules rendered"
+
     - name: every rule is detect-only and names the adapter's fields
       ansible.builtin.assert:
         that:
-          - _rules | length >= 6
           - item.tags is contains('detect-only')
           - item.tags is contains('goat')
           - goat_falco_output_fields | reject('in', item.output | regex_findall('%([a-z0-9_.]+)')) | list == []
