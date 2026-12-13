@@ -2,13 +2,21 @@
 # under a fault, one per line: fault<TAB>scenario<TAB>failure<TAB>why. A scenario's
 # failures are known only when every one of them is the listed failure (chaos-summary.sh
 # reads run.sh's HARNESS_FAILS file); any other failure fails the job. Remove a line
-# when its scenario passes under the fault.
+# when its scenario passes under the fault. A name the run makes up (8 or more hex
+# digits, 9 or more decimal digits) is written <id> and matches any such name.
 #
 # skew: site B's database runs 120 s behind. Spock resolves an insert or update conflict
 # by last update wins on commit time, so the site whose clock is behind loses where a
 # correct clock makes it win. These scenarios' expected spock.exception_log /
 # spock.resolutions rows name the winner a correct clock gives; every other check of the
-# scenario holds. Measured: Actions run 48499353650.
+# scenario holds, but in portal-c1-schema-same-version-both-sides the version both sites
+# keep is A's for the same reason. Measured: Actions run 48499353650; the
+# portal-c1-schema lines in every skew run of #3284 and of the nightly on main.
+#
+# oneway: site A's connections to site B's database are dropped (lib/faults.sh), so A's
+# subscription to B stops while B's subscription to A keeps replicating A's writes. A
+# check that expects B not to see A's write during the cut, or a conflict entry after
+# the heal, fails. Measured: every oneway run of #3284.
 skew	console-c1-negative-pair-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	console-c1-reactivation-request-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	console-c3-admin-invite-revoke-vs-accept	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
@@ -43,6 +51,11 @@ skew	portal-c2-local-rule-ratify-at-a-arrival-lapse-at-b	spock.exception_log / s
 skew	portal-x6-network-admin-remove-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	portal-x8-first-multipub-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	portal-x8-govern-reconcile-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
+skew	portal-c1-schema-same-version-both-sides	a: resolution queue entries for v2 of h<id>'s topic: got 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version', want 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version'	last update wins reads the skewed commit time
+skew	portal-c1-schema-same-version-both-sides	a: schema versions of h<id>'s topic, with their bytes: got 'v1=schema v1,v2=schema v2 from a', want 'v1=schema v1,v2=schema v2 from b'	last update wins reads the skewed commit time
+skew	portal-c1-schema-same-version-both-sides	b: resolution queue entries for v2 of h<id>'s topic: got 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version', want 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version'	last update wins reads the skewed commit time
+skew	portal-c1-schema-same-version-both-sides	b: schema versions of h<id>'s topic, with their bytes: got 'v1=schema v1,v2=schema v2 from a', want 'v1=schema v1,v2=schema v2 from b'	last update wins reads the skewed commit time
+skew	portal-c1-schema-same-version-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 oneway	console-c1-negative-pair-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	console-c1-reactivation-request-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	console-c2-operator-key-approve-owner-only	b: approval off the owner site: got '409 wrong_state', want '409 not_owner'	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
@@ -147,3 +160,49 @@ oneway	portal-x5-revoke-at-a-mint-at-b	harness error: the scenario's steps exite
 oneway	portal-x6-network-admin-remove-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	portal-x8-first-multipub-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	portal-x8-govern-reconcile-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
+oneway	console-c2-claim-both-runners	b: a claim of c2-shared-<id> asked off the owner site: got '409 not_approved', want '409 not_owner'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c2-invite-edit-owner-only	b: invite not addressed off the owner site: got 'c2-addr-a-<id>@example.org', want ''	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-hold-release-both-sides	a: release actions for peer-<id>'s hold after heal: got '2 act-<id>=done,act-<id>=queued', want '1 act-<id>=done'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-hold-release-both-sides	b: release actions for peer-<id>'s hold after heal: got '2 act-<id>=done,act-<id>=queued', want '1 act-<id>=done'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-decision-at-a-cut-at-b	a: active identities for c3-offcut-<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-decision-at-a-cut-at-b	a: live setup keys named c3-offcut-<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-decision-at-a-cut-at-b	b: active identities for c3-offcut-<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-decision-at-a-cut-at-b	b: live setup keys named c3-offcut-<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-decision-at-a-cut-at-b	runner b revoked c3-offcut-<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c3-offboard-runs-at-both-sites	runner b revoked c3-off-<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-operator-key-both-sides	a: queue entries for c26-opkey-<id>'s key: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-operator-key-both-sides	a: requests for c26-opkey-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-operator-key-both-sides	b: queue entries for c26-opkey-<id>'s key: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-operator-key-both-sides	b: requests for c26-opkey-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-org-slug-both-sides	a: queue entries for h-<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-org-slug-both-sides	b: queue entries for h-<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-ssh-key-both-sides	a: queue entries for c4-ssh-<id>'s key: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-c4-ssh-key-both-sides	b: queue entries for c4-ssh-<id>'s key: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-x3-parent-cycle-both-sides	a: open parent edges between h-<id> and h-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	console-x3-parent-cycle-both-sides	b: open parent edges between h-<id> and h-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	cross-c3-hold-at-a-release-at-b	a: holds standing for P1: got '', want '<id>'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	cross-c3-hold-at-a-release-at-b	b: holds standing for P1: got '', want '<id>'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-ledger-line-both-sides	b: recording the line while cut off: got 'refused: duplicate key value violates unique constraint "carriage_local_rules_pkey" Key (id)=(lr_<id>) already exists.', want 'accepted'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-ledger-line-both-sides	the id the two sites gave the line: got 'refused: duplicate key value violates unique constraint "carriage_local_rules_pkey" Key (id)=(lr_<id>) already exists.', want 'lr_<id>'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-schema-same-version-both-sides	a: resolution queue entries for v2 of h<id>'s topic: got '', want 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-schema-same-version-both-sides	a: schema versions of h<id>'s topic, with their bytes: got 'v1=schema v1,v2=schema v2 from a', want 'v1=schema v1,v2=schema v2 from b'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-schema-same-version-both-sides	b: resolution queue entries for v2 of h<id>'s topic: got '', want 'collision version v2 uploaded at two sites with different bytes: sha256 <id> kept, <id> replaced; upload the replaced bytes as a new version'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-schema-same-version-both-sides	b: schema versions of h<id>'s topic, with their bytes: got 'v1=schema v1,v2=schema v2 from a', want 'v1=schema v1,v2=schema v2 from b'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c1-topic-create-both-sides	b: registering h<id>/harness/new/v1 while cut off: got 'refused: duplicate key value violates unique constraint "topics_pkey" Key (id)=(<id>) already exists.', want 'accepted'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c2-carriage-generation-owner-only	b: B serves the stored number for the stored hash: got 'refused: carriage pod <id> belongs to site site_a, and this is site site_b', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c3-grant-revoke-both-sides	a: ledger rows for grant-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c3-grant-revoke-both-sides	b: ledger rows for grant-<id>: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c3-offboard-at-a-edit-at-b	b: the org's name at B after its refused rename: got '', want '<id>'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c4-alias-both-sides	a: queue entries for hl<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c4-alias-both-sides	b: claim for hl<id> while cut off: got 'refused: alias taken', want 'claimed'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c4-alias-both-sides	b: queue entries for hl<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-c5-boot-migration-once	b: B's leaf after B's own start: got '<id>', want 'hm<id>'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-quota-both-sides	a: live machines in hq<id>'s custody: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-quota-both-sides	a: queue entries for hq<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-quota-both-sides	b: live machines in hq<id>'s custody: got '1', want '2'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-quota-both-sides	b: queue entries for hq<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-remove-last-admins-both-sides	a: active admins of hg<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-remove-last-admins-both-sides	a: queue entries for hg<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-remove-last-admins-both-sides	b: active admins of hg<id>: got '1', want '0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x3-remove-last-admins-both-sides	b: queue entries for hg<id>: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
+oneway	portal-x8-govern-reconcile-both-sides	b: the reconcile nominated <id> while cut off: got '0', want '1'	oneway keeps A->B, so A's write reaches B during the cut (seen in all five runs on #3284)
