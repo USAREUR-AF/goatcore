@@ -222,13 +222,13 @@ func TestDockerLogsPreservesFailure(t *testing.T) {
 // Real goat-relay line shapes (goat-relay/src/listener/ws.rs, quic.rs) for the
 // rejects a client without the relay secret produces
 // (docs/design/intrusion-and-probing-observability.md E8).
-const probeRejectLogFixture = `ws: handshake failed for 198.51.100.7:51234: validator rejected: invalid auth signature; closing silently
-ws: handshake failed for 198.51.100.7:51235: validator rejected: invalid auth signature; closing silently
-quic: handshake failed for 198.51.100.8:40000: validator rejected: too short for HMAC-SHA256 signature; closing connection
-ws: handshake failed for [2001:db8::5]:443: validator rejected: unbound auth token rejected; closing silently
-ws: handshake failed for 192.0.2.10:1111: validator rejected: expired auth token; closing silently
+const probeRejectLogFixture = `ws: handshake failed for 198.51.100.7:51234: validator rejected: parse error: invalid auth signature; closing silently
+ws: handshake failed for 198.51.100.7:51235: validator rejected: parse error: invalid auth signature; closing silently
+quic: handshake failed for 198.51.100.8:40000: validator rejected: parse error: too short for HMAC-SHA256 signature; closing connection
+ws: handshake failed for [2001:db8::5]:443: validator rejected: parse error: unbound auth token rejected; closing silently
+ws: handshake failed for 192.0.2.10:1111: validator rejected: parse error: expired auth token; closing silently
 ws: handshake failed for 198.51.100.9:2222: handshake parse: buffer too short; closing silently
-ws: handshake failed for 198.51.100.9:2223: expected binary frame as handshake, got Text("x"); closing silently
+ws: handshake failed for 198.51.100.9:2223: expected binary frame as handshake, got Text("for 192.0.2.201:1 for 192.0.2.202:1"); closing silently
 ws: WS upgrade failed for 203.0.113.20:3333: WebSocket protocol error: No "Connection: upgrade" header
 ws: WS upgrade failed for 192.0.2.50:6000: WebSocket protocol error: Handshake not finished
 ws: WS upgrade failed for 192.0.2.50:6001: WebSocket protocol error: Handshake not finished
@@ -252,8 +252,8 @@ func TestAuthRejectBlock_ProbeReasonsAndSources(t *testing.T) {
 		{"TLSFailed", got.TLSFailed, 1}, // the eof hand-off is benign and excluded
 		{"WSHandoffEOF", got.WSHandoffEOF, 1},
 		// 198.51.100.7, .8, .9, [2001:db8::5], 192.0.2.10, 192.0.2.50,
-		// 203.0.113.20, .21; not .22 (benign eof), and a port is never part of
-		// the address.
+		// 203.0.113.20, .21; not .22 (benign eof), not the addresses inside
+		// the client's Text frame, and a port is never part of the address.
 		{"RejectSources", got.RejectSources, 8},
 	}
 	for _, c := range checks {
@@ -288,7 +288,7 @@ func TestDeep_ProbeReasonKeysInJSON(t *testing.T) {
 	if err := json.Unmarshal(body, &m); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	for _, key := range []string{"bad_signature", "bad_token", "malformed_frame", "ws_upgrade_failed", "tls_closed_early", "tls_failed", "reject_sources"} {
+	for _, key := range []string{"bad_signature", "bad_token", "malformed_frame", "ws_upgrade_failed", "tls_closed_early", "tls_failed", "reject_sources", "measured_at"} {
 		if _, ok := m[key]; !ok {
 			t.Errorf("auth_reject missing key %q (bash field name)", key)
 		}

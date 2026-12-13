@@ -189,7 +189,7 @@ var (
 	// Handshake rejects a client without the relay secret produces
 	// (intrusion-and-probing-observability.md E8), byte-identical to
 	// metrics-publish.sh's arsig/artok/armal/arupg/artls/arsrc.
-	authRejectSigRe       = regexp.MustCompile(`validator rejected: invalid auth signature`)
+	authRejectSigRe       = regexp.MustCompile(`validator rejected: (parse error: )?invalid auth signature`)
 	authRejectValidatorRe = regexp.MustCompile(`validator rejected: `)
 	authRejectTokNotRe    = regexp.MustCompile(`expired auth token|invalid auth signature`)
 	authRejectMalformedRe = regexp.MustCompile(`handshake parse:|expected binary frame|deprecated Hello`)
@@ -253,15 +253,17 @@ func countLinesExcept(text string, re, not *regexp.Regexp) int {
 }
 
 // rejectSources counts distinct source addresses on reject lines (any
-// handshake, upgrade or TLS failure except the benign hand-off EOF), the bash
-// `grep -oE 'for (...):[0-9]+' | sed | sort -u | wc -l`.
+// handshake, upgrade or TLS failure except the benign hand-off EOF). Only the
+// first address on a line counts: the listener writes the peer's address
+// first ("... failed for <peer>: <error>"), and the error text after it can
+// carry bytes the client sent. The bash publisher's awk match() is the same.
 func rejectSources(al string) int {
 	seen := map[string]bool{}
 	for _, line := range strings.Split(al, "\n") {
 		if !authRejectAnyRe.MatchString(line) || authRejectEOFRe.MatchString(line) {
 			continue
 		}
-		for _, m := range authRejectSourceRe.FindAllStringSubmatch(line, -1) {
+		if m := authRejectSourceRe.FindStringSubmatch(line); m != nil {
 			seen[m[1]] = true
 		}
 	}
@@ -357,6 +359,7 @@ func setDeliveryMeasurements(deep *Deep, logs string, logErr error, stats *relay
 		return
 	}
 	ar := authRejectBlockFromLogs(logs, windowMin)
+	ar.MeasuredAt = time.Now().Unix()
 	dv := deliveryBlock(logs, stats, windowMin)
 	deep.AuthReject, deep.Delivery = &ar, &dv
 }

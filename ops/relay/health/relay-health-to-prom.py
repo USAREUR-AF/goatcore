@@ -157,6 +157,17 @@ def main():
             # rejections", not "no data"). ws_handoff_eof is a benign QUIC-race
             # reason — carried for context, not alerted on.
             ar = deep.get("auth_reject")
+            # Counts measured longer ago than their own window before this
+            # report are not the last window: a relay that stopped publishing
+            # would otherwise repeat its last counts for up to the ingest age
+            # cap and hold the rejection alerts on one old reading. Drop the
+            # block; the alerts see no sample. A publisher without
+            # measured_at is written as before.
+            measured = ar.get("measured_at") if isinstance(ar, dict) else None
+            generated = data.get("generated")
+            if isinstance(measured, (int, float)) and isinstance(generated, (int, float)):
+                if generated - measured > (ar.get("window_min") or 5) * 60:
+                    ar = None
             if isinstance(ar, dict):
                 # bad_signature to tls_failed are the reasons a client without
                 # the relay secret produces (intrusion-and-probing-observability.md

@@ -17,10 +17,19 @@ def render(doc):
     return out.stdout.splitlines()
 
 
+GENERATED = 1797000000
+
+
 def relay(auth_reject):
-    return {"generated": 1797000000, "deep": 1, "relays": [
+    return {"generated": GENERATED, "deep": 1, "relays": [
         {"name": "relay-a", "region": "r1", "goatnet": "zagros",
          "deep": {"auth_reject": auth_reject}}]}
+
+
+FULL = {"expired_token": 1, "ws_upgrade_timeout": 0, "ws_handoff_eof": 0,
+        "bad_signature": 40, "bad_token": 0, "malformed_frame": 0,
+        "ws_upgrade_failed": 0, "tls_failed": 0, "tls_closed_early": 0, "reject_sources": 12,
+        "window_min": 5, "top_offenders": []}
 
 
 class RejectReasons(unittest.TestCase):
@@ -44,6 +53,22 @@ class RejectReasons(unittest.TestCase):
         self.assertIn('reason="expired_token"', joined)
         self.assertNotIn('reason="bad_signature"', joined)
         self.assertNotIn("goat_relay_reject_sources_5m{", joined)
+
+
+class MeasuredAt(unittest.TestCase):
+    def test_counts_measured_within_the_window_are_written(self):
+        joined = "\n".join(render(relay(dict(FULL, measured_at=GENERATED - 20))))
+        self.assertIn('goat_relay_auth_reject_5m{relay="relay-a",reason="bad_signature"} 40', joined)
+        self.assertIn('goat_relay_reject_sources_5m{relay="relay-a"} 12', joined)
+
+    def test_counts_older_than_their_window_write_no_sample(self):
+        joined = "\n".join(render(relay(dict(FULL, measured_at=GENERATED - 301))))
+        self.assertNotIn("goat_relay_auth_reject_5m{", joined)
+        self.assertNotIn("goat_relay_reject_sources_5m{", joined)
+
+    def test_a_publisher_without_measured_at_is_written(self):
+        joined = "\n".join(render(relay(FULL)))
+        self.assertIn('goat_relay_reject_sources_5m{relay="relay-a"} 12', joined)
 
 
 if __name__ == "__main__":

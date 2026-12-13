@@ -65,6 +65,9 @@ type AuthReject struct {
 	RejectSources    int            `json:"reject_sources"`
 	WindowMin        int            `json:"window_min"`
 	TopOffenders     []AuthOffender `json:"top_offenders"`
+	// MeasuredAt is when the window was read (unix seconds). The bridge drops
+	// counts measured longer ago than WindowMin before the report it renders.
+	MeasuredAt int64 `json:"measured_at"`
 }
 
 // AuthOffender is one source IP's expired-auth-token rejection count in the
