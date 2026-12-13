@@ -10,7 +10,7 @@ ansible-playbook -i <inventory> ops/ansible/goat-edr-deploy.yml -e target=<group
 
 | Input | Where it comes from |
 |---|---|
-| `goat_edr_version`, `goat_edr_sha256.<arch>` | A goatcore release `goat-edr/v<version>` and the digests of `goat-edr-linux-amd64` and `goat-edr-linux-arm64` in its signed `SHA256SUMS` ([release notes](../../../../.github/release-notes/goat-edr.md)). The role stops while either is empty |
+| `goat_edr_version`, `goat_edr_sha256.<arch>` | A goatcore release `goat-edr/v<version>` and the digests of `goat-edr-linux-amd64` and `goat-edr-linux-arm64` in its signed `SHA256SUMS` (the release's notes give the cosign check to run first). The role stops while either is empty |
 | `/etc/goat-edr/sensors.d/*.json` | One file per sensor, written by the sensor roles: `{"name", "version", "path"}`. The role stops on a host with none |
 | peer and mesh address | `netbird status --json` on the host, or `goat_edr_peer` and `goat_edr_mesh_address` |
 | `site_id` | The goatnet's group_vars |
