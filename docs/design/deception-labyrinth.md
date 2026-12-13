@@ -95,11 +95,13 @@ The labyrinth has one part on a goatnet host, the door, and everything else on a
 
 ### The door
 
-The door is a byte copier on the host that runs the decoy responder. It accepts a connection for a decoy name on a declared port (`labyrinth_door_ports`) and opens one connection to the labyrinth host, with a fixed-size header it computes from the decoy name and the source mesh address (§5). It interprets nothing the intruder sends and nothing the labyrinth replies.
+The door is a byte copier on the host that runs the decoy responder. It accepts a connection on a declared port (`labyrinth_door_ports`) and opens one connection to the labyrinth host, with a fixed-size header it computes from the decoy name and the source mesh address (§5). It interprets nothing the intruder sends and nothing the labyrinth replies.
 
-- **Reaching it.** Decoy names already resolve to the responder's host (deception-layer.md §How a request reaches it). The planted document names the door port. One access rule admitting that port from the mesh is declared with the goatnet's other rules (ADR 1185); the HTTP responder needed none.
+- **The port names the decoy.** Every decoy name resolves to the responder's one address, and an SSH connection carries no destination host name, so the door learns the name from the port alone. Planting gives each `labyrinth-entry` document a door port that no other planted entry holds, and the role writes the door's table of port to decoy name from the plan. The door listens only on ports in that table.
+- **Reaching it.** Decoy names already resolve to the responder's host (deception-layer.md §How a request reaches it). The planted document names the door port. One access rule admitting the door ports from the mesh is declared with the goatnet's other rules (ADR 1185); the HTTP responder needed none.
 - **Its confinement** is the decoy responder's, with one change: the unit's own user may open connections to the labyrinth host's address and door port and nowhere else. The rule is `meta skuid <uid> ip daddr <labyrinth> tcp dport <port> accept` ahead of the existing `meta skuid <uid> ct state new drop`, and the role's connection test covers both. The responder's unit may write only its own metrics file (`ReadWritePaths`); the door's unit has the same sandbox with its own file, `goat_decoy_labyrinth.prom` in the same textfile directory, as its only writable path, created by the role and owned by the unit's user.
 - **The first connection is a touch.** The door writes a metrics file of its own in the textfile directory (`goat_decoy_labyrinth.prom`), never the responder's file, which the responder rewrites from its own state: `goat_decoy_touches_total{kind="labyrinth-entry"}`, its entry count kept across restarts, and `goat_decoy_kind_last_touch_timestamp_seconds{kind="labyrinth-entry"}`, the time of the newest entry. `DecoyTouched` already pages on any series of that timestamp, so an entry pages through the chain that already exists, with the kind.
+- **Each connection is attributed on the goatnet side.** The door writes one line per connection to its standard output, which the host's journal keeps: the time, the source mesh address, the decoy name and the world identity it sent. The header carries the world identity and not the name or address, so this line is what joins a world's record to who entered it and through which decoy.
 - **The link** is a cable or VLAN that holds the door host and the labyrinth host and nothing else, or, for a labyrinth in a cloud account, the internet with the labyrinth's firewall admitting the door's address only. ADR 1326 puts every connection between a goatnet's machines inside NetBird. The labyrinth host is a machine of no goatnet, so the door link runs outside NetBird, and ADR 1337 decision 3 sets its limits. It carries only what an intruder typed and what the labyrinth replied.
 
 An internet door (the labyrinth host's own public address, for decoy credentials planted where an outsider finds them) is designed for a later stage. It accepts the same decoy credentials and no others.
@@ -133,7 +135,7 @@ The record is taken by the labyrinth host, outside every microVM, in three parts
 | Disk copies | The record keeper copies each host machine's disk at sleep and at world end | Uploaded files, edits, shell history | The intruder controls what a host disk holds; the copy is exact |
 | Terminal transcript | The front machine writes each SSH session's clear text, as framed records, to a raw disk. The record keeper copies each new block to the host's own storage within one second | Every command and its output, with the time of each chunk | A compromise of the front machine, from that moment on. Records already copied are out of its reach |
 
-The record keeper checks the transcript against the wire capture: each transcript chunk must match an SSH packet of the same connection in time and in size class. A mismatch sets `goat_labyrinth_record_mismatch`, pages, and marks the world's transcript as untrusted from that chunk. The stage machine, which runs goat's own parsers and is the likeliest machine to be compromised, produces no part of the record: its work is all visible in the wire capture.
+The record keeper checks the transcript against the wire capture: each transcript chunk must match an SSH packet of the same connection in time and in size class. A mismatch sets `goat_labyrinth_record_mismatch`, pages, and marks the world's transcript as untrusted from that chunk. The check catches a chunk dropped, added or moved in time. It does not prove the clear text: a compromised front machine can write a different command of the same length at the same moment, and the encrypted capture still matches. The transcript's text therefore rests on the front machine being uncompromised, which takes an exploit of stock OpenSSH, and the disk copies and the clear-text parts of the wire capture are the evidence that does not. The stage machine, which runs goat's own parsers and is the likeliest machine to be compromised, produces no part of the record: its work is all visible in the wire capture.
 
 ## 4. Containment
 
@@ -203,7 +205,7 @@ The pool manager reads the door's header, which comes from the goatnet side, and
 
 Every draw in a world is `HMAC(world seed, field \|\| coordinates)`: the address of a host, the path of a file, the index of a log line. That gives consistency without storing the world: the same question gets the same answer. The seed's randomness gives unpredictability: a holder of the code, the templates, the labyrinth key and the planted document still cannot compute any value of a world that does not exist yet, and cannot compute a second intruder's world from the first.
 
-A returning intruder, the same decoy and source, gets the stored seed and so the same world, with what they wrote. A world is deleted `labyrinth_world_retention_days` after its last connection, and the next entry draws a new one. The entry points are drawn too: the planting tool draws each entry document's wording, user name and door port from its template and fresh randomness on the control machine, and a replant draws again.
+A returning intruder, the same decoy and source, gets the stored seed and so the same world, with what they wrote. A world is deleted `labyrinth_world_retention_days` after its last connection, and the next entry draws a new one. The entry points are drawn too: the planting tool draws each entry document's wording, user name and door port (one of the declared ports that no other planted entry holds) from its template and fresh randomness on the control machine, and a replant draws again.
 
 ### What is drawn
 
@@ -276,7 +278,7 @@ Every move is recorded by the labyrinth host from outside every microVM (§3, Th
 
 | Event | Read from | Fields |
 |---|---|---|
-| Entry | The door's counter and the door link capture | Source mesh address, decoy name, time |
+| Entry | The door's line in the door host's journal, joined to the world by the world identity (§3, The door) | Source mesh address, decoy name, time |
 | SSH connection, first or lateral | Wire capture: the SSH version exchange and key-exchange offer are clear text | Client version string, HASSH of the client's offer ([HASSH](https://github.com/salesforce/hassh)), target host, time |
 | Credential presented, every command and its output | Terminal transcript | Text, time of each keystroke and each output chunk |
 | Files copied in or out | Terminal transcript (`scp`, `sftp`) and disk copies | Name, size, SHA-256; the file is kept |
@@ -347,7 +349,7 @@ An intruder can try to make the labyrinth spend without limit, so every resource
 | Worlds at once; worlds per source | 8; 1 | Pool manager. Past it, the door's connection is refused |
 | Live host machines per world | 12; older ones sleep | Pool manager |
 | Memory and CPU per machine | 256 MiB; one vCPU at half a core | Firecracker configuration and the jailer's cgroup |
-| Disk per host; per world | 512 MiB; 2 GiB | Sparse image size |
+| Disk per host; per world | 512 MiB; 2 GiB for all of a world's host disks, asleep or live | Per host, the sparse image size. Per world, the pool manager keeps the world's host disks in a file system of their own, of that size, so a write past it fails in the guest as a disk error |
 | Network and disk rate | Per device | Firecracker's rate limiters |
 | Wire capture and transcript per world | 1 GiB | Record keeper; past it the world is ended |
 | Model replies per world | 200 | The machine that runs the model |
