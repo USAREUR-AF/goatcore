@@ -166,6 +166,15 @@ if [ "$HOSTS" = 1 ]; then
   RC3_DIGEST="$(build_push v0.1.0-rc.3 rc3)"
   HOT_DIGEST="$(build_push sha-$HOT1 hotfix)"
   HOT2_DIGEST="$(build_push sha-$HOT2 hotfix2)"
+  # The secret canary's pin (overlay.py) names e2e-canary-secret:sha-<the commit under
+  # test> at the base canary's digest. The deploy reads every pinned image on each host
+  # before its play, so the registry holds that image under that name, as CI's
+  # e2e-canary-secret-image.yml would.
+  docker tag "ghcr.io/usareur-af/e2e-canary:v0.0.0" "ghcr.io/usareur-af/e2e-canary-secret:sha-$HOT1"
+  docker push "ghcr.io/usareur-af/e2e-canary-secret:sha-$HOT1" > "$RECORD/push-secret-sha-$HOT1.log" 2>&1 \
+    || die "docker push of e2e-canary-secret:sha-$HOT1 to the hermetic registry failed: $(tail -3 "$RECORD/push-secret-sha-$HOT1.log" | tr '\n' ' ')"
+  SECRET_DIGEST="$(crane digest "ghcr.io/usareur-af/e2e-canary-secret:sha-$HOT1")" || die "the hermetic registry holds no e2e-canary-secret:sha-$HOT1 after the push"
+  [ "$SECRET_DIGEST" = "$CANARY_DIGEST" ] || die "e2e-canary-secret:sha-$HOT1 has digest $SECRET_DIGEST, not the base canary's $CANARY_DIGEST that its pin names"
   say "hosts: three containers that look like management hosts"
   build_with_mirror_fallback -q -f "$HERE/host/$HOST_DOCKERFILE" -t e2e-host "$HERE/host" >/dev/null
   for h in dev preprod prod; do
