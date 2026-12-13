@@ -39,7 +39,7 @@ goat admin members move --from <one of its groups> --to QUARANTINED \
   --reason "<finding or alert>: <why>"
 ```
 
-Commit the entry in `holds.yaml` and open a pull request. CI proves the change a narrowing, so one owner approves it at once; then deploy the file. If the peer must be off the mesh before that lands, revoke it (section 4) and still write the entry, so the record exists.
+Commit the file the command prints and open a pull request: the peer's existing entry file when it already has an entry, otherwise `holds.yaml`. CI proves the change a narrowing, so one owner approves it at once; then deploy the file. If the peer must be off the mesh before that lands, revoke it (section 4) and still write the entry, so the record exists.
 
 **On a goatnet that warrant does not govern**, the move is written live. Run it once without `--apply`, read the plan, then run it with `--apply`:
 
@@ -52,14 +52,16 @@ goat admin members move --from <one of its groups> --to QUARANTINED \
 
 The plan must list exactly one peer. `--apply` writes an operator-action audit event.
 
-**Check it.** `goat admin peer ls` shows the peer in `QUARANTINED` and `All` only. Isolation changes the mesh, not the host: processes on the host keep running, and certificates it holds stay valid until they expire, with no fabric port to use them on.
+For a peer a person owns, the move first reads the owner's Ory roles live. When that lookup fails, the move refuses before it changes anything: revoke the peer instead (section 4).
+
+**Check it.** `goat admin peer ls` shows the peer in `QUARANTINED` and `All` only. If it shows another group, removing that group failed part way. Running the same command again does not finish the job: it finds the peer already in `QUARANTINED` and strips nothing. On an ungoverned goatnet, remove each remaining group with `goat admin members move --from <remaining group> --to QUARANTINED --handle <peer id> --apply`, which drops the peer from that group; on either kind, revoking the peer (section 4) also ends it. A command that succeeds is not proof of isolation; only this check is. Isolation changes the mesh, not the host: processes on the host keep running, and certificates it holds stay valid until they expire, with no fabric port to use them on.
 
 ## 3. Release
 
 Release only when the investigation has explained the evidence.
 
 - **Governed goatnet:** revert the commit that added the hold (`git revert <sha>` in a pull request) and deploy the file. The peer gets back the entry it had before, or its key's defaults where it had none.
-- **Ungoverned goatnet:** move the peer back into the first group on the list kept in step 2, then add the remaining groups from the list in the admin dashboard:
+- **Ungoverned goatnet:** move the peer back into the first group on the list kept in step 2 other than `All`, then add the remaining groups from the list in the admin dashboard. The destination must be a group an enabled policy names; the move refuses any other, `All` included where no enabled policy names it, and leaves the peer in `QUARANTINED`:
 
   ```bash
   goat admin members move --from QUARANTINED --to <first group> --handle <peer id> --apply
@@ -101,8 +103,10 @@ SVIDs already issued stay valid until they expire: one hour for workload SVIDs a
 **Principal revocation** ends a person's or system's access everywhere: every peer of the handle, its Ory identity and its fabric grants ([ADR 1031](../adr/1031-credential-revocation-mesh-first-offboarding.md)). It is a separate decision. Before running it, list every peer the handle holds (`goat admin peer ls`, names that start `peer-<handle>`) and name each in the incident record, because all of them go:
 
 ```bash
-goat admin onboard <handle> --revoke
+goat admin onboard <handle> --env <env> --revoke
 ```
+
+Pass `--env <env>` when the handle's manifest is `ops/operators/<env>/<handle>.yml`; leave it out only for a flat `ops/operators/<handle>.yml`.
 
 **Undo.** Re-admission is a fresh enrollment: lift the ban with `spire-server agent evict -spiffeID <the agent>`, enroll the peer again, and run the host's deploy play, which recreates its entries.
 
@@ -112,4 +116,4 @@ Until `goat edr respond` writes the `goat.edr.response/v1` record, write one rec
 
 ## With the site cut off
 
-`goat admin members move` on an ungoverned goatnet, `goat admin peer cut` and the `spire-server` commands call only the site's NetBird management server and SPIRE server, so they work with the site's wide-area link down. On a governed goatnet the hold entry needs its pull request merged and the file deployed; when that cannot happen in time, revoke the peer and write the entry once the link is back.
+`goat admin members move` on an ungoverned goatnet, `goat admin peer cut` and the `spire-server` commands call only the site's NetBird management server and SPIRE server, so they work with the site's wide-area link down. On a governed goatnet the hold entry needs its pull request merged and the file deployed; when that cannot happen in time, revoke the peer and write the entry once the link is back. For a peer a person owns, the move also needs the live Ory lookup of section 2; when the outage makes Ory unreachable, the move refuses, and revocation is the rung that works.

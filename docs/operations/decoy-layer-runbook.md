@@ -29,7 +29,9 @@ A decoy was used. Nothing legitimate uses one, so treat the alert as an intrusio
    | `file` | Someone with write access on that host changed or replaced a planted file |
    | One request from a goatnet service's address | The goatnet's own tooling; see "A touch from our own tooling" |
 
-4. **Contain the source** with the [containment runbook](edr-containment-runbook.md): isolate or revoke the peer. The decoy layer changes no access itself.
+4. **Contain the source** with the [containment runbook](edr-containment-runbook.md): isolate or revoke the peer. The decoy layer changes no access itself. The runbook starts from a peer, and two kinds of touch name none:
+   - `file`: the touch names the file and the host the deploy run stopped on, not who wrote it. That host is the peer to contain. Its audit log, where `goat-auditd` runs, names the process and user that wrote the file (`ausearch -f <path>`).
+   - `responder-zenoh`: the touch names a session (`zid:<id>`) or `fabric`, not a mesh address. Until the peer behind the session is known, stay at the page rung: keep the decoy planted, and record the session id and times in the incident.
 5. **Find the entry point.** A touch on the responder began at a planted file. Run the deploy play (below) with no changes: it stops and names any planted file whose content was edited.
 
 The alert clears one hour after the last touch.
