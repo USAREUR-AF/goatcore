@@ -87,6 +87,7 @@ jobs:
             crates/Cargo.toml
             crates/clippy.toml
             crates/goat-cli/**
+            crates/goat-edr/**
             crates/goat-errors/**
             crates/goat-federation/**
             crates/goat-fun/**

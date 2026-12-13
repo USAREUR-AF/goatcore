@@ -1,6 +1,7 @@
 //! `goat-edr run --config <file> [--once]`: tails each configured sensor file,
 //! translates its records into goat events, appends them to the output file,
-//! and writes the metrics textfile. `--once` reads what is there and exits.
+//! and writes the metrics textfile. `--once` reads what is there, however
+//! much, and exits.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -63,7 +64,8 @@ fn sources(cfg: &Config) -> Result<Vec<Source>> {
     Ok(out)
 }
 
-fn poll_all(cfg: &Config, sources: &mut [Source]) -> Result<()> {
+fn poll_all(cfg: &Config, sources: &mut [Source]) -> Result<usize> {
+    let mut total = 0;
     let output = cfg.output.clone();
     let mut sink = |events: &[goat_edr::event::Event]| tail::append(&output, events);
     for s in sources.iter_mut() {
@@ -71,6 +73,7 @@ fn poll_all(cfg: &Config, sources: &mut [Source]) -> Result<()> {
         if lines > 0 {
             s.last_event = Some(clock::now().0);
         }
+        total += lines;
     }
     if let Some(dir) = &cfg.textfile_dir {
         let m: Vec<SensorMetrics> = sources
@@ -83,7 +86,7 @@ fn poll_all(cfg: &Config, sources: &mut [Source]) -> Result<()> {
             .collect();
         metrics::write(dir, &m)?;
     }
-    Ok(())
+    Ok(total)
 }
 
 fn run(args: &[String]) -> Result<()> {
@@ -94,10 +97,13 @@ fn run(args: &[String]) -> Result<()> {
     }
     let mut srcs = sources(&cfg)?;
     loop {
-        poll_all(&cfg, &mut srcs)?;
+        let lines = poll_all(&cfg, &mut srcs)?;
+        if once && lines == 0 {
+            // A pass that reads nothing has flushed what adapters hold.
+            return Ok(());
+        }
         if once {
-            // A second pass reads nothing new and flushes what adapters hold.
-            return poll_all(&cfg, &mut srcs);
+            continue;
         }
         std::thread::sleep(Duration::from_millis(cfg.poll_interval_ms));
     }
