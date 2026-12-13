@@ -17,7 +17,9 @@
 #
 # Images outside ghcr.io/<ghcr_org> and empty entries are skipped, and so is an image the
 # host already holds by its digest: the deploy does not pull it (files/pull-needed.py), so
-# a site that cannot reach ghcr.io still deploys what it holds. In check mode nothing is
+# a site that cannot reach ghcr.io still deploys what it holds. A caller whose pull
+# asks the registry even for a held digest (a plain `docker pull`) sets
+# ghcr_preflight_read_held: true, and every image is read. In check mode nothing is
 # logged in and nothing is read. The login reads
 # GHCR_READ_TOKEN from the controller's environment and is a no-op without it, as
 # in the docker-engine role. An answer from the network or registry in
@@ -37,6 +39,7 @@
   ansible.builtin.command:
     argv: [docker, image, inspect, --format, "{{ '{{' }}.Id{{ '}}' }}", "{{ item }}"]
   loop: "{{ _ghcr_preflight_refs | select('search', '@sha256:[0-9a-f]{64}$') | list }}"
+  when: not (ghcr_preflight_read_held | default(false) | bool)
   register: _ghcr_preflight_held
   changed_when: false
   failed_when: false

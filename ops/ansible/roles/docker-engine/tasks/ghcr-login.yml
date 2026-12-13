@@ -1,7 +1,7 @@
 ---
 # The host's login to ghcr.io and the check that it reads a private package.
-# The docker-engine role imports this file (its tasks keep the ghcr-login tag,
-# so `--tags ghcr-login` runs exactly them), and a deploy whose pinned image is
+# The docker-engine role imports this file under the ghcr-login tag (so
+# `--tags ghcr-login` runs exactly these tasks), and a deploy whose pinned image is
 # private runs it before anything on the host changes
 # (ops/ansible/tasks/ghcr-pull-preflight.yml).
 
@@ -24,7 +24,6 @@
   when: (lookup('env', 'GHCR_READ_TOKEN') | default('')) | length > 0
   no_log: true
   changed_when: false
-  tags: [ghcr-login]
 
 # Inspect an explicitly configured, independently verified PRIVATE target.
 # Public targets can succeed anonymously, and a skipped probe establishes no
@@ -42,4 +41,3 @@
   when:
     - (lookup('env', 'GHCR_READ_TOKEN') | default('')) | length > 0
     - ghcr_private_probe_image | default('') | length > 0
-  tags: [ghcr-login]

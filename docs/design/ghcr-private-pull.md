@@ -111,7 +111,10 @@ runs those same `ghcr-login` tasks on each target host, then
 `docker manifest inspect <pinned ref>` there for every image the deploy pins
 from `ghcr.io/<ghcr_org>`. An image the host already holds by its digest is not read: the deploy does not
 pull it (`files/pull-needed.py`), so a site that cannot reach ghcr.io still
-deploys what it holds. A refusal fails the host in seconds with
+deploys what it holds; `coordinated-upgrade.yml` reads its `target_image` even
+when held, since its pull is a plain `docker pull` that asks the registry. The
+federation-proxy image is read only when its compose profile is on. A refusal
+fails the host in seconds with
 [GB-683](../reference/errors/GB-683.md), which says whether
 `GHCR_READ_TOKEN` was unset on the controller or does not reach the package; a
 login that fails is GB-683 too, before any read, with the token never printed.

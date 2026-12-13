@@ -59,12 +59,13 @@ def flat(tasks):
 class Wiring(unittest.TestCase):
     def test_the_role_runs_the_same_login_tasks_under_its_tag(self):
         main = load(ROLE_MAIN)
-        self.assertEqual(sum(1 for t in main if imports(t, "ghcr-login.yml")), 1,
-                         "docker-engine imports tasks/ghcr-login.yml once")
+        imp = [t for t in main if imports(t, "ghcr-login.yml")]
+        self.assertEqual(len(imp), 1, "docker-engine imports tasks/ghcr-login.yml once")
+        self.assertIn("ghcr-login", imp[0].get("tags", []), "the role's import carries the ghcr-login tag")
         login = load(LOGIN)
         self.assertEqual(len(login), 2, "the login and the private-package probe")
         for t in login:
-            self.assertIn("ghcr-login", t.get("tags", []), f"{t['name']}: tagged ghcr-login")
+            self.assertNotIn("tags", t, f"{t['name']}: untagged, so --tags ghcr-login selects no preflight task")
         self.assertTrue(login[0].get("no_log"), "the login hides the token")
         self.assertIn("GHCR_READ_TOKEN", str(login[0]))
         for t in main:
@@ -97,6 +98,45 @@ class Wiring(unittest.TestCase):
         self.assertTrue(phase1[i_pre].get("any_errors_fatal"), "one host's refusal stops every site")
         inner = next(s for s in flat([phase1[i_pre]]) if imports(s, "tasks/ghcr-pull-preflight.yml"))
         self.assertEqual(inner["vars"]["ghcr_preflight_images"], ["{{ target_image }}"])
+        self.assertIs(inner["vars"].get("ghcr_preflight_read_held"), True,
+                      "phase 2's docker pull asks the registry even for a held digest")
+
+    def test_the_env_read_returns_image_keys_and_profiles_unquoted_and_nothing_else(self):
+        task = next(t for t in load(MGMT_HOST)[0]["pre_tasks"] if t.get("register") == "_mgmt_env_image_lines")
+        argv = task["ansible.builtin.command"]["argv"]
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d) / ".env"
+            env.write_text("NETBIRD_MGMT_IMAGE=\"ghcr.io/zagros/a@sha256:1\"\n"
+                           "TRAEFIK_IMAGE='ghcr.io/zagros/b:1'\n"
+                           "SIGNAL_SERVER_IMAGE=ghcr.io/zagros/c:1\n"
+                           "COMPOSE_PROFILES=federation-proxy\n"
+                           "POSTGRES_PASSWORD=not-an-image\n"
+                           "SOME_IMAGE_TOKEN=x\n")
+            out = subprocess.run(argv[:-1] + [str(env)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.splitlines(), ["NETBIRD_MGMT_IMAGE ghcr.io/zagros/a@sha256:1",
+                                            "TRAEFIK_IMAGE ghcr.io/zagros/b:1",
+                                            "SIGNAL_SERVER_IMAGE ghcr.io/zagros/c:1",
+                                            "COMPOSE_PROFILES federation-proxy"])
+
+    def test_the_federation_proxy_image_is_read_only_under_its_profile(self):
+        entries = next(t for t in load(MGMT_HOST)[0]["pre_tasks"]
+                       if imports(t, "tasks/ghcr-pull-preflight.yml"))["vars"]["ghcr_preflight_images"]
+        fed = next(e for e in entries if "federation_proxy_image" in e)
+        cases = [({}, {}, ""),
+                 ({"federation_proxy_image": "F"}, {}, ""),
+                 ({"federation_proxy_image": "F", "signal_federation_proxy_enabled": True}, {}, "F"),
+                 ({}, {"FEDERATION_PROXY_IMAGE": "E", "COMPOSE_PROFILES": "x, federation-proxy"}, "E"),
+                 ({}, {"FEDERATION_PROXY_IMAGE": "E"}, "")]
+        with tempfile.TemporaryDirectory() as d:
+            tasks = [{"ansible.builtin.debug": {"msg": "R=[" + fed + "]"}, "vars": dict(v, _mgmt_env_images=e)}
+                     for v, e, _ in cases]
+            (Path(d) / "p.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "connection": "local",
+                                                             "gather_facts": False, "tasks": tasks}]))
+            p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(Path(d) / "p.yml")], capture_output=True,
+                               text=True, timeout=300, env=dict(os.environ, ANSIBLE_NOCOLOR="1",
+                               ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_CACHE_PLUGIN_CONNECTION=str(Path(d) / "f")))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(re.findall(r'"R=\[(.*?)\]"', p.stdout), [want for _, _, want in cases])
 
     def test_the_standalone_play_reads_the_named_pin_on_each_host(self):
         play = load(ANSIBLE / "ghcr-pull-preflight.yml")[0]
@@ -141,7 +181,7 @@ class Behaviour(unittest.TestCase):
         "",
     ]
 
-    def run_play(self, mode, token=None, held=(), login="ok", check=False):
+    def run_play(self, mode, token=None, held=(), login="ok", check=False, read_held=False):
         d = Path(tempfile.mkdtemp(prefix="ghcr-preflight-"))
         self.addCleanup(shutil.rmtree, d)
         (d / "bin").mkdir()
@@ -150,7 +190,8 @@ class Behaviour(unittest.TestCase):
         marker = d / "paused"
         (d / "play.yml").write_text(yaml.safe_dump([{
             "hosts": "localhost", "connection": "local", "gather_facts": False,
-            "vars": {"ghcr_org": "zagros", "ghcr_preflight_retry_delay": 0, "ghcr_preflight_images": self.IMAGES},
+            "vars": {"ghcr_org": "zagros", "ghcr_preflight_retry_delay": 0, "ghcr_preflight_images": self.IMAGES,
+                     "ghcr_preflight_read_held": read_held},
             "tasks": [
                 {"name": "preflight", "ansible.builtin.import_tasks": str(PREFLIGHT)},
                 {"name": "stand-in for the watcher pause",
@@ -236,6 +277,23 @@ class Behaviour(unittest.TestCase):
         self.assertTrue(paused, "the deploy goes on: it pulls nothing it holds")
         self.assertEqual(self.inspected(calls), [], "nothing held is read, so no registry is needed")
         self.assertFalse(any(c.startswith("login") for c in calls), "nothing to read, no login")
+
+    def test_a_caller_that_pulls_held_images_has_them_read(self):
+        p, calls, paused = self.run_play("refused", held=self.IMAGES[:2], read_held=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("GB-683: ", p.stdout + p.stderr)
+        self.assertEqual(self.inspected(calls), self.IMAGES[:2], "held ghcr.io images are read; others never")
+        self.assertFalse(paused)
+
+    def test_tagged_login_runs_select_no_preflight_task(self):
+        for play, extra in (("ghcr-pull-preflight.yml", ["-e", "target=localhost"]),
+                            ("coordinated-upgrade.yml", ["-e", "migrator_host=localhost"])):
+            p = subprocess.run(["ansible-playbook", "-i", "localhost,", "--list-tasks", "--tags", "ghcr-login",
+                                str(ANSIBLE / play)] + extra, capture_output=True, text=True, timeout=300,
+                               env=dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="false"))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotIn("ghcr-pull-preflight |", p.stdout, play)
+            self.assertNotIn("Authenticate Docker to ghcr.io", p.stdout, play)
 
     def test_only_the_images_not_held_are_read(self):
         p, calls, paused = self.run_play("refused", held=self.IMAGES[:1])

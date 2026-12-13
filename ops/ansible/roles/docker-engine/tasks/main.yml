@@ -299,6 +299,7 @@
 # the credential reads a private package (tasks/ghcr-login.yml, tag ghcr-login).
 - name: Log in to ghcr.io
   ansible.builtin.import_tasks: ghcr-login.yml
+  tags: [ghcr-login]
 
 # Docker group membership (opt-in, root-equivalent). See the trade-off on
 # docker_group_members in defaults/main.yml. An empty default makes both
