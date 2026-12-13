@@ -18,14 +18,15 @@ groups:
       # restarts (endpoint-detection.md, contract), so a finding is an
       # increase. A count that rose while the series was not scraped (a host
       # reboot, a Prometheus restart) pages when the series returns above its
-      # last value; one that returns unchanged does not.
+      # last value; one that returns unchanged does not. The increase is
+      # filtered to > 0 before the or, so a 0 does not hide the second branch.
       - alert: EdrFindingPage
         # The finding's own severity moves to finding_severity: the alert's
         # severity label is the pager tier and replaces it.
         expr: |
           label_replace(
             sum by (instance, peer, rule, severity) (
-                increase(goat_edr_findings_total{mode="active", severity=~"high|critical"}[5m])
+                (increase(goat_edr_findings_total{mode="active", severity=~"high|critical"}[5m]) > 0)
               or
                 (goat_edr_findings_total{mode="active", severity=~"high|critical"}
                   > last_over_time(goat_edr_findings_total{mode="active", severity=~"high|critical"}[1d] offset 5m))
