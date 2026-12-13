@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Falco with its modern eBPF probe and goat's rules, detect-only
+# (docs/design/endpoint-detection.md, stage 1; ADR 1338). Runs on the hosts of
+# a goatnet that sets goat_falco_enabled; a host whose kernel has no readable
+# BTF is skipped by its measured tier and says so.
+#
+#   ansible-playbook -i <inventory> goat-falco-deploy.yml -e target=<group> [--check]
+#
+# Verify after (on the host):
+#   systemctl is-active falco-modern-bpf.service   # active
+#   sudo tail -1 /var/log/falco/events.json         # a goat rule's JSON line, once one fires
+#   cat /etc/goat-edr/sensors.d/falco.json          # the file goat-edr reads
+#   cat <textfile dir>/goat_falco.prom              # goat_falco_skipped{reason="no-btf"} 0
+#
+# Roll back: systemctl disable --now falco-modern-bpf.service; apt-get remove
+# falco; delete /etc/falco/config.d/goat.yaml, /etc/falco/rules.d/goat.yaml,
+# /etc/logrotate.d/goat-falco and /etc/goat-edr/sensors.d/falco.json.
+
+- name: Falco, modern eBPF, goat rules, detect-only
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: true
+  roles:
+    - role: goat-falco

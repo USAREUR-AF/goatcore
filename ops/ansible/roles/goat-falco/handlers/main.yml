@@ -1,0 +1,5 @@
+---
+- name: goat-falco | restart falco
+  ansible.builtin.systemd:
+    name: "{{ goat_falco_service }}"
+    state: restarted
