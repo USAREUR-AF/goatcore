@@ -3,7 +3,8 @@
 # bundle's mirror of osquery's source when the bundle's apt source on the node
 # lists it (standup-bundle-sources.yml; docs/design/site-bundle.md section 5),
 # else osquery's internet source with the key this role pins. Either way apt
-# checks the source's signature against that key.
+# checks the source's signature against that key. Offline
+# (GOAT_DEPLOY_OFFLINE=1) nothing here reaches the internet.
 
 - name: goat-osquery | the site bundle's apt source on this node
   ansible.builtin.slurp:
@@ -25,7 +26,9 @@
     owner: root
     group: root
     mode: "0644"
-  when: not goat_osquery_from_bundle
+  when:
+    - not goat_osquery_from_bundle
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
 - name: goat-osquery | osquery's apt source
   ansible.builtin.copy:
@@ -35,9 +38,13 @@
     group: root
     mode: "0644"
   register: goat_osquery_source_added
-  when: not goat_osquery_from_bundle
+  when:
+    - not goat_osquery_from_bundle
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
 - name: goat-osquery | refresh apt after adding osquery's source
   ansible.builtin.apt:
     update_cache: true
-  when: goat_osquery_source_added is changed
+  when:
+    - goat_osquery_source_added is changed
+    - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
