@@ -95,6 +95,15 @@ class Wiring(unittest.TestCase):
         inner = next(s for s in flat([phase1[i_pre]]) if imports(s, "tasks/ghcr-pull-preflight.yml"))
         self.assertEqual(inner["vars"]["ghcr_preflight_images"], ["{{ target_image }}"])
 
+    def test_the_standalone_play_reads_the_named_pin_on_each_host(self):
+        play = load(ANSIBLE / "ghcr-pull-preflight.yml")[0]
+        self.assertEqual(play["hosts"], "{{ target | mandatory }}")
+        tasks = play["tasks"]
+        self.assertEqual([imports(t, "tasks/ghcr-pull-preflight.yml") for t in tasks], [False, True])
+        self.assertIn("ghcr_preflight_var", tasks[1]["vars"]["ghcr_preflight_images"][0])
+        for t in flat(tasks):
+            self.assertNotIn("ansible.builtin.copy", t, "the play writes nothing")
+
     def test_the_retry_list_is_mgmt_hosts(self):
         mine = re.search(r"default\(\s*'([^']+)'\)", PREFLIGHT.read_text()).group(1)
         theirs = load(MGMT_HOST)[0]["vars"]["mgmt_host_pull_network_errors"].strip()
@@ -155,6 +164,38 @@ class Behaviour(unittest.TestCase):
         calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
         self.stdin = (d / "calls.stdin").read_text() if (d / "calls.stdin").exists() else None
         return p, calls, marker.exists()
+
+    def run_standalone(self, mode, extra):
+        d = Path(tempfile.mkdtemp(prefix="ghcr-preflight-play-"))
+        self.addCleanup(shutil.rmtree, d)
+        (d / "bin").mkdir()
+        (d / "bin/docker").write_text(FAKE_DOCKER)
+        (d / "bin/docker").chmod(0o755)
+        env = dict(os.environ, PATH=f"{d / 'bin'}:{os.environ['PATH']}", FAKE_MODE=mode,
+                   FAKE_LOG=str(d / "calls"), ANSIBLE_NOCOLOR="1", ANSIBLE_BECOME="false",
+                   ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_CACHE_PLUGIN_CONNECTION=str(d / "facts"))
+        env.pop("GHCR_READ_TOKEN", None)
+        args = ["ansible-playbook", "-i", "localhost,", str(ANSIBLE / "ghcr-pull-preflight.yml"),
+                "-e", "ansible_connection=local", "-e", "ansible_become=false", "-e", "target=localhost",
+                "-e", "ghcr_org=zagros", "-e", "ghcr_preflight_retry_delay=0"]
+        for e in extra:
+            args += ["-e", e]
+        p = subprocess.run(args, capture_output=True, text=True, env=env, cwd=d, timeout=300)
+        calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
+        return p, calls
+
+    def test_the_standalone_play_refuses_with_gb683_for_the_named_pin(self):
+        ref = self.IMAGES[0]
+        p, calls = self.run_standalone("refused", ["ghcr_preflight_var=netbird_mgmt_image", f"netbird_mgmt_image={ref}"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("GB-683: localhost cannot read " + ref, p.stdout + p.stderr)
+        self.assertEqual(self.inspected(calls), [ref])
+
+    def test_the_standalone_play_needs_the_pin_variable(self):
+        p, calls = self.run_standalone("ok", [])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("pass -e ghcr_preflight_var=", p.stdout + p.stderr)
+        self.assertEqual(calls, [], "nothing ran on the host")
 
     def inspected(self, calls):
         return [c.split()[-1] for c in calls if c.startswith("manifest inspect")]
