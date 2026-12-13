@@ -151,7 +151,7 @@ open_door() {
   # The first 5 s read of the silent door is over; a second read in this script
   # would still be running. ssh's ConnectTimeout is 10 s (ansible.cfg).
   sleep 7
-  kill -HUP "$first"
+  kill -KILL "$first"   # in place of ssh's HUP; see the case below
   wait "$first" || true
   for _ in $(seq 1 60); do [ ! -d "$FIXTURE/tmp/goat-doors/zagros.reopen.lock" ] && [ "$(opens)" = 3 ] && break; sleep 0.5; done
   [ "$(opens)" = 3 ]
@@ -178,7 +178,10 @@ open_door() {
   "$FIXTURE/ops/scripts/door-proxy.sh" zagros "$PORT" tester 100.127.0.9 22 3>&- > "$FIXTURE/out.first" 2>&1 &
   first=$!
   sleep 1
-  kill -HUP "$first"   # what ssh does to its ProxyCommand at ConnectTimeout
+  # ssh sends HUP to its ProxyCommand at ConnectTimeout. KILL stands in for it: a
+  # runner that starts jobs with HUP ignored passes that on, and bash cannot
+  # reset it, so a HUP here would stop nothing.
+  kill -KILL "$first"
   wait "$first" || true
   run proxy
   [ "$status" -eq 0 ]
