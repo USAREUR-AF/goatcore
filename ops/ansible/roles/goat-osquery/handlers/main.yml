@@ -1,0 +1,5 @@
+---
+- name: goat-osquery | restart osqueryd
+  ansible.builtin.systemd:
+    name: "{{ goat_osquery_service }}"
+    state: restarted

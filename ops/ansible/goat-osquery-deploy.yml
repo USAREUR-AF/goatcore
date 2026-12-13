@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# osquery, standalone, with goat's scheduled packs
+# (docs/design/endpoint-detection.md, stage 1; ADR 1338). Runs on the hosts of
+# a goatnet that sets goat_osquery_enabled. A host whose measured tier is
+# no-btf gets the reduced pack.
+#
+#   ansible-playbook -i <inventory> goat-osquery-deploy.yml -e target=<group> [--check]
+#
+# Verify after (on the host):
+#   systemctl is-active osqueryd.service                     # active
+#   sudo tail -1 /var/log/osquery/osqueryd.results.log       # a differential line, after the first interval
+#   cat /etc/goat-edr/sensors.d/osquery.json                 # the file goat-edr reads
+#   cat <textfile dir>/goat_osquery.prom                     # goat_osquery_pack{set="full"} 1
+#
+# Roll back: systemctl disable --now osqueryd.service; apt-get remove osquery;
+# delete /etc/osquery/osquery.flags, osquery.conf, packs/goat-host.conf and
+# /etc/goat-edr/sensors.d/osquery.json.
+
+- name: osquery, standalone, goat packs
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: true
+  roles:
+    - role: goat-osquery
