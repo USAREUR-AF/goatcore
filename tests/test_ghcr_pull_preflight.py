@@ -82,6 +82,9 @@ class Wiring(unittest.TestCase):
         self.assertTrue(pinned, "the .env template pins images")
         for var in sorted(pinned):
             self.assertIn(var, listed, f"{var} is rendered into .env, so the preflight reads it")
+        envkeys = set(re.findall(r"([A-Z0-9_]+_IMAGE)=\{\{", MGMT_HOST.read_text()))
+        for key in sorted(envkeys):
+            self.assertIn(f"_mgmt_env_images.get('{key}'", listed, f"{key} kept in .env by the merge is read too")
 
     def test_coordinated_upgrade_reads_target_image_before_any_site_pauses(self):
         phase1 = load(UPGRADE)[0]["tasks"]
@@ -115,7 +118,8 @@ FAKE_DOCKER = textwrap.dedent("""\
     #!/bin/bash
     echo "$*" >> "$FAKE_LOG"
     case "$1 $2" in
-      "login ghcr.io") cat > "$FAKE_LOG.stdin"; exit 0 ;;
+      "login ghcr.io") cat > "$FAKE_LOG.stdin"; [ "${FAKE_LOGIN:-ok}" = ok ] || { echo "Error response from daemon: denied" >&2; exit 1; }; exit 0 ;;
+      "image inspect") for h in ${FAKE_HELD:-}; do [ "$h" = "${!#}" ] && { echo sha256:held; exit 0; }; done; echo "Error: No such image" >&2; exit 1 ;;
       "manifest inspect")
         case "$FAKE_MODE" in
           ok) echo '{"schemaVersion":2}'; exit 0 ;;
@@ -137,7 +141,7 @@ class Behaviour(unittest.TestCase):
         "",
     ]
 
-    def run_play(self, mode, token=None):
+    def run_play(self, mode, token=None, held=(), login="ok", check=False):
         d = Path(tempfile.mkdtemp(prefix="ghcr-preflight-"))
         self.addCleanup(shutil.rmtree, d)
         (d / "bin").mkdir()
@@ -160,7 +164,9 @@ class Behaviour(unittest.TestCase):
         env.pop("GHCR_READ_TOKEN", None)
         if token:
             env["GHCR_READ_TOKEN"] = token
-        p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "play.yml")],
+        env["FAKE_HELD"] = " ".join(held)
+        env["FAKE_LOGIN"] = login
+        p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "play.yml")] + (["--check"] if check else []),
                            capture_output=True, text=True, env=env, cwd=d, timeout=300)
         calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
         self.stdin = (d / "calls.stdin").read_text() if (d / "calls.stdin").exists() else None
@@ -195,8 +201,14 @@ class Behaviour(unittest.TestCase):
     def test_a_host_without_the_named_pin_fails_and_reads_nothing(self):
         p, calls = self.run_standalone("ok", ["ghcr_preflight_var=netbird_mgmt_image"])
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("netbird_mgmt_image is not set for localhost", p.stdout + p.stderr)
+        self.assertIn("netbird_mgmt_image is not set to an image for localhost", p.stdout + p.stderr)
         self.assertEqual(calls, [], "nothing ran on the host")
+
+    def test_a_null_pin_fails_and_reads_nothing(self):
+        p, calls = self.run_standalone("ok", ["ghcr_preflight_var=netbird_mgmt_image", '{"netbird_mgmt_image": null}'])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("netbird_mgmt_image is not set to an image for localhost", p.stdout + p.stderr)
+        self.assertEqual(calls, [])
 
     def test_the_standalone_play_needs_the_pin_variable(self):
         p, calls = self.run_standalone("ok", [])
@@ -212,10 +224,41 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(paused, "the step after the preflight ran")
         self.assertEqual(self.inspected(calls), self.IMAGES[:2], "only refs under ghcr.io/<ghcr_org>, any case")
+        calls = [c for c in calls if not c.startswith("image inspect")]
         self.assertTrue(calls[0].startswith("login ghcr.io"), "the host logs in before it reads")
         self.assertEqual(calls[0], "login ghcr.io -u goat-deploy --password-stdin")
         self.assertEqual(self.stdin, "t0ken", "the token reaches docker login on stdin, exactly")
         self.assertNotIn("t0ken", "\n".join(calls), "the token is in no command line")
+
+    def test_an_image_the_host_holds_by_digest_is_not_read(self):
+        p, calls, paused = self.run_play("refused", held=self.IMAGES[:2])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(paused, "the deploy goes on: it pulls nothing it holds")
+        self.assertEqual(self.inspected(calls), [], "nothing held is read, so no registry is needed")
+        self.assertFalse(any(c.startswith("login") for c in calls), "nothing to read, no login")
+
+    def test_only_the_images_not_held_are_read(self):
+        p, calls, paused = self.run_play("refused", held=self.IMAGES[:1])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.inspected(calls), [self.IMAGES[1]])
+        self.assertFalse(paused)
+
+    def test_a_failed_login_is_gb683_and_reads_nothing(self):
+        p, calls, paused = self.run_play("ok", token="t0ken", login="fail")
+        out = p.stdout + p.stderr
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("docker login to ghcr.io with GHCR_READ_TOKEN failed", out)
+        self.assertIn("GB-683: ", out)
+        self.assertNotIn("t0ken", out)
+        self.assertEqual(self.inspected(calls), [])
+        self.assertFalse(paused)
+
+    def test_check_mode_logs_in_to_nothing_and_reads_nothing(self):
+        p, calls, paused = self.run_play("refused", token="t0ken", check=True)
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 0, out)
+        self.assertIn("check mode: 2 pinned image(s) not read from ghcr.io", out)
+        self.assertEqual([c for c in calls if not c.startswith("image inspect")], [])
 
     def test_no_token_and_a_private_image_fails_with_gb683_before_the_pause(self):
         p, calls, paused = self.run_play("refused")

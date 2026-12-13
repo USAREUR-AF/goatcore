@@ -109,17 +109,20 @@ base run is not logged in.
 `ops/ansible/tasks/ghcr-pull-preflight.yml` closes that gap for a deploy. It
 runs those same `ghcr-login` tasks on each target host, then
 `docker manifest inspect <pinned ref>` there for every image the deploy pins
-from `ghcr.io/<ghcr_org>`. A refusal fails the host in seconds with
+from `ghcr.io/<ghcr_org>`. An image the host already holds by its digest is not read: the deploy does not
+pull it (`files/pull-needed.py`), so a site that cannot reach ghcr.io still
+deploys what it holds. A refusal fails the host in seconds with
 [GB-683](../reference/errors/GB-683.md), which says whether
-`GHCR_READ_TOKEN` was unset on the controller or does not reach the package.
+`GHCR_READ_TOKEN` was unset on the controller or does not reach the package; a
+login that fails is GB-683 too, before any read, with the token never printed.
 A network or registry error is tried again and reported as such, never as
-GB-683.
+GB-683. In check mode the host is logged in to nothing and nothing is read.
 
 | Play | Where it runs | Images it reads |
 |---|---|---|
-| `mgmt-host.yml` | `pre_tasks`, before the `mgmt-host-compose-watch` pause and the roles; tag `always` | every image the stack's `.env` pins (`netbird_mgmt_image`, `signal_server_image`, `postgres_spock_image`, `mgmt_host_bootstrap_image`, the Ory, Traefik, federation-proxy and SPIFFE-helper images) |
+| `mgmt-host.yml` | `pre_tasks`, before the `mgmt-host-compose-watch` pause and the roles; tag `always` | every image the stack's `.env` pins, from group_vars or else the key the `.env` already holds (`netbird_mgmt_image`, `signal_server_image`, `postgres_spock_image`, `mgmt_host_bootstrap_image`, the Ory, Traefik, federation-proxy and SPIFFE-helper images) |
 | `coordinated-upgrade.yml` | phase 1, before the pause and the stop of `management-a`; `any_errors_fatal`, so one host's refusal stops every site | `target_image` |
-| `ghcr-pull-preflight.yml` | on its own, for a deploy tool to run before a component's play: `-e target=<group> -e ghcr_preflight_var=<pin variable>` | the image that variable holds on each host |
+| `ghcr-pull-preflight.yml` | on its own, for a deploy tool to run before a component's play: `-e target=<group> -e ghcr_preflight_var=<pin variable>` | the image that variable holds on each host; a host where it is not set to an image fails |
 
 A host that fails here was not paused and had nothing changed.
 

@@ -113,22 +113,34 @@
         is search('/goat-ory-kratos-fips[:@]')
 
     # Before the watcher pause below and before anything on the host changes: log
-    # the host in to ghcr.io and read the manifest of each image this run pins from
-    # ghcr.io/<ghcr_org>. A private image the host cannot read stops the deploy here
-    # with GB-683, in seconds, with the watcher still running.
+    # the host in to ghcr.io and read the manifest of each image this run leaves
+    # pinned from ghcr.io/<ghcr_org> and the host does not already hold. That is the
+    # group_vars pin when set, else the key the stack's .env already holds, which
+    # the .env merge keeps. A private image the host cannot read stops the deploy
+    # here with GB-683, in seconds, with the watcher still running.
+    - name: Read the image keys the stack's .env holds (keys ending in _IMAGE only)
+      ansible.builtin.command:
+        cmd: sed -n 's/^\([A-Z0-9_]*_IMAGE\)=\(.*\)$/\1 \2/p' {{ compose_dir }}/.env
+      register: _mgmt_env_image_lines
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: [always]
+
     - name: Read each pinned ghcr.io image from this host before anything changes
       ansible.builtin.import_tasks: tasks/ghcr-pull-preflight.yml
       vars:
+        _mgmt_env_images: "{{ dict(_mgmt_env_image_lines.stdout_lines | default([]) | map('split', ' ', 1) | list) }}"
         ghcr_preflight_images:
-          - "{{ netbird_mgmt_image | default('') }}"
-          - "{{ signal_server_image | default('') }}"
-          - "{{ postgres_spock_image | default('') }}"
-          - "{{ mgmt_host_bootstrap_image | default('') }}"
-          - "{{ ory_hydra_image | default('') }}"
-          - "{{ ory_kratos_image | default('') }}"
-          - "{{ traefik_image | default('') }}"
-          - "{{ federation_proxy_image | default('') }}"
-          - "{{ postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) }}"
+          - "{{ netbird_mgmt_image | default('', true) or _mgmt_env_images.get('NETBIRD_MGMT_IMAGE', '') }}"
+          - "{{ signal_server_image | default('', true) or _mgmt_env_images.get('SIGNAL_SERVER_IMAGE', '') }}"
+          - "{{ postgres_spock_image | default('', true) or _mgmt_env_images.get('POSTGRES_SPOCK_IMAGE', '') }}"
+          - "{{ mgmt_host_bootstrap_image | default('', true) or _mgmt_env_images.get('MGMT_HOST_BOOTSTRAP_IMAGE', '') }}"
+          - "{{ ory_hydra_image | default('', true) or _mgmt_env_images.get('ORY_HYDRA_IMAGE', '') }}"
+          - "{{ ory_kratos_image | default('', true) or _mgmt_env_images.get('ORY_KRATOS_IMAGE', '') }}"
+          - "{{ traefik_image | default('', true) or _mgmt_env_images.get('TRAEFIK_IMAGE', '') }}"
+          - "{{ federation_proxy_image | default('', true) or _mgmt_env_images.get('FEDERATION_PROXY_IMAGE', '') }}"
+          - "{{ postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) or _mgmt_env_images.get('POSTGRES_A_SPIFFE_HELPER_IMAGE', '') }}"
       tags: [always]
 
   tasks:
