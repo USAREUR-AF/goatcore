@@ -101,7 +101,7 @@ events:
   - cef_id: edr:goat
     ocsf_class: { name: Base Event, uid: 0 }
     source: goat-edr
-    au_controls: [AU-2, SI-4]
+    au_controls: [AU-12, SI-4]
     phase: 3
     description: goat-edr's goat events (goat.edr.event/v1). The class follows the event's area (process 1007, file 1001, network 4001, state 5019, audit login 3002, privilege 3005, config_change 3001, other audit 5019); Base Event 0 is the fallback.
 
