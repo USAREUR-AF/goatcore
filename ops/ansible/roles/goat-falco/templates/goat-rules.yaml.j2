@@ -44,8 +44,12 @@
   tags: [goat, {{ goat_falco_rules_mode }}, process]
 
 - rule: goat ptrace
-  desc: A process called ptrace.
-  condition: evt.type=ptrace and evt.dir=<
+  desc: A process attached to another with ptrace, or wrote its memory or registers. A tracer's other ptrace calls (one per traced syscall) are not events.
+  condition: >-
+    evt.type=ptrace and evt.dir=< and
+    (evt.arg.request contains PTRACE_ATTACH or evt.arg.request contains PTRACE_SEIZE or
+     evt.arg.request contains PTRACE_POKETEXT or evt.arg.request contains PTRACE_POKEDATA or
+     evt.arg.request contains PTRACE_SETREGS)
   output: "goat ptrace {{ out }}"
   priority: NOTICE
   tags: [goat, {{ goat_falco_rules_mode }}, process]
