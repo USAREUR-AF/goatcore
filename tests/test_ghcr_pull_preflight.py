@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""A deploy reads each pinned ghcr.io image from the target host before it changes the host.
+
+ops/ansible/tasks/ghcr-pull-preflight.yml logs the host in with the docker-engine role's
+ghcr-login tasks, then runs `docker manifest inspect <pinned ref>` on the host for every
+image pinned from ghcr.io/<ghcr_org>. A refusal fails in seconds with GB-683, naming
+GHCR_READ_TOKEN; a network error is tried again and is never GB-683.
+
+Two kinds of check:
+  * the wiring, read from the YAML: mgmt-host.yml runs it in pre_tasks (before the
+    mgmt-host-compose-watch pause) for every image its .env pins, coordinated-upgrade.yml
+    runs it before its pause with any_errors_fatal, and the docker-engine role still runs
+    the same ghcr-login tasks under its ghcr-login tag;
+  * the behaviour: ansible-playbook runs the task file on localhost against a fake
+    `docker`, followed by a stand-in for the pause (skipped, and saying so, when
+    ansible-playbook is not on PATH).
+"""
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ANSIBLE = ROOT / "ops/ansible"
+PREFLIGHT = ANSIBLE / "tasks/ghcr-pull-preflight.yml"
+LOGIN = ANSIBLE / "roles/docker-engine/tasks/ghcr-login.yml"
+ROLE_MAIN = ANSIBLE / "roles/docker-engine/tasks/main.yml"
+MGMT_HOST = ANSIBLE / "mgmt-host.yml"
+UPGRADE = ANSIBLE / "coordinated-upgrade.yml"
+PAUSE_FILE = "/run/mgmt-host-compose-watch.paused"
+
+
+def load(p):
+    return yaml.safe_load(p.read_text())
+
+
+def imports(task, path):
+    return (task.get("ansible.builtin.import_tasks") or task.get("import_tasks")) == path
+
+
+def pauses(task):
+    return PAUSE_FILE in str(task.get("ansible.builtin.shell", ""))
+
+
+def flat(tasks):
+    """Tasks with each block's tasks after it, in run order."""
+    for t in tasks:
+        yield t
+        for key in ("block", "rescue", "always"):
+            yield from flat(t.get(key) or [])
+
+
+class Wiring(unittest.TestCase):
+    def test_the_role_runs_the_same_login_tasks_under_its_tag(self):
+        main = load(ROLE_MAIN)
+        self.assertEqual(sum(1 for t in main if imports(t, "ghcr-login.yml")), 1,
+                         "docker-engine imports tasks/ghcr-login.yml once")
+        login = load(LOGIN)
+        self.assertEqual(len(login), 2, "the login and the private-package probe")
+        for t in login:
+            self.assertIn("ghcr-login", t.get("tags", []), f"{t['name']}: tagged ghcr-login")
+        self.assertTrue(login[0].get("no_log"), "the login hides the token")
+        self.assertIn("GHCR_READ_TOKEN", str(login[0]))
+        for t in main:
+            self.assertNotIn("docker login ghcr.io", str(t), "the login lives in ghcr-login.yml only")
+
+    def test_mgmt_host_reads_every_pinned_image_before_the_pause(self):
+        play = load(MGMT_HOST)[0]
+        pre = [t for t in play["pre_tasks"] if imports(t, "tasks/ghcr-pull-preflight.yml")]
+        self.assertEqual(len(pre), 1, "mgmt-host.yml runs the preflight in pre_tasks")
+        self.assertIn("always", pre[0].get("tags", []), "it runs whatever tags the run selects, as the pause does")
+        self.assertFalse(any(pauses(t) for t in flat(play["pre_tasks"])), "nothing in pre_tasks pauses the watcher")
+        self.assertTrue(any(pauses(t) for t in flat(play["tasks"])), "the pause is in tasks, after pre_tasks")
+        listed = " ".join(pre[0]["vars"]["ghcr_preflight_images"])
+        pinned = set(re.findall(r"[A-Z0-9_]+_IMAGE=\{\{ ([a-z0-9_]+)", MGMT_HOST.read_text()))
+        self.assertTrue(pinned, "the .env template pins images")
+        for var in sorted(pinned):
+            self.assertIn(var, listed, f"{var} is rendered into .env, so the preflight reads it")
+
+    def test_coordinated_upgrade_reads_target_image_before_any_site_pauses(self):
+        phase1 = load(UPGRADE)[0]["tasks"]
+        i_pre = next(i for i, t in enumerate(phase1)
+                     if any(imports(s, "tasks/ghcr-pull-preflight.yml") for s in flat([t])))
+        i_pause = next(i for i, t in enumerate(phase1) if pauses(t))
+        i_stop = next(i for i, t in enumerate(phase1) if "stop management-a" in str(t))
+        self.assertLess(i_pre, i_pause)
+        self.assertLess(i_pre, i_stop)
+        self.assertTrue(phase1[i_pre].get("any_errors_fatal"), "one host's refusal stops every site")
+        inner = next(s for s in flat([phase1[i_pre]]) if imports(s, "tasks/ghcr-pull-preflight.yml"))
+        self.assertEqual(inner["vars"]["ghcr_preflight_images"], ["{{ target_image }}"])
+
+    def test_the_retry_list_is_mgmt_hosts(self):
+        mine = re.search(r"default\(\s*'([^']+)'\)", PREFLIGHT.read_text()).group(1)
+        theirs = load(MGMT_HOST)[0]["vars"]["mgmt_host_pull_network_errors"].strip()
+        self.assertEqual(mine, theirs, "the task file's fallback is mgmt-host.yml's mgmt_host_pull_network_errors")
+
+
+FAKE_DOCKER = textwrap.dedent("""\
+    #!/bin/bash
+    echo "$*" >> "$FAKE_LOG"
+    case "$1 $2" in
+      "login ghcr.io") cat >/dev/null; exit 0 ;;
+      "manifest inspect")
+        case "$FAKE_MODE" in
+          ok) echo '{"schemaVersion":2}'; exit 0 ;;
+          refused) echo "unauthorized: authentication required" >&2; exit 1 ;;
+          network) echo "Get https://ghcr.io/v2/: net/http: TLS handshake timeout" >&2; exit 1 ;;
+        esac ;;
+    esac
+    echo "fake docker: unexpected $*" >&2; exit 2
+""")
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
+class Behaviour(unittest.TestCase):
+    IMAGES = [
+        "ghcr.io/zagros/netbird-mgmt@sha256:" + "a" * 64,
+        "ghcr.io/Zagros/signal-server@sha256:" + "b" * 64,
+        "docker.io/library/traefik@sha256:" + "c" * 64,
+        "ghcr.io/someone-else/tool@sha256:" + "d" * 64,
+        "",
+    ]
+
+    def run_play(self, mode, token=None):
+        d = Path(tempfile.mkdtemp(prefix="ghcr-preflight-"))
+        self.addCleanup(shutil.rmtree, d)
+        (d / "bin").mkdir()
+        (d / "bin/docker").write_text(FAKE_DOCKER)
+        (d / "bin/docker").chmod(0o755)
+        marker = d / "paused"
+        (d / "play.yml").write_text(yaml.safe_dump([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False,
+            "vars": {"ghcr_org": "zagros", "ghcr_preflight_retry_delay": 0, "ghcr_preflight_images": self.IMAGES},
+            "tasks": [
+                {"name": "preflight", "ansible.builtin.import_tasks": str(PREFLIGHT)},
+                {"name": "stand-in for the watcher pause",
+                 "ansible.builtin.copy": {"dest": str(marker), "content": "paused\n"}},
+            ],
+        }]))
+        env = dict(os.environ, PATH=f"{d / 'bin'}:{os.environ['PATH']}", FAKE_MODE=mode,
+                   FAKE_LOG=str(d / "calls"), ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_LOCALHOST_WARNING="false", ANSIBLE_INVENTORY_UNPARSED_WARNING="false",
+                   ANSIBLE_CACHE_PLUGIN_CONNECTION=str(d / "facts"))
+        env.pop("GHCR_READ_TOKEN", None)
+        if token:
+            env["GHCR_READ_TOKEN"] = token
+        p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "play.yml")],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=300)
+        calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
+        return p, calls, marker.exists()
+
+    def inspected(self, calls):
+        return [c.split()[-1] for c in calls if c.startswith("manifest inspect")]
+
+    def test_a_readable_image_passes_and_the_deploy_goes_on(self):
+        p, calls, paused = self.run_play("ok", token="t0ken")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(paused, "the step after the preflight ran")
+        self.assertEqual(self.inspected(calls), self.IMAGES[:2], "only refs under ghcr.io/<ghcr_org>, any case")
+        self.assertTrue(calls[0].startswith("login ghcr.io"), "the host logs in before it reads")
+
+    def test_no_token_and_a_private_image_fails_with_gb683_before_the_pause(self):
+        p, calls, paused = self.run_play("refused")
+        out = p.stdout + p.stderr
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("GB-683: localhost cannot read", out)
+        self.assertIn("GHCR_READ_TOKEN is not set on the controller", out)
+        self.assertFalse(paused, "the watcher pause never ran")
+        self.assertFalse(any(c.startswith("login") for c in calls), "no token, no login")
+        self.assertEqual(len(self.inspected(calls)), 2, "a refusal is not tried again")
+
+    def test_a_token_that_does_not_reach_the_package_says_so(self):
+        p, calls, paused = self.run_play("refused", token="t0ken")
+        out = p.stdout + p.stderr
+        self.assertIn("GB-683: ", out)
+        self.assertIn("GHCR_READ_TOKEN is set on the controller", out)
+        self.assertNotIn("t0ken", out, "the token is never printed")
+        self.assertFalse(paused)
+
+    def test_a_network_error_is_tried_again_and_is_not_gb683(self):
+        p, calls, paused = self.run_play("network")
+        out = p.stdout + p.stderr
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("GB-683: ", out, "the failure is never reported as GB-683")
+        self.assertIn("could not reach ghcr.io", out)
+        self.assertEqual(len(self.inspected(calls)), 8, "each of the 2 refs: 1 try and 3 retries")
+        self.assertFalse(paused)
+
+
+if __name__ == "__main__":
+    unittest.main()

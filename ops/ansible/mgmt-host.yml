@@ -112,6 +112,25 @@
         (ory_kratos_image | default('', true) or _mgmt_env_kratos_image.stdout | default(''))
         is search('/goat-ory-kratos-fips[:@]')
 
+    # Before the watcher pause below and before anything on the host changes: log
+    # the host in to ghcr.io and read the manifest of each image this run pins from
+    # ghcr.io/<ghcr_org>. A private image the host cannot read stops the deploy here
+    # with GB-683, in seconds, with the watcher still running.
+    - name: Read each pinned ghcr.io image from this host before anything changes
+      ansible.builtin.import_tasks: tasks/ghcr-pull-preflight.yml
+      vars:
+        ghcr_preflight_images:
+          - "{{ netbird_mgmt_image | default('') }}"
+          - "{{ signal_server_image | default('') }}"
+          - "{{ postgres_spock_image | default('') }}"
+          - "{{ mgmt_host_bootstrap_image | default('') }}"
+          - "{{ ory_hydra_image | default('') }}"
+          - "{{ ory_kratos_image | default('') }}"
+          - "{{ traefik_image | default('') }}"
+          - "{{ federation_proxy_image | default('') }}"
+          - "{{ postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) }}"
+      tags: [always]
+
   tasks:
     # The stack's watcher (mgmt-host-compose-watch) revives any exited service of
     # /opt/mgmt-host from the compose files on disk. While this play rewrites
