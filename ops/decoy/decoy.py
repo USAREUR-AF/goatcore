@@ -419,13 +419,18 @@ def _stems(facts, parent, words, rkey=None):
     return sorted(set(real))[:DIR_NAMES_IMITATED] + list(words)
 
 
+def _canon(path):
+    """One spelling per absolute directory: /opt, /opt/, /opt/. and //opt are all /opt."""
+    return os.path.normpath("/" + str(path).lstrip("/"))
+
+
 def draw_dir(draw, rkey, slot, parents, facts, words):
     st = draw.stream("dir", slot)
     parent = st.pick(parents)
     body = _form(st, DIR_FORMS, stem=st.pick(_stems(facts, parent, words, rkey)), sfx=st.pick(DIR_SUFFIXES))
     # One spelling per directory (/opt, /opt/, /opt/. and //opt are one), so a reservation and
     # the record compare the directory, not how a declaration wrote it.
-    base = os.path.normpath("/" + parent.lstrip("/")).rstrip("/")
+    base = _canon(parent).rstrip("/")
     return f"{base}/{marked(rkey, body, st.pick(MARK_ENCODINGS), st.pick(DIR_MARK_SEPS))}"
 
 
@@ -662,16 +667,14 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     for ports in was:
         for f in render_all(ports, epoch * days * 86400) + files_at(epoch, ports):
             earlier.setdefault(f["path"], set()).add(f["sha256"])
-    for f in placed.get(epoch, []):
-        earlier.setdefault(f["path"], set()).add(f["sha256"])
-    for f in plant:
-        f["accept"] = sorted({f["sha256"]} | earlier.get(f["path"], set()))
     current = {f["path"] for f in plant}
     current_roots = {f["root"] for f in plant if f.get("root")}
     # What earlier periods placed, as recorded and, for a path with no record, recomputed; and what
     # an earlier run in this period placed where this run's draw no longer does. A recorded file
     # is checked against the content recorded for it; a recomputed one accepts every variant. A
-    # file whose directory this period still plants is retired by itself (`keep_root`).
+    # file whose directory this period still plants is retired by itself (`keep_root`). A path
+    # this period plants again keeps what an earlier period or run placed there as expected
+    # content, so an unchanged file at a reused path is not a touch.
     window = range(epoch - RETIRE_EPOCHS, epoch + 1)
     recorded = {}   # path -> every recorded entry for it; each recorded content is accepted
     for e in window:
@@ -681,12 +684,17 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
     for e in window:
         cands = placed.get(e, []) + ([f for ports in port_sets(e) for f in files_at(e, ports)] if e < epoch else [])
         for f in cands:
-            if f["path"] in current or (f["path"] in recorded and not any(f is r for r in recorded[f["path"]])):
+            if f["path"] in recorded and not any(f is r for r in recorded[f["path"]]):
+                continue
+            if f["path"] in current:
+                earlier.setdefault(f["path"], set()).add(f["sha256"])
                 continue
             r = retiring.setdefault(f["path"], {"path": f["path"], "root": f["root"], "sha256": f["sha256"],
                                                 "accept": set(), "keep_root": f["root"] in current_roots})
             r["accept"].add(f["sha256"])
     retire = [dict(r, accept=sorted(r["accept"])) for r in retiring.values()]
+    for f in plant:
+        f["accept"] = sorted({f["sha256"]} | earlier.get(f["path"], set()))
     listeners = []
     if resp and resp.get("host") == host and doc.get("deception_listeners"):
         rf = dict(resp.get("facts") or {}, words=words)
@@ -748,7 +756,7 @@ def drawn_files(ep, index, draw, rkey, pkey, zone, templates, facts, ports, epoc
     for copy in range(int(ep.get("count", 1))):
         slot = f"{index}:{copy}"
         parents = ep.get("parents") or (["/home", "/srv", "/opt", "/var/lib"] if bait == "ssh-key" else DIR_PARENTS)
-        if any(os.path.normpath("/" + str(p).lstrip("/")) == "/" for p in parents):
+        if any(_canon(p) == "/" for p in parents):
             raise Refused(f"entry point {index}: / is not a parent; name a directory under it")
         root = draw_dir(draw, rkey, slot, parents, facts, templates.words)
         again = 0
@@ -807,7 +815,7 @@ def space_sizes(real_stems=0, words=len(DEFAULT_WORDS)):
 def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_file="", exclude_dirs=()):
     """What a drawn placement imitates on this host, read by the role before it plans. A directory
     in exclude_dirs (the role's own state directory) is never a name a draw imitates."""
-    skip_dirs = {os.path.normpath(d) for d in exclude_dirs if d}
+    skip_dirs = {_canon(d) for d in exclude_dirs if d}
     import pwd
     import subprocess
     out = {"machine_id": "", "dirs": {}, "ports": [], "units": [], "ssh_banner": "", "issued_ports": {},
@@ -835,7 +843,7 @@ def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_fi
         pass
     for p in parents:
         try:
-            out["dirs"][p] = sorted(n for n in os.listdir(p) if os.path.join(os.path.normpath(p), n) not in skip_dirs)[:DIR_NAMES_READ]
+            out["dirs"][p] = sorted(n for n in os.listdir(p) if os.path.join(_canon(p), n) not in skip_dirs)[:DIR_NAMES_READ]
         except OSError:
             out["dirs"][p] = []
     try:
@@ -907,7 +915,7 @@ def lint(doc, mesh_hosts_text):
             for parent in ep.get("parents") or []:
                 if not os.path.isabs(parent):
                     problems.append(f"entry point {i}: parent {parent!r} is not absolute")
-                elif os.path.normpath("/" + parent.lstrip("/")) == "/":
+                elif _canon(parent) == "/":
                     problems.append(f"entry point {i}: / is not a parent; name a directory under it")
             if not 1 <= int(ep.get("count", 1)) <= 10:
                 problems.append(f"entry point {i}: count is 1 to 10")

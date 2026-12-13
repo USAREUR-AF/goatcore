@@ -1027,6 +1027,23 @@ def test_the_filesystem_root_is_not_a_parent():
         decoy.plan(doc, SEED, t, "zagros_hosts", "zagros-a", RFACTS, 700)
 
 
+def test_a_path_a_later_period_draws_again_accepts_what_the_earlier_period_recorded_there():
+    f = next(x for x in _plan(epoch=701)["plant"] if x["root"])
+    earlier = dict(f, sha256="b" * 64)        # period 700 planted other content at the same path
+    p = _plan(epoch=701, facts=dict(RFACTS, issued_placements={"700": [earlier]}))
+    assert "b" * 64 in next(x for x in p["plant"] if x["path"] == f["path"])["accept"]
+    assert f["path"] not in {r["path"] for r in p["retire"]}
+
+
+def test_host_facts_leave_the_roles_own_directory_out_however_the_parent_is_written(tmp_path):
+    parent = tmp_path / "lib"
+    for n in ("goat-decoy", "docker"):
+        (parent / n).mkdir(parents=True)
+    written = "/" + str(parent) + "/."          # //tmp/.../lib/.
+    got = decoy.host_facts([written], "", exclude_dirs=[str(parent / "goat-decoy")])["dirs"][written]
+    assert got == ["docker"]
+
+
 def test_host_facts_leave_the_roles_own_directory_out_of_the_names_a_draw_imitates(tmp_path):
     parent = tmp_path / "lib"
     for n in ("goat-decoy", "postgresql", "docker"):
