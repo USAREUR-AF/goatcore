@@ -256,21 +256,34 @@ impl Tail {
 }
 
 /// Takes group and other access off the open output file.
+/// The output file's mode with no access for others and no group write; group
+/// read stays when the file's group is not root (the log group a shipper such
+/// as goat-logship reads it by). Never adds a bit.
+fn output_mode(mode: u32, gid: u32) -> u32 {
+    let mode = mode & 0o7777;
+    if gid == 0 {
+        mode & 0o700
+    } else {
+        mode & 0o740
+    }
+}
+
 fn owner_only(f: &fs::File, output: &Path) -> Result<()> {
     let meta = f
         .metadata()
         .with_context(|| format!("stat {}", output.display()))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        f.set_permissions(fs::Permissions::from_mode(
-            meta.permissions().mode() & 0o700,
-        ))
-        .with_context(|| format!("chmod {}", output.display()))?;
+    let (mode, want) = (meta.mode() & 0o7777, output_mode(meta.mode(), meta.gid()));
+    if mode != want {
+        f.set_permissions(fs::Permissions::from_mode(want))
+            .with_context(|| format!("chmod {}", output.display()))?;
     }
     Ok(())
 }
 
 /// Appends events to the output file, one JSON line each, and syncs it. The
-/// file is created `0600`, and an existing one loses any group or other access:
+/// file is created `0640`; it keeps no access for others and no group write,
+/// and group read only when its group is not root (it takes its directory's
+/// group where the directory is setgid):
 /// events carry process arguments. A write that fails is rolled back.
 pub fn append(output: &Path, events: &[Event]) -> Result<()> {
     if events.is_empty() {
@@ -290,7 +303,7 @@ pub fn append(output: &Path, events: &[Event]) -> Result<()> {
         .create(true)
         .read(true)
         .append(true)
-        .mode(0o600)
+        .mode(0o640)
         .open(output)
         .with_context(|| format!("open {}", output.display()))?;
     owner_only(&f, output)?;
@@ -391,20 +404,38 @@ mod tests {
         vec![c.untranslated_line("x")]
     }
 
+    fn mode_of(p: &Path) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// What `append` leaves on a file of this test's group.
+    fn expected(p: &Path, from: u32) -> u32 {
+        output_mode(from, fs::metadata(p).unwrap().gid())
+    }
+
     #[test]
-    fn the_output_is_created_0600_and_an_open_one_loses_other_access() {
+    fn the_output_mode_keeps_group_read_for_a_log_group_and_never_adds_a_bit() {
+        assert_eq!(output_mode(0o644, 0), 0o600);
+        assert_eq!(output_mode(0o644, 4), 0o640);
+        assert_eq!(output_mode(0o666, 4), 0o640);
+        assert_eq!(output_mode(0o640, 0), 0o600);
+        assert_eq!(output_mode(0o600, 4), 0o600);
+        assert_eq!(output_mode(0o400, 4), 0o400);
+    }
+
+    #[test]
+    fn the_output_is_created_0640_and_an_open_one_loses_other_access() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("events.jsonl");
         append(&out, &one_event()).unwrap();
-        assert_eq!(
-            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&out), expected(&out, 0o640));
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o666)).unwrap();
         append(&out, &one_event()).unwrap();
+        assert_eq!(mode_of(&out), expected(&out, 0o666));
         assert_eq!(
-            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
-            0o600
+            mode_of(&out) & 0o037,
+            0,
+            "no group write, nothing for others"
         );
     }
 
@@ -490,10 +521,8 @@ mod tests {
         fs::write(&out, "").unwrap();
         fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
         append(&out, &[]).unwrap();
-        assert_eq!(
-            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(mode_of(&out), expected(&out, 0o644));
+        assert_eq!(mode_of(&out) & 0o007, 0);
     }
 
     #[test]
