@@ -105,7 +105,7 @@ FAKE_DOCKER = textwrap.dedent("""\
     #!/bin/bash
     echo "$*" >> "$FAKE_LOG"
     case "$1 $2" in
-      "login ghcr.io") cat >/dev/null; exit 0 ;;
+      "login ghcr.io") cat > "$FAKE_LOG.stdin"; exit 0 ;;
       "manifest inspect")
         case "$FAKE_MODE" in
           ok) echo '{"schemaVersion":2}'; exit 0 ;;
@@ -153,6 +153,7 @@ class Behaviour(unittest.TestCase):
         p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "play.yml")],
                            capture_output=True, text=True, env=env, cwd=d, timeout=300)
         calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
+        self.stdin = (d / "calls.stdin").read_text() if (d / "calls.stdin").exists() else None
         return p, calls, marker.exists()
 
     def inspected(self, calls):
@@ -164,6 +165,9 @@ class Behaviour(unittest.TestCase):
         self.assertTrue(paused, "the step after the preflight ran")
         self.assertEqual(self.inspected(calls), self.IMAGES[:2], "only refs under ghcr.io/<ghcr_org>, any case")
         self.assertTrue(calls[0].startswith("login ghcr.io"), "the host logs in before it reads")
+        self.assertEqual(calls[0], "login ghcr.io -u goat-deploy --password-stdin")
+        self.assertEqual(self.stdin, "t0ken", "the token reaches docker login on stdin, exactly")
+        self.assertNotIn("t0ken", "\n".join(calls), "the token is in no command line")
 
     def test_no_token_and_a_private_image_fails_with_gb683_before_the_pause(self):
         p, calls, paused = self.run_play("refused")
