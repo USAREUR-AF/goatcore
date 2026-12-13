@@ -98,6 +98,11 @@ class NotTheOverlay(StoreError):
     """The tree does not lead to the checkout that carries the locks: refused even offline."""
 
 
+class FetchLockBusy(StoreError):
+    """This checkout's own fetch lock could not be taken: a local failure, not an
+    unreachable origin, so refused even offline."""
+
+
 @dataclass
 class Holder:
     holder: str
@@ -250,7 +255,7 @@ class Store:
         try:
             f = open(common / FETCH_LOCK, "a")
         except OSError as e:
-            raise StoreError(f"{common / FETCH_LOCK}: {e}") from e
+            raise FetchLockBusy(f"{common / FETCH_LOCK}: {e}") from e
         with f:
             deadline = time.monotonic() + self.timeout
             while True:
@@ -259,7 +264,7 @@ class Store:
                     break
                 except BlockingIOError:
                     if time.monotonic() > deadline:
-                        raise StoreError(f"another check held {common / FETCH_LOCK} for {self.timeout} s")
+                        raise FetchLockBusy(f"another check held {common / FETCH_LOCK} for {self.timeout} s")
                     time.sleep(0.02)
             try:
                 yield
@@ -431,7 +436,7 @@ def head_or_offline(store: Store) -> tuple[str | None, Outcome | None]:
     overlay is refused offline too, and a lock the origin holds is honoured."""
     try:
         return store.fetch(), None
-    except NotTheOverlay:
+    except (NotTheOverlay, FetchLockBusy):
         raise
     except StoreError as e:
         if offline():
