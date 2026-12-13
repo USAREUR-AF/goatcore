@@ -40,7 +40,9 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-UMask=0027
+# 0022: node-exporter reads goat_edr.prom as a user other than root. The event
+# file is created 0640 by the role, and the state directory is 0700.
+UMask=0022
 
 [Install]
 WantedBy=multi-user.target

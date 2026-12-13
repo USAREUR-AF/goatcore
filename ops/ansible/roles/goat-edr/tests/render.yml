@@ -65,6 +65,7 @@
           - "'ProtectSystem=strict' in unit"
           - "'ReadWritePaths=/var/lib/goat-edr /var/log/goat-edr /var/lib/node_exporter/textfile' in unit"
           - "'RestartPreventExitStatus=2' in unit"
+          - "'UMask=0022' in unit"
         quiet: true
 
     - name: a rotated event file is recreated readable by the log group
