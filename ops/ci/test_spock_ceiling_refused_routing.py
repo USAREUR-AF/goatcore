@@ -131,6 +131,10 @@ class DriftWatchTextfileIsReadTests(unittest.TestCase):
         self.assertIn("NODE_EXPORTER_TEXTFILE_HOST_DIR={{ node_exporter_textfile_host_dir | default('"
                       + host_dir + "') }}", tasks,
                       "the observability role does not write node_exporter_textfile_host_dir to .env")
+        # mgmt-host-compose-watch sources that .env as shell: the unquoted path is
+        # refused unless every character reads as data.
+        self.assertIn("is match('^/[A-Za-z0-9._/-]+$')", tasks,
+                      "the observability role writes the textfile directory to .env unchecked")
         flags = [c for c in svc.get("command", []) if c.startswith("--collector.textfile.directory=")]
         self.assertEqual(flags, ["--collector.textfile.directory=" + mounts[host_dir]])
 
