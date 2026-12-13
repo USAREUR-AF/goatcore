@@ -99,8 +99,9 @@ class Wiring(unittest.TestCase):
         play = load(ANSIBLE / "ghcr-pull-preflight.yml")[0]
         self.assertEqual(play["hosts"], "{{ target | mandatory }}")
         tasks = play["tasks"]
-        self.assertEqual([imports(t, "tasks/ghcr-pull-preflight.yml") for t in tasks], [False, True])
-        self.assertIn("ghcr_preflight_var", tasks[1]["vars"]["ghcr_preflight_images"][0])
+        self.assertEqual([imports(t, "tasks/ghcr-pull-preflight.yml") for t in tasks], [False, False, True])
+        self.assertIn("ghcr_preflight_var", str(tasks[1]["ansible.builtin.assert"]), "each host must hold the pin")
+        self.assertIn("ghcr_preflight_var", tasks[2]["vars"]["ghcr_preflight_images"][0])
         for t in flat(tasks):
             self.assertNotIn("ansible.builtin.copy", t, "the play writes nothing")
 
@@ -190,6 +191,12 @@ class Behaviour(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("GB-683: localhost cannot read " + ref, p.stdout + p.stderr)
         self.assertEqual(self.inspected(calls), [ref])
+
+    def test_a_host_without_the_named_pin_fails_and_reads_nothing(self):
+        p, calls = self.run_standalone("ok", ["ghcr_preflight_var=netbird_mgmt_image"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("netbird_mgmt_image is not set for localhost", p.stdout + p.stderr)
+        self.assertEqual(calls, [], "nothing ran on the host")
 
     def test_the_standalone_play_needs_the_pin_variable(self):
         p, calls = self.run_standalone("ok", [])
