@@ -977,9 +977,19 @@ for G in $MEMBERS; do
           mv "$GHCR_LOG" "$GHCR_LOG.first"
           ghcr_read
         fi
-        if [ "$GHCR_RC" != 0 ]; then
+        # A read that failed only because hosts were unreachable does not stop the play:
+        # the read covers every host of the group (or the --node machine), and a play
+        # with literal hosts acts on fewer of them; the play reports an unreachable host
+        # of its own as before. Any other failure, a refusal on any host (the group's
+        # hosts share its pin) among them, fails the group with its play not run.
+        GHCR_RECAP="$(grep -A8 'PLAY RECAP' "$GHCR_LOG" | grep -E 'ok=' || true)"
+        if [ "$GHCR_RC" != 0 ] && [ -n "$GHCR_RECAP" ] && ! printf '%s' "$GHCR_RECAP" | grep -qE 'failed=[1-9]' \
+            && printf '%s' "$GHCR_RECAP" | grep -qE 'unreachable=[1-9]'; then
+          note "$G: a host was unreachable during the image read, and no host was refused; the play runs and reports its own hosts — log $GHCR_LOG"
+        elif [ "$GHCR_RC" != 0 ]; then
           note "$G: a target host cannot read $COMP's pinned image, so its play did not run and nothing changed — log $GHCR_LOG"
-          grep -oE 'GB-683: [^"]*|fatal:.*|REFUSE.*' "$GHCR_LOG" | head -3 | cut -c1-400 | sed 's/^/      /'; RC=1; continue
+          { grep -oE 'GB-683: [^"]*|fatal:.*|REFUSE.*' "$GHCR_LOG" | head -3 | cut -c1-400 | sed 's/^/      /'; } || true
+          RC=1; continue
         fi
       elif [ "$RELEASE" = 0 ]; then
         note "$G: this tree has no ops/ansible/ghcr-pull-preflight.yml; the hosts' read of the pinned image is skipped"

@@ -37,7 +37,8 @@ YAML
   printf '[test_hosts]\nhost-a\n' > "$FIXTURE/ops/ansible/inventory/mgmt-hosts.ini"
   printf '#!/usr/bin/env bash\nprintf "Profile: x\\nManagement: Disconnected\\n"\n' > "$BIN/netbird"
   # with-aws: logs "ghcr <args>" for the image read and "play <args>" for the play.
-  # The read is refused while $STUBS/ghcr holds "refused".
+  # The Nth read's outcome is line N of $STUBS/ghcr (the last line past the end):
+  # ok | refused | unreachable | error (an ERROR! with no line the run quotes).
   cat > "$FIXTURE/ops/scripts/with-aws" <<'SH'
 #!/usr/bin/env bash
 shift 2
@@ -47,10 +48,14 @@ case "$1" in
   ../scripts/ansible-preflight.sh)
     if printf '%s\n' "$@" | grep -qx ghcr-pull-preflight.yml; then
       echo "ghcr $*" >> "$STUBS/calls"
-      if [ "$(cat "$STUBS/ghcr" 2>/dev/null)" = refused ]; then
-        printf 'fatal: [host-a]: FAILED! => {"msg": "GB-683: host-a cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\nhost-a : ok=2 changed=0 unreachable=0 failed=1\n' "$REF"; exit 2
-      fi
-      printf 'PLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\n'; exit 0
+      n="$(grep -c '^ghcr ' "$STUBS/calls")"
+      outcome="$(sed -n "${n}p" "$STUBS/ghcr" 2>/dev/null)"; [ -n "$outcome" ] || outcome="$(tail -1 "$STUBS/ghcr" 2>/dev/null)"
+      case "${outcome:-ok}" in
+        refused) printf 'fatal: [host-a]: FAILED! => {"msg": "GB-683: host-a cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\nhost-a : ok=2 changed=0 unreachable=0 failed=1\n' "$REF"; exit 2 ;;
+        unreachable) printf 'fatal: [host-b]: UNREACHABLE! => {"msg": "Connection timed out"}\nPLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\nhost-b : ok=0 changed=0 unreachable=1 failed=0\n'; exit 4 ;;
+        error) printf 'ERROR! the playbook could not be loaded\n'; exit 1 ;;
+        *) printf 'PLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\n'; exit 0 ;;
+      esac
     fi
     echo "play $*" >> "$STUBS/calls"
     printf 'PLAY RECAP\nhost-a : ok=1 changed=1 unreachable=0 failed=0\n'; exit 0 ;;
@@ -117,4 +122,34 @@ kinds() { [ -f "$STUBS/calls" ] && cut -d' ' -f1 "$STUBS/calls" | tr '\n' ' '; }
   [ -n "$read_line" ] && [ -n "$play_line" ] && [ "$read_line" -lt "$play_line" ]
   printf '%s\n' "$output" | grep 'DRY: first' | grep -q -- '-l test_hosts'
   [ ! -s "$STUBS/calls" ]
+}
+
+@test "a dropped connection during the read re-opens the transport and reads once more" {
+  printf 'unreachable\nok\n' > "$STUBS/ghcr"
+  deploy
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the connection dropped during the image read"* ]]
+  [ "$(kinds)" = "ghcr ghcr play " ]
+}
+
+@test "a read failed only by an unreachable host does not stop the play" {
+  echo unreachable > "$STUBS/ghcr"
+  deploy
+  [[ "$output" == *"a host was unreachable during the image read, and no host was refused; the play runs"* ]]
+  [ "$(kinds)" = "ghcr ghcr play " ]
+}
+
+@test "a failed read with no line to quote fails the group, and the run goes on to verify" {
+  echo error > "$STUBS/ghcr"
+  deploy
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"its play did not run and nothing changed"* ]]
+  [[ "$output" == *"converged"* ]]
+  [ "$(kinds)" = "ghcr " ]
+}
+
+@test "GOAT_DEPLOY_TRANSPORT_RETRY=0 reads once" {
+  echo unreachable > "$STUBS/ghcr"
+  GOAT_DEPLOY_TRANSPORT_RETRY=0 deploy
+  [ "$(kinds)" = "ghcr play " ]
 }

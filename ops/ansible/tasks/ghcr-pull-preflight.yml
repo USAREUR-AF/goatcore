@@ -33,6 +33,7 @@
     _ghcr_preflight_retry: >-
       {{ ghcr_preflight_retry_errors | default(mgmt_host_pull_network_errors | default(
          'timeout awaiting response headers|i/o timeout|TLS handshake timeout|context deadline exceeded|connection reset by peer|connection refused|temporary failure in name resolution|no such host|unexpected EOF|toomanyrequests|429 Too Many Requests|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out')) }}
+    _ghcr_preflight_untrusted_errors: 'x509:|certificate signed by unknown authority|tls: failed to verify certificate'
     _ghcr_preflight_token_set: "{{ (lookup('env', 'GHCR_READ_TOKEN') | default('')) | length > 0 }}"
 
 - name: ghcr-pull-preflight | which of them this host already holds by digest
@@ -89,6 +90,22 @@
     _ghcr_preflight_inspect.rc == 0
     or not (_ghcr_preflight_inspect.stderr | default('') is search(_ghcr_preflight_retry, ignorecase=true))
 
+- name: ghcr-pull-preflight | GB-683 when this host does not trust the registry's certificate
+  ansible.builtin.fail:
+    msg: >-
+      GB-683: {{ inventory_hostname }} does not trust the certificate ghcr.io presented for
+      {{ _untrusted | join(', ') }} ({{ _untrusted_why | join('; ') }}). The host's docker trusts
+      a registry through /etc/docker/certs.d/ghcr.io and the system certificate store, for its
+      pulls as for this read; this is not a credential. Nothing on the host was changed;
+      mgmt-host-compose-watch was not paused.
+  when: not ansible_check_mode and _untrusted | length > 0
+  vars:
+    _tls: >-
+      {{ _ghcr_preflight_inspect.results | default([]) | rejectattr('rc', 'equalto', 0)
+         | selectattr('stderr', 'search', _ghcr_preflight_untrusted_errors, true) | list }}
+    _untrusted: "{{ _tls | map(attribute='item') | list }}"
+    _untrusted_why: "{{ _tls | map(attribute='stderr') | map('regex_replace', '\\s+', ' ') | map('truncate', 160) | list }}"
+
 - name: ghcr-pull-preflight | GB-683 when this host cannot read a pinned image
   ansible.builtin.fail:
     msg: >-
@@ -105,7 +122,8 @@
   vars:
     _bad: >-
       {{ _ghcr_preflight_inspect.results | default([]) | rejectattr('rc', 'equalto', 0)
-         | rejectattr('stderr', 'search', _ghcr_preflight_retry, true) | list }}
+         | rejectattr('stderr', 'search', _ghcr_preflight_retry, true)
+         | rejectattr('stderr', 'search', _ghcr_preflight_untrusted_errors, true) | list }}
     _refused: "{{ _bad | map(attribute='item') | list }}"
     _refused_why: "{{ _bad | map(attribute='stderr') | map('regex_replace', '\\s+', ' ') | map('truncate', 160) | list }}"
 

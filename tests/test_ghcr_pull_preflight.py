@@ -189,6 +189,7 @@ FAKE_DOCKER = textwrap.dedent("""\
           ok) echo '{"schemaVersion":2}'; exit 0 ;;
           refused) echo "unauthorized: authentication required" >&2; exit 1 ;;
           network) echo "Get https://ghcr.io/v2/: net/http: TLS handshake timeout" >&2; exit 1 ;;
+          untrusted) echo 'error pinging v2 registry: Get "https://ghcr.io/v2/": tls: failed to verify certificate: x509: certificate signed by unknown authority' >&2; exit 1 ;;
         esac ;;
     esac
     echo "fake docker: unexpected $*" >&2; exit 2
@@ -294,6 +295,16 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(calls[0], "login ghcr.io -u goat-deploy --password-stdin")
         self.assertEqual(self.stdin, "t0ken", "the token reaches docker login on stdin, exactly")
         self.assertNotIn("t0ken", "\n".join(calls), "the token is in no command line")
+
+    def test_an_untrusted_certificate_is_gb683_naming_the_trust_not_the_token(self):
+        p, calls, paused = self.run_play("untrusted", token="t0ken")
+        out = p.stdout + p.stderr
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("does not trust the certificate ghcr.io presented", out)
+        self.assertIn("/etc/docker/certs.d/ghcr.io", out)
+        self.assertNotIn("does not reach this package", out, "a certificate is not blamed on the token")
+        self.assertEqual(len(self.inspected(calls)), 2, "a certificate error is not retried")
+        self.assertFalse(paused)
 
     def test_an_image_the_host_holds_by_digest_is_not_read(self):
         p, calls, paused = self.run_play("refused", held=self.IMAGES[:2])

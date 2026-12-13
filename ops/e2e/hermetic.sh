@@ -169,8 +169,12 @@ if [ "$HOSTS" = 1 ]; then
   say "hosts: three containers that look like management hosts"
   build_with_mirror_fallback -q -f "$HERE/host/$HOST_DOCKERFILE" -t e2e-host "$HERE/host" >/dev/null
   for h in dev preprod prod; do
+    # A host uses the runner's daemon through its socket. On a real host the docker
+    # CLI and the daemon read the same /etc/docker/certs.d, and the deploy's image read
+    # (docker manifest inspect) runs in the CLI, so each host gets the runner's, read-only.
     docker run -d --name "e2e-$h-01" --hostname "e2e-$h-01" --network e2e-net --add-host ghcr.io:host-gateway \
-      -v /var/run/docker.sock:/var/run/docker.sock -v "$SSH_KEY.pub:/pubkey:ro" e2e-host >/dev/null
+      -v /var/run/docker.sock:/var/run/docker.sock -v "$E2E_CERTS_DIR:/etc/docker/certs.d:ro" \
+      -v "$SSH_KEY.pub:/pubkey:ro" e2e-host >/dev/null
     ip="$(docker inspect -f '{{ (index .NetworkSettings.Networks "e2e-net").IPAddress }}' "e2e-$h-01")"
     HOST_ARGS+=(--host "e2e_$h=$ip")
     for _i in $(seq 1 30); do ssh -o ConnectTimeout=2 "goat@$ip" true 2>/dev/null && break; sleep 1; done
