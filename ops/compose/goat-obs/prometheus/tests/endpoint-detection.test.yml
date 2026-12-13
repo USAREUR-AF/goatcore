@@ -82,53 +82,16 @@ tests:
               summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
               description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
 
-  # A counter that restarts at 0 (goat-edr restarted) and counts a new finding
-  # below its earlier highest value still pages.
+  # goat-edr restarts with its counts restored (the contract): its series is
+  # absent from 11 m to 15 m and returns at 3, unchanged, and does not page;
+  # a finding after the restart takes it to 4, which pages.
   - interval: 1m
     input_series:
       - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
-        values: '3x10 0x5 1x10'
+        values: '3x10 _x5 3x4 4x10'
     alert_rule_test:
-      - eval_time: 17m
-        alertname: EdrFindingPage
-        exp_alerts:
-          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
-            exp_annotations:
-              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
-              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
-
-  # goat-edr restarts: its finding series is absent from 11 m to 15 m and
-  # returns at 1, below its earlier 3. That 1 is a new finding: it pages.
-  - interval: 1m
-    input_series:
-      - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
-        values: '3x10 _x5 1x10'
-    alert_rule_test:
-      - {eval_time: 15m, alertname: EdrFindingPage, exp_alerts: []}
-      - eval_time: 17m
-        alertname: EdrFindingPage
-        exp_alerts:
-          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
-            exp_annotations:
-              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
-              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
-      - eval_time: 19m
-        alertname: EdrFindingPage
-        exp_alerts:
-          - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
-            exp_annotations:
-              summary: "zagros-core-a: endpoint finding spire-socket-open (high)"
-              description: "goat-edr on core-a recorded a finding of the active rule spire-socket-open in the last five minutes. The finding, its events and the workload's SPIFFE ID are in OpenObserve (OCSF class 2004, peer zagros-core-a). Decide whether to isolate the peer from the mesh; the response ladder is in docs/design/endpoint-detection.md (Contract 3)."
-      # Five minutes after it returned, with no new finding, the page resolves.
-      - {eval_time: 22m, alertname: EdrFindingPage, exp_alerts: []}
-
-  # The same after a longer gap (11 m to 17 m).
-  - interval: 1m
-    input_series:
-      - series: 'goat_edr_findings_total{instance="core-a", peer="zagros-core-a", rule="spire-socket-open", severity="high", mode="active"}'
-        values: '3x10 _x7 1x10'
-    alert_rule_test:
-      - eval_time: 18m
+      - {eval_time: 17m, alertname: EdrFindingPage, exp_alerts: []}
+      - eval_time: 21m
         alertname: EdrFindingPage
         exp_alerts:
           - exp_labels: {severity: critical, component: edr, finding_severity: high, instance: core-a, peer: zagros-core-a, rule: spire-socket-open}
