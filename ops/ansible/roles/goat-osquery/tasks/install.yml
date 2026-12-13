@@ -60,11 +60,34 @@
     mode: "0644"
   notify: goat-osquery | restart osqueryd
 
+# The check opens its own database and pidfile in a directory of its own: a
+# running osqueryd holds the lock on the configured database.
 - name: goat-osquery | the configuration and pack parse
-  ansible.builtin.command:
-    argv: [osqueryd, "--flagfile={{ goat_osquery_flags_path }}", --config_check]
-  changed_when: false
   when: not ansible_check_mode
+  block:
+    - name: goat-osquery | a directory for the check
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: goat-osquery-check.
+      register: _goat_osquery_check_dir
+      changed_when: false
+
+    - name: goat-osquery | osqueryd --config_check
+      ansible.builtin.command:
+        argv:
+          - osqueryd
+          - "--flagfile={{ goat_osquery_flags_path }}"
+          - --config_check
+          - "--database_path={{ _goat_osquery_check_dir.path }}/osquery.db"
+          - "--pidfile={{ _goat_osquery_check_dir.path }}/osqueryd.pid"
+      changed_when: false
+  always:
+    - name: goat-osquery | the check's directory removed
+      ansible.builtin.file:
+        path: "{{ _goat_osquery_check_dir.path }}"
+        state: absent
+      changed_when: false
+      when: _goat_osquery_check_dir.path is defined
 
 - name: goat-osquery | osqueryd runs
   ansible.builtin.systemd:
