@@ -31,7 +31,8 @@ goat_osquery_flags_path: /etc/osquery/osquery.flags
 goat_osquery_config_path: /etc/osquery/osquery.conf
 goat_osquery_packs_dir: /etc/osquery/packs
 goat_osquery_log_dir: /var/log/osquery
-goat_osquery_results_path: /var/log/osquery/osqueryd.results.log
+# osqueryd names its results file itself, under the logger directory.
+goat_osquery_results_path: "{{ goat_osquery_log_dir }}/osqueryd.results.log"
 
 # auto: the reduced pack on a no-btf host, the full one elsewhere. full or
 # reduced: that pack on every host the play reaches.

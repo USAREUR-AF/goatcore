@@ -24,6 +24,14 @@
         fail_msg: "goat-osquery: goat_osquery_pack_set is {{ goat_osquery_pack_set }}; it is auto, full or reduced. Nothing was changed."
         quiet: true
 
+    # osqueryd writes osqueryd.results.log under its logger directory; the file
+    # goat-edr is told to read must be that one.
+    - name: goat-osquery | the results path is osqueryd's file in the log directory
+      ansible.builtin.assert:
+        that: goat_osquery_results_path == goat_osquery_log_dir ~ '/osqueryd.results.log'
+        fail_msg: "goat-osquery: goat_osquery_results_path is {{ goat_osquery_results_path }}; osqueryd writes {{ goat_osquery_log_dir }}/osqueryd.results.log. Nothing was changed."
+        quiet: true
+
     # The host's tier, measured on the host, the measurement goat-auditd and
     # goat-falco use; never a host or group name.
     - name: goat-osquery | measure the kernel's detection capabilities

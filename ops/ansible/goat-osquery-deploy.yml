@@ -16,6 +16,10 @@
 # Roll back: systemctl disable --now osqueryd.service; apt-get remove osquery;
 # delete /etc/osquery/osquery.flags, osquery.conf, packs/goat-host.conf and
 # /etc/goat-edr/sensors.d/osquery.json.
+# Its health series: systemctl disable --now goat-osquery-health.timer; delete
+# {goat_osquery_health_script}, /etc/systemd/system/goat-osquery-health.{service,timer} and
+# <textfile dir>/goat_edr_sensor_osquery.prom (or rerun with goat_osquery_enabled: false,
+# which does all of this but the package removal).
 
 - name: osquery, standalone, goat packs
   hosts: "{{ target | mandatory }}"

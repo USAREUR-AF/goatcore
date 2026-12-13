@@ -23,7 +23,9 @@ class GoatOsquery(unittest.TestCase):
 
     def test_results_go_where_the_adapter_reads(self):
         src = (ROOT / "crates/goat-edr/src/osquery.rs").read_text()
-        self.assertIn(f"`{self.d['goat_osquery_results_path']}`", src)
+        # The default is osqueryd's file under the log directory.
+        self.assertEqual(self.d["goat_osquery_results_path"], "{{ goat_osquery_log_dir }}/osqueryd.results.log")
+        self.assertIn(f"`{self.d['goat_osquery_log_dir']}/osqueryd.results.log`", src)
 
     def test_the_reduced_pack_is_a_subset_never_run_more_often(self):
         qs = self.d["goat_osquery_queries"]

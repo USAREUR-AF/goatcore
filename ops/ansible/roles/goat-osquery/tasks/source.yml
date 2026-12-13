@@ -6,6 +6,18 @@
 # checks the source's signature against that key. Offline
 # (GOAT_DEPLOY_OFFLINE=1) nothing here reaches the internet.
 
+- name: goat-osquery | whether osquery is installed
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Status}", osquery]
+  register: _goat_osquery_dpkg
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: goat-osquery | installed or not
+  ansible.builtin.set_fact:
+    _goat_osquery_is_installed: "{{ 'install ok installed' in (_goat_osquery_dpkg.stdout | default('')) }}"
+
 - name: goat-osquery | the site bundle's apt source on this node
   ansible.builtin.slurp:
     src: "{{ goat_osquery_bundle_apt_source }}"
@@ -42,9 +54,11 @@
     - not goat_osquery_from_bundle
     - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
 
+# Also when osquery is not installed yet, so a run after a refresh that failed
+# refreshes again rather than finding the source unchanged.
 - name: goat-osquery | refresh apt after adding osquery's source
   ansible.builtin.apt:
     update_cache: true
   when:
-    - goat_osquery_source_added is changed
+    - goat_osquery_source_added is changed or not _goat_osquery_is_installed
     - lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'
