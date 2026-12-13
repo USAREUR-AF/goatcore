@@ -182,7 +182,7 @@ FAKE_DOCKER = textwrap.dedent("""\
     #!/bin/bash
     echo "$*" >> "$FAKE_LOG"
     case "$1 $2" in
-      "login ghcr.io") cat > "$FAKE_LOG.stdin"; [ "${FAKE_LOGIN:-ok}" = ok ] || { echo "Error response from daemon: denied" >&2; exit 1; }; exit 0 ;;
+      "login ghcr.io") cat > "$FAKE_LOG.stdin"; case "${FAKE_LOGIN:-ok}" in ok) exit 0 ;; untrusted) echo 'Error response from daemon: Get "https://ghcr.io/v2/": tls: failed to verify certificate: x509: certificate signed by unknown authority' >&2; exit 1 ;; esac; echo "Error response from daemon: denied" >&2; exit 1 ;;
       "image inspect") for h in ${FAKE_HELD:-}; do [ "$h" = "${!#}" ] && { echo sha256:held; exit 0; }; done; echo "Error: No such image" >&2; exit 1 ;;
       "manifest inspect")
         case "$FAKE_MODE" in
@@ -342,6 +342,16 @@ class Behaviour(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("docker login to ghcr.io with GHCR_READ_TOKEN failed", out)
         self.assertIn("GB-683: ", out)
+        self.assertNotIn("t0ken", out)
+        self.assertEqual(self.inspected(calls), [])
+        self.assertFalse(paused)
+
+    def test_a_login_refused_on_an_untrusted_certificate_names_the_trust_not_the_token(self):
+        p, calls, paused = self.run_play("ok", token="t0ken", login="untrusted")
+        out = p.stdout + p.stderr
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("failed because the host does not trust the certificate ghcr.io presented", out)
+        self.assertNotIn("lacks read:packages", out)
         self.assertNotIn("t0ken", out)
         self.assertEqual(self.inspected(calls), [])
         self.assertFalse(paused)

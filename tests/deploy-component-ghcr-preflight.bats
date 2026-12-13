@@ -38,7 +38,8 @@ YAML
   printf '#!/usr/bin/env bash\nprintf "Profile: x\\nManagement: Disconnected\\n"\n' > "$BIN/netbird"
   # with-aws: logs "ghcr <args>" for the image read and "play <args>" for the play.
   # The Nth read's outcome is line N of $STUBS/ghcr (the last line past the end):
-  # ok | refused | unreachable | error (an ERROR! with no line the run quotes).
+  # ok | refused | unreachable | error (an ERROR! with no line the run quotes) | ninth (host-1
+  # unreachable, host-9 refused: a recap longer than eight rows).
   cat > "$FIXTURE/ops/scripts/with-aws" <<'SH'
 #!/usr/bin/env bash
 shift 2
@@ -54,6 +55,10 @@ case "$1" in
         refused) printf 'fatal: [host-a]: FAILED! => {"msg": "GB-683: host-a cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\nhost-a : ok=2 changed=0 unreachable=0 failed=1\n' "$REF"; exit 2 ;;
         unreachable) printf 'fatal: [host-b]: UNREACHABLE! => {"msg": "Connection timed out"}\nPLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\nhost-b : ok=0 changed=0 unreachable=1 failed=0\n'; exit 4 ;;
         error) printf 'ERROR! the playbook could not be loaded\n'; exit 1 ;;
+        ninth) printf 'fatal: [host-1]: UNREACHABLE! => {"msg": "Connection timed out"}\nfatal: [host-9]: FAILED! => {"msg": "GB-683: host-9 cannot read %s from ghcr.io (denied)."}\nPLAY RECAP\n' "$REF"
+          printf 'host-1 : ok=0 changed=0 unreachable=1 failed=0\n'
+          for h in 2 3 4 5 6 7 8; do printf 'host-%s : ok=3 changed=0 unreachable=0 failed=0\n' "$h"; done
+          printf 'host-9 : ok=2 changed=0 unreachable=0 failed=1\n'; exit 2 ;;
         *) printf 'PLAY RECAP\nhost-a : ok=3 changed=0 unreachable=0 failed=0\n'; exit 0 ;;
       esac
     fi
@@ -78,7 +83,7 @@ deploy() {
   cd "$FIXTURE" || return
   run env PATH="$BIN:$PATH" STUBS="$STUBS" REF="$REF" GOAT_DEPLOY_LOG_DIR="$BATS_TEST_TMPDIR" \
     GOAT_DOOR_RETRY_PAUSE=0 GOAT_FRESH_SOURCE_TRUNK="$(git -C "$FIXTURE" rev-parse HEAD)" \
-    /bin/bash ./ops/scripts/deploy-component.sh widget --goatnet test_site "$@"
+    "${BASH_UNDER_TEST:-/bin/bash}" ./ops/scripts/deploy-component.sh widget --goatnet test_site "$@"
 }
 
 kinds() { [ -f "$STUBS/calls" ] && cut -d' ' -f1 "$STUBS/calls" | tr '\n' ' '; }
@@ -137,6 +142,16 @@ kinds() { [ -f "$STUBS/calls" ] && cut -d' ' -f1 "$STUBS/calls" | tr '\n' ' '; }
   deploy
   [[ "$output" == *"a host was unreachable during the image read, and no host was refused; the play runs"* ]]
   [ "$(kinds)" = "ghcr ghcr play " ]
+}
+
+@test "a refusal on the ninth host fails the group even with another host unreachable" {
+  echo ninth > "$STUBS/ghcr"
+  deploy
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GB-683: host-9 cannot read $REF"* ]]
+  [[ "$output" == *"its play did not run and nothing changed"* ]]
+  [[ "$output" != *"no host was refused"* ]]
+  [[ "$(kinds)" != *play* ]]
 }
 
 @test "a failed read with no line to quote fails the group, and the run goes on to verify" {

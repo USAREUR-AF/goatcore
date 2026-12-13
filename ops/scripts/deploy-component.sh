@@ -981,8 +981,9 @@ for G in $MEMBERS; do
         # the read covers every host of the group (or the --node machine), and a play
         # with literal hosts acts on fewer of them; the play reports an unreachable host
         # of its own as before. Any other failure, a refusal on any host (the group's
-        # hosts share its pin) among them, fails the group with its play not run.
-        GHCR_RECAP="$(grep -A8 'PLAY RECAP' "$GHCR_LOG" | grep -E 'ok=' || true)"
+        # hosts share its pin) among them, fails the group with its play not run. Every
+        # row of the recap is read, however many hosts the group has.
+        GHCR_RECAP="$(sed -n '/PLAY RECAP/,$p' "$GHCR_LOG" | grep -E ' ok=[0-9]' || true)"
         if [ "$GHCR_RC" != 0 ] && [ -n "$GHCR_RECAP" ] && ! printf '%s' "$GHCR_RECAP" | grep -qE 'failed=[1-9]' \
             && printf '%s' "$GHCR_RECAP" | grep -qE 'unreachable=[1-9]'; then
           note "$G: a host was unreachable during the image read, and no host was refused; the play runs and reports its own hosts — log $GHCR_LOG"

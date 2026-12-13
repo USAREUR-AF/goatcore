@@ -120,7 +120,7 @@ fails the host in seconds with
 [GB-683](../reference/errors/GB-683.md), which says whether
 `GHCR_READ_TOKEN` was unset on the controller or does not reach the package; a
 login that fails is GB-683 too, before any read, with the token never printed. A
-certificate the host does not trust is GB-683 with its own message, naming the
+certificate the host does not trust, at the login or at the read, is GB-683 with its own message, naming the
 host's trust (`/etc/docker/certs.d/ghcr.io` and the system store), never the token.
 A network or registry error is tried again and reported as such, never as
 GB-683. In check mode the host is logged in to nothing and nothing is read.
