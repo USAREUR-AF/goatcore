@@ -133,9 +133,9 @@
   ansible.builtin.shell:
     cmd: |
       set -u
-      [ "$(systemctl is-active {{ goat_osquery_service }})" = active ] || { echo not-running; exit 0; }
-      started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value {{ goat_osquery_service }})" +%s) || { echo unknown; exit 0; }
-      newest=$(stat -c %Y {{ goat_osquery_flags_path }} {{ goat_osquery_config_path }} {{ goat_osquery_packs_dir }}/goat-host.conf | sort -n | tail -1)
+      [ "$(systemctl is-active {{ goat_osquery_service | quote }})" = active ] || { echo not-running; exit 0; }
+      started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value {{ goat_osquery_service | quote }})" +%s) || { echo unknown; exit 0; }
+      newest=$(stat -c %Y {{ goat_osquery_flags_path | quote }} {{ goat_osquery_config_path | quote }} {{ (goat_osquery_packs_dir ~ '/goat-host.conf') | quote }} | sort -n | tail -1)
       if [ "$newest" -gt "$started" ]; then echo stale; else echo current; fi
     executable: /bin/sh
   register: _goat_osquery_loaded
