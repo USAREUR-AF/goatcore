@@ -106,7 +106,12 @@
   loop:
     - {path: "{{ goat_edr_config_dir }}", mode: "0755"}
     - {path: "{{ goat_edr_state_dir }}", mode: "0700"}
-    - {path: "{{ goat_edr_textfile_dir }}", mode: "0755"}
+
+# The shared directory every textfile writer creates the same way.
+- name: goat-edr | node-exporter textfile directory
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/node-exporter-textfile-dir.yml"
+  vars:
+    textfile_dir_path: "{{ goat_edr_textfile_dir }}"
 
 # The file's group is the directory's (setgid), so goat-logship reads it by
 # that group; goat-edr keeps the group read bit and never adds one.
@@ -179,12 +184,15 @@
     mode: "0644"
   notify: goat-edr | restart
 
+# In check mode on a host where the unit is not written yet, systemd has no
+# unit to report on; the dry run shows the unit file's diff above instead.
 - name: goat-edr | starts at boot and runs
   ansible.builtin.systemd:
     name: goat-edr.service
     enabled: true
     state: started
     daemon_reload: true
+  when: not ansible_check_mode
 
 - name: goat-edr | what was deployed
   ansible.builtin.debug:
