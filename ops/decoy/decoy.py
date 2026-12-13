@@ -678,11 +678,15 @@ def plan(doc, seed, templates, host_group, host, facts, epoch, responder=None):
         now_l = draw_listeners(seed, doc, rf, rid, epoch)
         prev = port_sets(epoch - 1)
         used = {int(p) for p in rf.get("ports", [])} | {lst["port"] for lst in now_l}
+        claimed = set()   # a retained port belongs to one kind only: the first in declaration order
         for lst in now_l:
             # Every port the previous period planted keeps answering for one more period, so a
-            # rotation never closes a door an intruder is standing in; not one a real service holds now.
+            # rotation never closes a door an intruder is standing in; not one a real service holds
+            # now, and not one another kind already answers on.
             old = {d[lst["kind"]] for d in prev if lst["kind"] in d} | set(issued.get(epoch, {}).get(lst["kind"], []))
-            lst["ports"] = sorted({lst["port"]} | (old - used))
+            keep = old - used - claimed
+            claimed |= keep
+            lst["ports"] = sorted({lst["port"]} | keep)
         listeners = now_l
     retire_units = []
     if listeners:
@@ -778,8 +782,10 @@ def space_sizes(real_stems=0, words=len(DEFAULT_WORDS)):
     }
 
 
-def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_file=""):
-    """What a drawn placement imitates on this host, read by the role before it plans."""
+def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_file="", exclude_dirs=()):
+    """What a drawn placement imitates on this host, read by the role before it plans. A directory
+    in exclude_dirs (the role's own state directory) is never a name a draw imitates."""
+    skip_dirs = {os.path.normpath(d) for d in exclude_dirs if d}
     import pwd
     import subprocess
     out = {"machine_id": "", "dirs": {}, "ports": [], "units": [], "ssh_banner": "", "issued_ports": {},
@@ -801,7 +807,7 @@ def host_facts(parents, exclude_user, issued_ports_file="", issued_placements_fi
         pass
     for p in parents:
         try:
-            out["dirs"][p] = sorted(os.listdir(p))[:DIR_NAMES_READ]
+            out["dirs"][p] = sorted(n for n in os.listdir(p) if os.path.join(os.path.normpath(p), n) not in skip_dirs)[:DIR_NAMES_READ]
         except OSError:
             out["dirs"][p] = []
     try:
@@ -1587,6 +1593,7 @@ def main(argv=None):
     hf.add_argument("--exclude-user", default="")
     hf.add_argument("--issued-ports-file", default="", help="the record of ports the responder host was planted with")
     hf.add_argument("--issued-placements-file", default="", help="the record of drawn files this host was planted with")
+    hf.add_argument("--exclude-dirs", default="", help="comma-separated directories a draw never imitates (the role's own)")
     for name in ("render", "plan", "lint", "check"):
         p = sub.add_parser(name)
         p.add_argument("--declaration", required=name != "check")
@@ -1633,7 +1640,8 @@ def main(argv=None):
         return 0
     if a.cmd == "host-facts":
         print(json.dumps(host_facts([x for x in a.parents.split(",") if x], a.exclude_user, a.issued_ports_file,
-                                    a.issued_placements_file)))
+                                    a.issued_placements_file,
+                                    [x for x in a.exclude_dirs.split(",") if x])))
         return 0
     if a.cmd == "plan":
         doc = load_declaration(a.declaration)

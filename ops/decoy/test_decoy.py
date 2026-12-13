@@ -970,6 +970,23 @@ def test_a_file_whose_directory_is_still_planted_is_retired_by_itself_and_kept_o
     assert not any(x["keep_root"] for x in again["retire"] if x["root"] != root)
 
 
+def test_host_facts_leave_the_roles_own_directory_out_of_the_names_a_draw_imitates(tmp_path):
+    parent = tmp_path / "lib"
+    for n in ("goat-decoy", "postgresql", "docker"):
+        (parent / n).mkdir(parents=True)
+    got = decoy.host_facts([str(parent)], "", exclude_dirs=[str(parent / "goat-decoy")])["dirs"][str(parent)]
+    assert got == ["docker", "postgresql"]
+
+
+def test_a_retained_port_answers_for_one_listener_kind_only():
+    rec = {"700": {"ssh": [30000], "postgres": [30000]}}
+    p = _plan_r(701, dict(RFACTS, issued_ports=rec))
+    owners = [lst["kind"] for lst in p["listeners"] if 30000 in lst["ports"]]
+    assert owners == ["ssh"]                     # the first kind declared keeps it
+    ports = [x for lst in p["listeners"] for x in lst["ports"]]
+    assert len(ports) == len(set(ports))
+
+
 def test_two_slots_never_write_the_same_file():
     t = decoy.Templates(TDIR)
     t.words = ["archive"]          # a small name space, so slots draw the same directory

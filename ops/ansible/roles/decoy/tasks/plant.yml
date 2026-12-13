@@ -11,8 +11,8 @@
       {{ (deception_entry_points | selectattr('parents', 'defined') | map(attribute='parents') | flatten
           + ['/srv', '/opt', '/var/backups', '/var/lib', '/home']) | unique | list }}
 
-# Before host-facts reads the directory names: the state directory is then a name the draw
-# has seen from the first run on, so creating it moves no placement.
+# host-facts leaves the role's own state directory out of the names a draw imitates, so creating
+# it, on a new host or on an upgrade, moves no placement.
 - name: decoy | the role's state directory
   ansible.builtin.file:
     path: "{{ decoy_state_dir }}"
@@ -23,7 +23,7 @@
 
 - name: decoy | what a drawn placement imitates on this host
   ansible.builtin.script:
-    cmd: "{{ (playbook_dir ~ '/../decoy/decoy.py') | quote }} host-facts --parents {{ _decoy_parents | join(',') | quote }} --exclude-user {{ decoy_user | quote }} --issued-ports-file {{ (decoy_state_dir ~ '/issued-ports.json') | quote }} --issued-placements-file {{ (decoy_state_dir ~ '/issued-placements.json') | quote }}"
+    cmd: "{{ (playbook_dir ~ '/../decoy/decoy.py') | quote }} host-facts --parents {{ _decoy_parents | join(',') | quote }} --exclude-user {{ decoy_user | quote }} --issued-ports-file {{ (decoy_state_dir ~ '/issued-ports.json') | quote }} --issued-placements-file {{ (decoy_state_dir ~ '/issued-placements.json') | quote }} --exclude-dirs {{ decoy_state_dir | quote }}"
     executable: python3
   register: _decoy_facts_raw
   changed_when: false
