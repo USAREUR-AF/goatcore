@@ -2,7 +2,7 @@
 # Standalone: configuration and results on the local filesystem, no Fleet or
 # TLS server, no distributed queries, no extensions, no event tables.
 --config_plugin=filesystem
---config_path={{ goat_osquery_config_path }}
+--config_path={{ _goat_osquery_render_config_path | default(goat_osquery_config_path) }}
 --logger_plugin=filesystem
 --logger_path={{ goat_osquery_log_dir }}
 --logger_mode=0600

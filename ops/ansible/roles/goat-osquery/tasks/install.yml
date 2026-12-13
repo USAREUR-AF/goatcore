@@ -76,9 +76,11 @@
         - {src: osquery.flags.j2, dest: osquery.flags}
         - {src: osquery.conf.j2, dest: osquery.conf}
         - {src: goat-host.conf.j2, dest: packs/goat-host.conf}
+      # Names of the role's own, so no extra var can point the candidate
+      # files at the live ones.
       vars:
-        goat_osquery_config_path: "{{ _goat_osquery_check_dir.path }}/osquery.conf"
-        goat_osquery_packs_dir: "{{ _goat_osquery_check_dir.path }}/packs"
+        _goat_osquery_render_config_path: "{{ _goat_osquery_check_dir.path }}/osquery.conf"
+        _goat_osquery_render_packs_dir: "{{ _goat_osquery_check_dir.path }}/packs"
       changed_when: false
 
     - name: goat-osquery | osqueryd --config_check on the candidate files
