@@ -114,7 +114,8 @@ pull it (`files/pull-needed.py`), so a site that cannot reach ghcr.io still
 deploys what it holds; `coordinated-upgrade.yml` reads its `target_image` even
 when held, since its pull is a plain `docker pull` that asks the registry. The
 federation-proxy image is read only when its compose profile is on, and the
-postgres-a-spiffe-helper image only when `postgres_tls` is on or required. A refusal
+postgres-a-spiffe-helper image only when `postgres_tls` is on or required or
+the `.env` keeps its `postgres-tls` profile. A refusal
 fails the host in seconds with
 [GB-683](../reference/errors/GB-683.md), which says whether
 `GHCR_READ_TOKEN` was unset on the controller or does not reach the package; a

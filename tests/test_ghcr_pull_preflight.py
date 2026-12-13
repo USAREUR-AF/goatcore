@@ -140,7 +140,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(re.findall(r'"R=\[(.*?)\]"', p.stdout), [want for _, _, want in cases])
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
-    def test_the_postgres_a_spiffe_helper_image_is_read_only_when_postgres_tls_is_on(self):
+    def test_the_postgres_a_spiffe_helper_image_is_read_only_when_postgres_tls_or_its_profile_is_on(self):
         entries = next(t for t in load(MGMT_HOST)[0]["pre_tasks"]
                        if imports(t, "tasks/ghcr-pull-preflight.yml"))["vars"]["ghcr_preflight_images"]
         helper = next(e for e in entries if "postgres_a_spiffe_helper_image" in e)
@@ -148,7 +148,9 @@ class Wiring(unittest.TestCase):
                  ({"postgres_a_spiffe_helper_image": "H", "postgres_tls": "off"}, {}, ""),
                  ({"postgres_a_spiffe_helper_image": "H", "postgres_tls": "on"}, {}, "H"),
                  ({"fabric_health_spiffe_helper_image": "G", "postgres_tls": "required"}, {}, "G"),
-                 ({"postgres_tls": "on"}, {"POSTGRES_A_SPIFFE_HELPER_IMAGE": "E"}, "E")]
+                 ({"postgres_tls": "on"}, {"POSTGRES_A_SPIFFE_HELPER_IMAGE": "E"}, "E"),
+                 ({"postgres_tls": "off"}, {"POSTGRES_A_SPIFFE_HELPER_IMAGE": "E", "COMPOSE_PROFILES": "postgres-tls"}, "E"),
+                 ({}, {"POSTGRES_A_SPIFFE_HELPER_IMAGE": "E", "COMPOSE_PROFILES": "federation-proxy"}, "")]
         with tempfile.TemporaryDirectory() as d:
             tasks = [{"ansible.builtin.debug": {"msg": "R=[" + helper + "]"}, "vars": dict(v, _mgmt_env_images=e)}
                      for v, e, _ in cases]
