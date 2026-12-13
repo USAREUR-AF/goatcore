@@ -14,7 +14,7 @@ A decoy was used. Nothing legitimate uses one, so treat the alert as an intrusio
 
    A listener's line gives `source`, the user names, passwords and keys tried (`attempts`, or `user`, `database` and `password` for PostgreSQL), the client version and HASSH fingerprint for SSH, and `capture: true` when a planted credential was used. These lines can hold a real password typed into the wrong host: handle the journal as sensitive. For `file`, the failed deploy run names the file. A responder line gives `source` (the requester's mesh address), `decoy_name`, `decoy_kind`, `depth`, `interval_ms` and `names_seen`. The goatnet's Grafana dashboard "Deception layer" shows the same touches over time by source, by decoy and by kind, and the captures (touches that presented a decoy credential). For `decoy_kind: responder-zenoh` the source is the querier's session (`zid:<id>`) or `fabric`, because the query arrives through the router; the responder cannot name the querier's mesh address.
 
-2. **Identify the source.** `goat who <mesh address>` names the peer and its owner.
+2. **Identify the source.** `goat admin peer ls` lists every peer with its id, mesh address (`MESH IP`), name and groups; the row whose `MESH IP` is the source address names the peer.
 3. **Decide what the pattern is.**
 
    | The record shows | It is probably |

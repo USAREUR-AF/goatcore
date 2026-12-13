@@ -14,7 +14,7 @@ The `goat edr respond` commands that will run each rung and write its record are
 
 Pages that can lead here today: `DecoyTouched` ([decoy-layer-runbook.md](decoy-layer-runbook.md)), the enrollment alerts in `ops/compose/mgmt-host/monitoring/rules/admit-ioc.yml`, and an auditd record found in OpenObserve. Once the goat layer is built, a finding from a rule in `active` mode pages too, and names the rule, the workload's SPIFFE ID and the peer.
 
-1. **Name the peer.** `goat who <mesh address>` names the peer and its owner. `goat admin peer ls` lists every peer with its id, mesh address and groups.
+1. **Name the peer.** `goat admin peer ls` lists every peer with its id, mesh address (`MESH IP`), name and groups; the row whose `MESH IP` is the page's address names the peer. `goat admin peer ls --json` gives the same as `id`, `mesh_ip`, `name` and `groups`.
 2. **Write down its groups now**, before anything moves: `goat admin peer ls --json` and keep the peer's entry with the incident record. Release on a goatnet that warrant does not govern restores from this list.
 3. **Choose the rung.**
 
