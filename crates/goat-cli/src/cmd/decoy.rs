@@ -197,6 +197,43 @@ pub fn is_tagged(keys: &Keys, name: &str) -> bool {
     })
 }
 
+// A mark is the same 40-bit tag written in more than one shape, as the decoy
+// role draws names: 8 base32 or 10 hex characters, after one of `-_.!@#` or
+// no separator (`decoy.py` `is_marked`).
+const MARK_SEPARATORS: &str = "-_.!@#";
+const HEX_MARK_LEN: usize = 10;
+
+fn mark_value(key: &[u8], body: &str, hex: bool) -> String {
+    let d = mac(key, &[b"tag\0", body.as_bytes()]);
+    if hex {
+        d[..5].iter().map(|b| format!("{b:02x}")).collect()
+    } else {
+        base32_5(&d)
+    }
+}
+
+pub fn is_marked(keys: &Keys, token: &str) -> bool {
+    if !token.is_ascii() {
+        return false;
+    }
+    for (n, hex) in [(TAG_LEN, false), (HEX_MARK_LEN, true)] {
+        if token.len() <= n + 1 {
+            continue;
+        }
+        let (body, val) = token.split_at(token.len() - n);
+        let bare = body.strip_suffix(|c| MARK_SEPARATORS.contains(c));
+        for b in std::iter::once(body).chain(bare) {
+            if !b.is_empty()
+                && (ct_eq(&mark_value(&keys.recognize, b, hex), val)
+                    | ct_eq(&mark_value(&keys.respond, b, hex), val))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ---- the declaration ----------------------------------------------------------
 
 #[derive(Default, Debug)]
@@ -264,8 +301,16 @@ fn runs(text: &str, keep: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
 /// Every decoy in `text`, name → the rule that recognized it, sorted by name.
 pub fn check(keys: &Keys, text: &str, decl: &Declaration) -> BTreeMap<String, &'static str> {
     let mut hits = BTreeMap::new();
-    for tok in runs(text, |c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        if is_tagged(keys, tok) {
+    // Two splits, as `decoy.py check`: the second keeps marks drawn with a
+    // `.`, `!`, `@` or `#` separator as one token.
+    let toks: std::collections::BTreeSet<&str> =
+        runs(text, |c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            .chain(runs(text, |c| {
+                c.is_ascii_alphanumeric() || "_.!@#-".contains(c)
+            }))
+            .collect();
+    for tok in toks {
+        if is_tagged(keys, tok) || is_marked(keys, tok) {
             hits.insert(tok.to_string(), RULE_TAG);
         } else if !decl.issued.is_empty()
             && decl.issued.contains(&issued_digest(&keys.recognize, tok))
@@ -457,6 +502,40 @@ mod tests {
         assert!(!is_tagged(&keys, "backup-old"));
         let other = Keys::from_seed(b"another-goatnet-seed-0123456789abcdef");
         assert!(!is_tagged(&other, &planted));
+    }
+
+    #[test]
+    fn a_mark_in_every_drawn_shape_is_a_decoy() {
+        let keys = Keys::from_seed(SEED);
+        // decoy.py: mark_value(recognition_key(SEED), "backup-old", "hex"),
+        // the hex of the 5 bytes whose base32 is the tag vector "oioo42hz".
+        assert_eq!(
+            mark_value(&keys.recognize, "backup-old", true),
+            "721cee68f9"
+        );
+        assert_eq!(mark_value(&keys.recognize, "backup-old", false), "oioo42hz");
+        for sep in ["", "-", "_", ".", "!", "@", "#"] {
+            for m in ["oioo42hz", "721cee68f9"] {
+                let name = format!("backup-old{sep}{m}");
+                assert!(is_marked(&keys, &name), "{name}");
+                let hits = check(
+                    &keys,
+                    &format!("see /srv/{name}/x"),
+                    &Declaration::default(),
+                );
+                assert_eq!(hits.get(&name), Some(&RULE_TAG), "{name}: {hits:?}");
+            }
+        }
+        let served = format!(
+            "replica-3f2a.{}",
+            mark_value(&keys.respond, "replica-3f2a", true)
+        );
+        assert!(is_marked(&keys, &served));
+        assert!(!is_marked(&keys, "backup-old.721cee68f8"));
+        assert!(!is_marked(&keys, "backup-old~oioo42hz"));
+        assert!(!is_marked(&keys, "x721cee68f9"));
+        let other = Keys::from_seed(b"another-goatnet-seed-0123456789abcdef");
+        assert!(!is_marked(&other, "backup-old.721cee68f9"));
     }
 
     #[test]
