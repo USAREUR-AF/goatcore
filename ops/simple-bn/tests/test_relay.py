@@ -88,6 +88,20 @@ class Relay(unittest.TestCase):
         threading.Thread(target=f.run, daemon=True).start()
         return f
 
+    def _wait_for_datagrams(self, feed, expected):
+        # UDP receipt can precede the sender's counter and output metadata update.
+        timeout = 2
+        deadline = time.monotonic() + timeout
+        while True:
+            status = feed.status(time.time())
+            actual = status["totals"]["datagrams"]
+            remaining = deadline - time.monotonic()
+            if actual >= expected or remaining <= 0:
+                self.assertEqual(actual, expected,
+                                 f"datagram totals after waiting up to {timeout}s: {status['totals']}")
+                return status
+            time.sleep(min(0.01, remaining))
+
     def test_forwards_unchanged_from_the_feed_port(self):
         f = self._relay(self.rx.getsockname())
         for d in (sample(), sample(cat=34)):
@@ -95,8 +109,7 @@ class Relay(unittest.TestCase):
             got, addr = self.rx.recvfrom(65535)
             self.assertEqual(got, d)
             self.assertEqual(addr[1], self.port)
-        st = f.status(time.time())
-        self.assertEqual(st["totals"]["datagrams"], 2)
+        st = self._wait_for_datagrams(f, 2)
         self.assertEqual(st["totals"]["received"], 2)
         self.assertTrue(st["relay"]["forwarding"])
         self.assertEqual(st["state"], "sending")
@@ -148,7 +161,7 @@ class Relay(unittest.TestCase):
         f = self._relay(self.rx.getsockname())
         self.tx.sendto(sample(), ("127.0.0.1", self.port))
         self.rx.recvfrom(65535)
-        m = f.status(time.time())["modifications"]
+        m = self._wait_for_datagrams(f, 1)["modifications"]
         self.assertEqual(m["source"], "relayed")
         self.assertEqual([(o["sac"], o["sic"]) for o in m["input"]], [(7, 42)])
         self.assertEqual([(o["category"], o["sac"], o["sic"]) for o in m["output"]], [(48, 7, 42)])
