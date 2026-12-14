@@ -160,7 +160,7 @@ func TestSecurityAdvance_ExplicitRetroactiveGrantAndAudit(t *testing.T) {
 				t.Fatalf("result did not return the updated inline controls: %s", result.Body.String())
 			}
 			stored, err := s.Onboard.GetProposal(t.Context(), p.ID)
-			if err != nil || stored.ManifestJSON != p.ManifestJSON || !strings.Contains(stored.RepoGrantsJSON, `"github_id":42`) {
+			if err != nil || stored.ManifestJSON != p.ManifestJSON || !strings.Contains(stored.SecurityAdvanceHistory, `"github_id":42`) {
 				t.Fatalf("grant record or historical manifest changed: %+v %v", stored, err)
 			}
 			events := s.Audit.Recent(1)
@@ -215,7 +215,7 @@ func TestSecurityAdvance_GitHubFailureIsVisibleAndDoesNotUndoOnboarding(t *testi
 		t.Fatalf("failure result: status=%d %s", w.Code, w.Body.String())
 	}
 	stored, err := s.Onboard.GetProposal(t.Context(), p.ID)
-	if err != nil || stored.Status != onboardstore.ProposalOnboarded || !strings.Contains(stored.RepoGrantsJSON, `"state":"failed"`) {
+	if err != nil || stored.Status != onboardstore.ProposalOnboarded || !strings.Contains(stored.SecurityAdvanceHistory, `"state":"failed"`) {
 		t.Fatalf("failure changed onboarding: %+v %v", stored, err)
 	}
 }
@@ -406,9 +406,9 @@ func TestAdminApprovalQueuesOnlyAnExplicitSecurityNoticeInvitation(t *testing.T)
 				if tc.githubFails {
 					outcome = "failed"
 				}
-				if !strings.Contains(p.RepoGrantsJSON, `"state":"`+outcome+`"`) ||
-					!strings.Contains(p.RepoGrantsJSON, `"actor":"admin@example.org"`) {
-					t.Fatalf("missing invitation audit: %s", p.RepoGrantsJSON)
+				if !strings.Contains(p.SecurityAdvanceHistory, `"state":"`+outcome+`"`) ||
+					!strings.Contains(p.SecurityAdvanceHistory, `"actor":"admin@example.org"`) {
+					t.Fatalf("missing invitation audit: %s", p.SecurityAdvanceHistory)
 				}
 				if ran, err := s.processSecurityAdvance(t.Context(), ""); ran || err != nil || writes.Load() != 1 {
 					t.Fatalf("invitation processed twice: %v %v", ran, err)

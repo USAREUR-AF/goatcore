@@ -35,15 +35,16 @@ failed mint holds the decision for a successful retry. Restoring an archived
 record cancels queued delivery and preserves the account binding for cleanup.
 A console admin with `IAM-ADMIN` or `PLATFORM-ADMIN` access can approve the
 invitation within the existing onboarding approval rules or issue it from an
-onboarded record. The console records which admin acted and makes the GitHub
-request using the configured grant token.
+onboarded record. In a multi-site deployment the hub serves invitations for
+records it owns. A spoke-owned record explains that restriction before
+preview. Ordinary approval stays available at the owner site.
 
 A GitHub failure leaves onboarding successful and shows
 the result on the record for manual review and retry. The repository can change
 only through deployment configuration. A queued approval for a different
 repository fails for review. Before contacting GitHub, the worker consumes the
-queued approval and records an unverified outcome. If result recording fails,
-that outcome remains visible. An admin must check GitHub for access or an
+queued approval and records an unverified outcome. The outcome stays
+unverified if GitHub's response or the final database write is uncertain. An admin must check GitHub for access or an
 invitation and run a new preview and approval before attempting another grant.
 
 ## Workstation offboarding
@@ -51,10 +52,17 @@ invitation and run a new preview and approval before attempting another grant.
 **Status:** built. The console records the departure and starts the goatnet
 cut. An administrator runs `offboard.sh --finish` under their own `gh` login
 for GitHub cleanup in the organizations declared in the deployment overlay or
-operator environment. Include the notice repository's organization in that
-configuration. The finish step cancels matching invitations, removes organization
-and outside collaborator access, and reads those lists again. The departure
-closes after the runner cut and a successful finish report.
+operator environment. In a multi-site deployment point the operator context at
+the hub. The hub must have received the departure before it can prepare
+GitHub cleanup. Preparation waits for invitation delivery to release the
+proposal lock, closes the queue and returns the recorded repository and
+numeric account bindings, including older bindings. The workstation removes
+matching invitations and direct grants and reads back every bound account.
+Include each recorded repository's organization in the sweep configuration.
+The workstation also sweeps the manifest account's organization and outside
+collaborator access. The departure closes after the runner cut and a successful
+finish report. **Verify → Planes** shows the GitHub readback reported by the
+workstation, or unknown when the console has no evidence.
 
 Before running the finish, verify the person's GitHub account and record the
 current login as `identity.github` in the operator manifests. When a notice
@@ -69,10 +77,13 @@ audit record, SSH-key sweep and finish behavior.
 
 ## Compatibility
 
-The approved invitation is stored privately with the proposal. The grant
-appends its outcome to the existing `repo_grants` column. The old
-entries and `repo_overrides` are preserved and both columns stay out of proposal
-API responses. Manifests keep accepting optional `identity.github` for
+The hub or single-site console stores intent, outcomes and the finish receipt
+in its local `onboard_security_advance` table. Invitation delivery leaves the
+replicated proposal row alone, so it cannot overwrite a spoke's departure
+when replication resumes. Keep the table in the hub database backup. A
+console image rollback can still read the proposal rows. A forward deployment
+resumes pending approvals from the same hub database. Existing `repo_grants`
+and `repo_overrides` stay private and are preserved. Manifests keep accepting optional `identity.github` for
 workstation offboarding. New intake usernames are stored in
 `identity.github_username_hint` and only prefill the optional notice account preview.
 
@@ -102,7 +113,8 @@ The console tests use PostgreSQL and a mock GitHub transport. Covered paths
 include zero GitHub calls on ordinary onboarding, explicit approval, account
 confirmation, interrupted result recording, preserved history, and refusal to
 deliver a queued invitation after departure. The partition scenario exercises
-the single hub invitation with a tokenless spoke in both cut-and-heal and
-replication-delay modes. The workstation driver suite exercises finish
+one hub invitation, a departure recorded at the spoke, and GitHub cleanup
+preparation after convergence. It runs in cut-and-heal and replication-delay
+modes. The workstation driver suite exercises finish
 reporting, accepted access, pending invitations and the explicit no-account
 declaration. Live rollout verification is separate.

@@ -46,6 +46,7 @@ func sameRow(t *testing.T, at *Server, before *onboardstore.Proposal, what strin
 	}
 	if got.Status != before.Status || got.ManifestJSON != before.ManifestJSON || got.Complete != before.Complete ||
 		got.RepoOverridesJSON != before.RepoOverridesJSON || got.RepoGrantsJSON != before.RepoGrantsJSON ||
+		got.SecurityAdvancePending != before.SecurityAdvancePending ||
 		got.OrgSource != before.OrgSource || got.Note != before.Note {
 		t.Fatalf("%s changed the proposal: before %+v, after %+v", what, before, got)
 	}
@@ -93,7 +94,7 @@ func TestSecurityAdvanceGrantRefusesNonOwnerSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := advancePost(t, b, p.ID, url.Values{"csrf": {b.csrfNonce}})
-	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "Another site owns this proposal") {
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "only for records owned by the hub") {
 		t.Fatalf("grant away from owner = %d %s", res.Code, res.Body.String())
 	}
 	if calls.Load() != 0 {

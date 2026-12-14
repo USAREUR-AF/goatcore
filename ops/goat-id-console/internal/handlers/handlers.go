@@ -469,6 +469,7 @@ func (s *Server) Routes() http.Handler {
 	// step's report (the run on an admin's own computer that completes it).
 	mux.HandleFunc("GET /api/onboard/departures", m(s.apiListDepartures))
 	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-finish", m(s.apiOffboardFinish))
+	mux.HandleFunc("POST /api/onboard/proposals/{id}/offboard-github-prepare", m(s.apiPrepareGitHubFinish))
 	// Review-gate field edits (ADR 1137). The machine-realm door is the
 	// substantive one: without it a correction can only be made from a browser,
 	// which invites hand-editing the store on the mgmt host.

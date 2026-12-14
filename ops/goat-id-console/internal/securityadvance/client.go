@@ -196,7 +196,7 @@ func (c *Client) Grant(ctx context.Context, account Account) (Result, error) {
 	}
 	resp, err = c.request(ctx, http.MethodPut, path, map[string]string{"permission": "pull"})
 	if err != nil {
-		return Result{}, err
+		return Result{State: "unresolved"}, err
 	}
 	if resp.StatusCode == http.StatusNoContent {
 		return Result{State: "active"}, decodeResponse(resp, http.StatusNoContent, nil)
@@ -204,11 +204,15 @@ func (c *Client) Grant(ctx context.Context, account Account) (Result, error) {
 	var invitation struct {
 		ID int64 `json:"id"`
 	}
+	status = resp.StatusCode
 	if err := decodeResponse(resp, http.StatusCreated, &invitation); err != nil {
-		return Result{}, err
+		if status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+			return Result{}, err
+		}
+		return Result{State: "unresolved"}, err
 	}
 	if invitation.ID <= 0 {
-		return Result{}, errors.New("GitHub did not return an invitation id; check the repository before retrying")
+		return Result{State: "unresolved"}, errors.New("GitHub did not return an invitation id; check the repository before retrying")
 	}
 	return Result{State: "invited", InvitationID: invitation.ID}, nil
 }

@@ -101,8 +101,10 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /api/onboard/proposals/{id}/result":         {pick: proposalResultClass, row: "C8, C11"},
 	"POST /api/onboard/proposals/{id}/offboard":       cls("C10", cRevoke),
 	"POST /api/onboard/proposals/{id}/offboard-claim": cls("C11", cRevoke),
-	// The offboard leg's outcome, recorded by the runner that ran it, at any
-	// site, as its claim (C11).
+	// The hub closes invitation delivery before workstation GitHub cleanup.
+	"POST /api/onboard/proposals/{id}/offboard-github-prepare": {hubOnly: true, row: "C11"},
+
+	// The workstation reports its outcome to the hub (C11).
 	"POST /api/onboard/proposals/{id}/offboard-finish": cls("C11", cRevoke),
 	"POST /api/onboard/proposals/{id}/fields":          cls("C5", cOwned),
 	"POST /api/onboard/register":                       cls("C3", cUnique),

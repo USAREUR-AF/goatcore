@@ -19,13 +19,17 @@ func response(status int, body string) *http.Response {
 
 func TestExplicitGrantIsRestrictedToOneRepositoryAndReadPermission(t *testing.T) {
 	for _, tc := range []struct {
-		name, permission, wantState string
-		putStatus, writes           int
+		name, permission, wantState, putBody string
+		putStatus, writes                    int
+		wantErr                              bool
 	}{
-		{"invitation", "none", "invited", 201, 1},
-		{"immediate access", "none", "active", 204, 1},
-		{"existing read access", "read", "already-has-access", 0, 0},
-		{"existing admin preserved", "admin", "already-has-access", 0, 0},
+		{"invitation", "none", "invited", `{"id":99}`, 201, 1, false},
+		{"immediate access", "none", "active", "", 204, 1, false},
+		{"existing read access", "read", "already-has-access", "", 0, 0, false},
+		{"existing admin preserved", "admin", "already-has-access", "", 0, 0, false},
+		{"unreadable creation response", "none", "unresolved", `{"id":`, 201, 1, true},
+		{"uncertain gateway response", "none", "unresolved", "", 502, 1, true},
+		{"confirmed rejection", "none", "", "", 403, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writes := 0
@@ -46,7 +50,7 @@ func TestExplicitGrantIsRestrictedToOneRepositoryAndReadPermission(t *testing.T)
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["permission"] != "pull" {
 						t.Fatalf("grant body: %#v, %v", body, err)
 					}
-					return response(tc.putStatus, `{"id":99}`), nil
+					return response(tc.putStatus, tc.putBody), nil
 				default:
 					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 					return nil, nil
@@ -56,7 +60,7 @@ func TestExplicitGrantIsRestrictedToOneRepositoryAndReadPermission(t *testing.T)
 				t.Fatal(err)
 			}
 			result, err := client.Grant(t.Context(), Account{ID: 42, Login: "example-person"})
-			if err != nil || result.State != tc.wantState || writes != tc.writes {
+			if (err != nil) != tc.wantErr || result.State != tc.wantState || writes != tc.writes {
 				t.Fatalf("result=%+v err=%v writes=%d", result, err, writes)
 			}
 			if result.State == "invited" && result.InvitationID != 99 {

@@ -1,6 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
-# The hub sends one invitation for its own record. The spoke cannot send
-# invitations, and healing replicates the outcome without a duplicate send.
+# The hub sends one invitation and retains its bindings locally. The spoke
+# records the departure. After heal the hub can prepare workstation cleanup
+# and both sites still hold the departure.
 EXPECT=""
 
 github_lifecycle() {
@@ -27,19 +28,25 @@ write_a() { github_lifecycle a grant; }
 
 write_b() {
   github_lifecycle b check
+  op b POST "/onboarding/$(cat "$SCRATCH/invite-id")/offboard-cut" -o /dev/null -w '%{http_code} %{redirect_url}' \
+    --data-urlencode "csrf=$(op_csrf b)" --data-urlencode "reason_class=left-service" \
+    --data-urlencode "effective=$(date -u +%F)" > "$SCRATCH/departure"
 }
 
 after_heal() {
   github_lifecycle b check
-  github_lifecycle a check
+  github_lifecycle a prepare
 }
 
 check() {
   local site invitation
   invitation="$(cat "$SCRATCH/invite-id")"
+  expect_eq "spoke queued the departure" "$(sed -n 's/.*[?&]flash=\([^&]*\).*/\1/p' "$SCRATCH/departure")" offboard_cut_queued
   for site in a b; do
-    expect_eq "$site: one invitation and no queued delivery" "$(cdb "$site" "
-      SELECT jsonb_array_length(repo_grants::jsonb) || ':' || (repo_grants::jsonb->0->>'state') || ':' || security_advance_pending
-      FROM onboard_proposals WHERE id='$invitation';")" "1:invited:"
+    expect_eq "$site: departure retained" "$(cdb "$site" "SELECT status FROM onboard_proposals WHERE id='$invitation';")" offboard-requested
   done
+  expect_eq "hub: exactly one invitation and a closed queue" "$(cdb a "
+    SELECT jsonb_array_length(history::jsonb) || ':' || (history::jsonb->0->>'state') || ':' || closed::text || ':' || pending
+    FROM onboard_security_advance WHERE proposal_id='$invitation';")" "1:invited:true:"
+  expect_eq "spoke: no private invitation state" "$(cdb b "SELECT count(*) FROM onboard_security_advance WHERE proposal_id='$invitation';")" 0
 }

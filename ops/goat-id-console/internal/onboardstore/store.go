@@ -164,7 +164,6 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		{"onboard_proposals", "bundle_path", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "repo_grants", `TEXT COLLATE "C" NOT NULL DEFAULT '[]'`},
 		{"onboard_proposals", "repo_overrides", `TEXT COLLATE "C" NOT NULL DEFAULT '{}'`},
-		{"onboard_proposals", "security_advance_pending", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_name", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_approved_by", `TEXT COLLATE "C" NOT NULL DEFAULT ''`},
 		{"onboard_proposals", "sponsor_approved_at", "BIGINT NOT NULL DEFAULT 0"},
@@ -208,6 +207,11 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate %s.%s: %w", m.table, m.column, err)
 		}
+	}
+	st.db = db
+	if err := st.openSecurityAdvance(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open security-notice invitations: %w", err)
 	}
 	// GHSA-2w7v: who filed each operator-key request. Its own table, created
 	// here for new and existing databases alike, and deliberately not one of
@@ -291,7 +295,6 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st.db = db
 	return st, nil
 }
 

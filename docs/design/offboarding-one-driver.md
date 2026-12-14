@@ -173,7 +173,9 @@ and a link to `/offboard-verify`. It shows no login email.
 asked) from each goatnet's console through the machine API
 (`GET /api/onboard/departures?handle=`), using the operator profile of context
 `<goatnet>-op` (`onboard_endpoint` in `profile.toml`, the key in
-`portal.token`), so the admin types nothing the console already holds. A value
+`portal.token`). In a multi-site deployment use the hub's
+`onboard_endpoint`. The hub confirms the departure has arrived and closes
+the invitation queue before the workstation verifies GitHub access. A value
 on the command line wins. With no departure on any console and no `--reason`
 it refuses: it completes a departure, it does not start one. After the run it
 records the outcome (`success`, `failed` or `incomplete`) and one line of
@@ -281,8 +283,12 @@ resolved login exists on GitHub during preflight.
 New console intake may store `identity.github_username_hint`. An operator
 verifies the GitHub account and records its current login as `identity.github`
 through the manifest workflow. For an explicit security-notice invitation,
-the approval or grant audit records the verified numeric GitHub ID. Check that
-the notice repository's organization is among the workstation sweep targets.
+the operator-only finish preparation returns every repository and verified
+numeric account ID recorded on the departure's proposal. The workstation
+checks those accounts even when the manifest names a different login. It
+removes direct access and pending invitations on each bound repository and
+requires a fresh readback before reporting success. Each repository's
+organization must be among the workstation sweep targets.
 
 If the person holds no GitHub account, set `identity.github: "-"` on every
 selected manifest. The driver still cancels and verifies pending organization

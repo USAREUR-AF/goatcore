@@ -55,4 +55,6 @@ var machineRecordRoutesVr6w = map[string]string{
 	"POST /api/org-registry/orgs/{id}/parent":          "organisation registry record, not a login identity",
 	"POST /api/org-registry/orgs/{id}/unmerge":         "organisation registry record, not a login identity",
 	"POST /api/org-registry/orgs/{id}/update":          "organisation registry record, not a login identity",
+
+	"POST /api/onboard/proposals/{id}/offboard-github-prepare": "operator-only GitHub cleanup preparation for an already authorized departure",
 }

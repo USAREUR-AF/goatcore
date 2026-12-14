@@ -283,7 +283,9 @@
               <code>{{.Repository}}</code>
               <span class="gloss">Read access</span>
             </div>
-            {{if .InvitationOpen}}
+            {{if .Unavailable}}
+            <p>{{.Unavailable}}</p>
+            {{else if .InvitationOpen}}
             <a class="btn" href="/onboarding?status=sponsor_approved&amp;id={{$p.ID}}#repoaccess-panel">Cancel</a>
             {{else}}
             <form method="get" action="/onboarding#repoaccess-panel">
@@ -319,7 +321,7 @@
       {{end}}
       {{end}}
       {{$repoAccess := .SecurityAdvance}}
-      {{if and $repoAccess (ne $p.Status "sponsor_approved") (or $repoAccess.Proposal.SecurityAdvancePending $repoAccess.Record $repoAccess.CanGrant)}}
+      {{if and $repoAccess (ne $p.Status "sponsor_approved") (or $repoAccess.Proposal.SecurityAdvancePending $repoAccess.Record $repoAccess.PreviousFailure $repoAccess.CanGrant $repoAccess.Unavailable)}}
       <section class="ob-note" aria-labelledby="private-repository-access">
         <h3 id="private-repository-access">{{$repoAccess.RepositoryAccessTitle}}</h3>
         <div data-private-repository-access>
@@ -760,6 +762,8 @@
 {{define "private_repository_controls"}}
 {{$v := .SecurityAdvance}}
 <div data-private-repository-controls>
+  {{if $v.Unavailable}}<p>{{$v.Unavailable}}</p>{{end}}
+  {{with $v.PreviousFailure}}<p role="status">Last invitation failure for <code>{{.Repository}}</code>. {{.Error}}</p>{{end}}
   {{if $v.Error}}<p role="alert" tabindex="-1">{{$v.Error}}</p>{{end}}
   {{if $v.Proposal.SecurityAdvancePending}}
   <p>{{if eq $v.Proposal.Status "failed"}}Invitation held until provisioning succeeds.{{else}}Approved invitation queued.{{end}}</p>
@@ -768,6 +772,7 @@
   <p role="status" tabindex="-1">Last recorded for @{{.Login}}.
     {{if eq .State "invited"}}<strong>Invitation pending acceptance</strong>.
     {{else if eq .State "failed"}}<strong>Invitation failed</strong>. {{.Error}}
+    {{else if eq .State "canceled"}}<strong>Invitation canceled for departure</strong>.
     {{else if eq .State "unresolved"}}<strong>Invitation outcome unverified</strong>. Check GitHub for access or an existing invitation before granting again.
     {{else}}<strong>Access confirmed</strong> at the last check.{{end}}
   </p>

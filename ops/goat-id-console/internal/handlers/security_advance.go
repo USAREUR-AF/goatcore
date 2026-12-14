@@ -19,7 +19,7 @@ import (
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/securityadvance"
 )
 
-const securityAdvanceSource = "security-advance-explicit"
+const securityAdvanceSource = onboardstore.SecurityAdvanceSource
 
 type securityAdvanceRecord struct {
 	Source       string `json:"source"`
@@ -35,15 +35,17 @@ type securityAdvanceRecord struct {
 }
 
 type securityAdvanceView struct {
-	Proposal       *onboardstore.Proposal
-	Name           string
-	Username       string
-	Repository     string
-	InvitationOpen bool
-	Account        *securityadvance.Account
-	Confirmation   string
-	Record         *securityAdvanceRecord
-	Error          string
+	Proposal        *onboardstore.Proposal
+	Name            string
+	Username        string
+	Repository      string
+	InvitationOpen  bool
+	Account         *securityadvance.Account
+	Confirmation    string
+	Record          *securityAdvanceRecord
+	PreviousFailure *securityAdvanceRecord
+	Unavailable     string
+	Error           string
 }
 
 func (v *securityAdvanceView) RepositoryAccessTitle() string {
@@ -57,7 +59,7 @@ func (v *securityAdvanceView) RepositoryName() string {
 }
 
 func (v *securityAdvanceView) CanGrant() bool {
-	return v.Proposal.Status == onboardstore.ProposalOnboarded || v.Proposal.Status == onboardstore.ProposalEnrolled
+	return v.Unavailable == "" && (v.Proposal.Status == onboardstore.ProposalOnboarded || v.Proposal.Status == onboardstore.ProposalEnrolled)
 }
 
 func (s *Server) confirmedGitHubID(r *http.Request, v *securityAdvanceView, actor Actor) int64 {
@@ -78,9 +80,9 @@ func (s *Server) confirmedGitHubID(r *http.Request, v *securityAdvanceView, acto
 // account ID. The signing key stays server-side and rotates on restart.
 func (s *Server) advanceConfirmation(v *securityAdvanceView, actor, login string, id, expires int64) string {
 	mac := hmac.New(sha256.New, []byte(s.securityAdvanceKey))
-	_, _ = fmt.Fprintf(mac, "%q|%q|%q|%q|%q|%q|%q|%d|%d|%q",
+	_, _ = fmt.Fprintf(mac, "%q|%q|%q|%q|%q|%q|%q|%d|%d|%q|%q",
 		v.Proposal.ID, v.Proposal.Email, v.Proposal.Handle, advanceUsernameHint(v.Proposal), v.Repository, actor, login, id, expires,
-		v.Proposal.RepoGrantsJSON)
+		v.Proposal.RepoGrantsJSON, v.Proposal.SecurityAdvanceHistory)
 	return strconv.FormatInt(expires, 10) + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -115,18 +117,39 @@ func (s *Server) securityAdvancePerson(w http.ResponseWriter, r *http.Request) (
 		s.renderError(w, r, http.StatusConflict, "Complete onboarding before granting advance security-notice access.")
 		return nil, false
 	}
+	s.setSecurityAdvanceAvailability(v)
 	v.readGrantHistory()
 	return v, true
 }
 
+func (s *Server) setSecurityAdvanceAvailability(v *securityAdvanceView) {
+	if !s.Onboard.Owns(v.Proposal.OwnerSite) {
+		v.Unavailable = "Security-notice invitations are available only for records owned by the hub. You can continue ordinary onboarding at the owner site."
+	} else if v.Proposal.SecurityAdvanceClosed {
+		v.Unavailable = "This record's invitation queue is closed for departure."
+	}
+}
+
 func (v *securityAdvanceView) readGrantHistory() {
-	var records []securityAdvanceRecord
-	if err := json.Unmarshal([]byte(v.Proposal.RepoGrantsJSON), &records); err != nil {
-		v.Error = "The previous grant history is unreadable; no grant will be attempted."
-	} else {
+	v.Record, v.PreviousFailure = nil, nil
+	for _, raw := range []string{v.Proposal.RepoGrantsJSON, v.Proposal.SecurityAdvanceHistory} {
+		if raw == "" {
+			continue
+		}
+		var records []securityAdvanceRecord
+		if err := json.Unmarshal([]byte(raw), &records); err != nil {
+			v.Error = "The previous grant history is unreadable; no grant will be attempted."
+			return
+		}
 		for i := range records {
-			if records[i].Source == securityAdvanceSource && records[i].Repository == v.Repository {
-				v.Record = &records[i]
+			record := &records[i]
+			if record.Source != securityAdvanceSource {
+				continue
+			}
+			if record.Repository == v.Repository {
+				v.Record = record
+			} else if record.State == "failed" {
+				v.PreviousFailure = record
 			}
 		}
 	}
@@ -138,7 +161,7 @@ func (s *Server) handleSecurityAdvance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if v.Proposal.SecurityAdvancePending == "" {
+	if v.Unavailable == "" && v.Proposal.SecurityAdvancePending == "" {
 		s.previewSecurityAdvance(r, v, r.URL.Query().Get("login"))
 	}
 	s.renderSecurityAdvanceControls(w, r, v, http.StatusOK)
@@ -185,8 +208,9 @@ func (s *Server) fillSecurityAdvancePanel(w http.ResponseWriter, r *http.Request
 		return
 	}
 	v := &securityAdvanceView{Proposal: p, Username: advanceUsernameHint(p), Repository: s.SecurityAdvance.Repo()}
+	s.setSecurityAdvanceAvailability(v)
 	v.readGrantHistory()
-	if p.Status == onboardstore.ProposalSponsorApproved {
+	if p.Status == onboardstore.ProposalSponsorApproved && v.Unavailable == "" {
 		w.Header().Set("Cache-Control", "no-store")
 		v.InvitationOpen = r.Method == http.MethodPost || r.URL.Query().Get("advance") == "add"
 		if r.Method == http.MethodPost {
@@ -201,6 +225,10 @@ func (s *Server) approveSecurityAdvance(r *http.Request, p *onboardstore.Proposa
 		return &decideError{status: http.StatusForbidden, msg: "security-notice invitations require an admin and a configured repository"}
 	}
 	v := &securityAdvanceView{Proposal: p, Repository: s.SecurityAdvance.Repo()}
+	s.setSecurityAdvanceAvailability(v)
+	if v.Unavailable != "" {
+		return &decideError{status: http.StatusConflict, msg: v.Unavailable}
+	}
 	v.readGrantHistory()
 	if v.Error != "" {
 		return &decideError{status: http.StatusConflict, msg: v.Error}
@@ -237,6 +265,9 @@ func (s *Server) deliverSecurityAdvance(ctx context.Context, record *securityAdv
 	}
 	result, err := s.SecurityAdvance.Grant(ctx, securityadvance.Account{ID: record.GitHubID, Login: record.Login})
 	if err != nil {
+		if result.State == "unresolved" {
+			record.State = result.State
+		}
 		record.Error = err.Error()
 		return
 	}
@@ -312,8 +343,7 @@ func (s *Server) handleSecurityAdvanceGrant(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !s.Onboard.Owns(v.Proposal.OwnerSite) {
-		v.Error = "Another site owns this proposal (" + ownerLabel(v.Proposal.OwnerSite) + "); grant access there."
+	if v.Unavailable != "" {
 		s.renderSecurityAdvanceControls(w, r, v, http.StatusConflict)
 		return
 	}

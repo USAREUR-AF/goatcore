@@ -2,16 +2,15 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 
 	"os"
-
 	"sync/atomic"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/audit"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
-
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/siteid"
 )
 
@@ -62,6 +61,15 @@ func TestGitHubLifecyclePartition(t *testing.T) {
 		}
 		if sent, err := s.processSecurityAdvance(ctx, id); err != nil || !sent || grants.Load() != 1 {
 			t.Fatalf("hub grant: sent=%v writes=%d error=%v", sent, grants.Load(), err)
+		}
+		if _, _, err := store.PrepareSecurityAdvanceFinish(ctx, id); !errors.Is(err, onboardstore.ErrFinishNotDeparted) {
+			t.Fatalf("a departure is required for GitHub finish preparation: %v", err)
+		}
+	case "prepare":
+		p, scope, err := store.PrepareSecurityAdvanceFinish(ctx, id)
+		if err != nil || p.Status != onboardstore.ProposalOffboardRequested ||
+			len(scope) != 1 || scope[0].GitHubID != 42 || scope[0].Repository != cfg.SecurityAdvanceRepo {
+			t.Fatalf("finish did not preserve departure and GitHub scope: proposal=%+v scope=%+v err=%v", p, scope, err)
 		}
 	case "check":
 	default:

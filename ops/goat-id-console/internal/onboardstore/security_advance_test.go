@@ -18,8 +18,8 @@ func TestSecurityAdvanceRecordingFailureStaysUnresolvedWithoutRetry(t *testing.T
 		t.Fatal(err)
 	}
 	// Fail the result write after the simulated upstream invitation succeeds.
-	if _, err := s.db.ExecContext(ctx, `ALTER TABLE onboard_proposals ADD CONSTRAINT fixture_recording_failure
-		CHECK (repo_grants NOT LIKE '%"state":"invited"%')`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE onboard_security_advance ADD CONSTRAINT fixture_recording_failure
+		CHECK (history NOT LIKE '%"state":"invited"%')`); err != nil {
 		t.Fatal(err)
 	}
 	writes := 0
@@ -30,7 +30,7 @@ func TestSecurityAdvanceRecordingFailureStaysUnresolvedWithoutRetry(t *testing.T
 	if _, err := s.ProcessSecurityAdvance(ctx, p.ID, deliver); err == nil || !strings.Contains(err.Error(), "fixture_recording_failure") || writes != 1 {
 		t.Fatalf("result write was not interrupted after delivery: writes=%d, error=%v", writes, err)
 	}
-	if _, err := s.db.ExecContext(ctx, `ALTER TABLE onboard_proposals DROP CONSTRAINT fixture_recording_failure`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE onboard_security_advance DROP CONSTRAINT fixture_recording_failure`); err != nil {
 		t.Fatal(err)
 	}
 	if next, err := s.ProcessSecurityAdvance(ctx, "", deliver); next != nil || err != nil || writes != 1 {
@@ -44,8 +44,8 @@ func TestSecurityAdvanceRecordingFailureStaysUnresolvedWithoutRetry(t *testing.T
 	}
 	departed, err := s.GetProposal(ctx, p.ID)
 	if err != nil || departed.SecurityAdvancePending != "" ||
-		!strings.Contains(departed.RepoGrantsJSON, `"state":"unresolved"`) ||
-		!strings.Contains(departed.RepoGrantsJSON, `"github_id":42`) {
+		!strings.Contains(departed.SecurityAdvanceHistory, `"state":"unresolved"`) ||
+		!strings.Contains(departed.SecurityAdvanceHistory, `"github_id":42`) {
 		t.Fatalf("departure lost its verified binding: %+v, %v", departed, err)
 	}
 }
@@ -73,7 +73,7 @@ func TestRestorePreservesTheBindingFromAnInterruptedInvitation(t *testing.T) {
 		ID    int64  `json:"github_id"`
 	}
 	if err != nil || got.SecurityAdvancePending != "" ||
-		json.Unmarshal([]byte(got.RepoGrantsJSON), &records) != nil || len(records) != 1 ||
+		json.Unmarshal([]byte(got.SecurityAdvanceHistory), &records) != nil || len(records) != 1 ||
 		records[0].State != "unresolved" || records[0].ID != 42 {
 		t.Fatalf("restore lost the binding or left the delivery queued: %+v, %v", got, err)
 	}
@@ -107,8 +107,9 @@ func TestSecurityAdvanceHistoryAppendsAndInactiveRowsRefuseBeforeCallback(t *tes
 		t.Fatalf("manifest changed: %+v %v", got, err)
 	}
 	var records []json.RawMessage
-	if err := json.Unmarshal([]byte(got.RepoGrantsJSON), &records); err != nil || len(records) != 2 || string(records[0]) != historical {
-		t.Fatalf("history was not preserved: %s %v", got.RepoGrantsJSON, err)
+	if err := json.Unmarshal([]byte(got.SecurityAdvanceHistory), &records); err != nil || len(records) != 1 ||
+		got.RepoGrantsJSON != "["+historical+"]" {
+		t.Fatalf("history was not preserved: %s / %s, %v", got.RepoGrantsJSON, got.SecurityAdvanceHistory, err)
 	}
 	if err := s.SetProposalStatus(t.Context(), p.ID, ProposalOffboarded); err != nil {
 		t.Fatal(err)
@@ -166,5 +167,39 @@ func TestDeparturePreventsDeliveryOfQueuedSecurityAdvance(t *testing.T) {
 		return nil, nil
 	}); next != nil || err != nil {
 		t.Fatalf("process security advance: proposal=%+v err=%v", next, err)
+	}
+}
+
+func TestSecurityAdvanceStoragePreservesThePreviousProposalSchema(t *testing.T) {
+	dsn := pgtest.DSN(t)
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	p := newProposalIn(t, s, ProposalOnboarded)
+	const intent = `{"source":"security-advance-explicit","state":"queued","repository":"example-org/notices","github_id":42}`
+	if _, err := s.db.ExecContext(t.Context(), `ALTER TABLE onboard_proposals
+	    ADD COLUMN security_advance_pending TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `UPDATE onboard_proposals SET security_advance_pending=$1 WHERE id=$2`, intent, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+	var proposal Proposal
+	if err := s.db.GetContext(t.Context(), &proposal, `SELECT * FROM onboard_proposals WHERE id=$1`, p.ID); err != nil {
+		t.Fatalf("whole-row proposal scan after schema upgrade: %v", err)
+	}
+	if proposal.SecurityAdvancePending != "" {
+		t.Fatal("the invitation queue must not be stored in the proposal")
+	}
+	stored, err := upgraded.GetProposal(t.Context(), p.ID)
+	if err != nil || stored.SecurityAdvancePending != intent {
+		t.Fatalf("the upgraded store did not preserve the approved intent: %+v, %v", stored, err)
 	}
 }

@@ -112,11 +112,14 @@ type Proposal struct {
 	// the welcome package renders it as a link (portal base + this path). '' when
 	// absent (legacy rows / browse tier with no fabric cert).
 	BundlePath string `db:"bundle_path" json:"bundle_path,omitempty"`
-	// Legacy grant history and explicit security-notice outcomes. General policy
-	// overrides remain retired. Only the dedicated admin action appends grants.
-	RepoGrantsJSON         string `db:"repo_grants" json:"-"`
-	RepoOverridesJSON      string `db:"repo_overrides" json:"-"`
-	SecurityAdvancePending string `db:"security_advance_pending" json:"-"`
+	// Legacy repository grant history and retired policy overrides. The
+	// security-notice fields below are read from the local invitation table.
+	RepoGrantsJSON          string `db:"repo_grants" json:"-"`
+	RepoOverridesJSON       string `db:"repo_overrides" json:"-"`
+	SecurityAdvancePending  string `db:"advance_pending" json:"-"`
+	SecurityAdvanceHistory  string `db:"advance_history" json:"-"`
+	SecurityAdvanceClosed   bool   `db:"advance_closed" json:"-"`
+	SecurityAdvanceVerified bool   `db:"advance_verified" json:"-"`
 	// CollabAccount is the collaboration-environment account the runner provisioned
 	// (collab.enabled), written back on the onboarded result. Recorded read-only for
 	// mesh-plane awareness (the mesh tracks who has collab access, never governs it).
@@ -395,7 +398,11 @@ func (s *Store) ListProposalsFiltered(ctx context.Context, status, email string)
 // GetProposal returns one proposal by id, or ErrNotFound.
 func (s *Store) GetProposal(ctx context.Context, id string) (*Proposal, error) {
 	var p Proposal
-	err := s.db.GetContext(ctx, &p, `SELECT * FROM onboard_proposals WHERE id = $1`, id)
+	err := s.db.GetContext(ctx, &p, `SELECT p.*, COALESCE(a.pending,'') AS advance_pending,
+	    COALESCE(a.history,'[]') AS advance_history, COALESCE(a.closed,false) AS advance_closed,
+	    COALESCE(a.verified_for=p.offboard_requested_at,false) AS advance_verified
+	    FROM onboard_proposals p LEFT JOIN onboard_security_advance a ON a.proposal_id=p.id
+	    WHERE p.id=$1`, id)
 	if errors.Is(err, sqlErrNoRows()) {
 		return nil, ErrNotFound
 	}
@@ -674,7 +681,7 @@ var ErrFinishNotDeparted = errors.New("this person has no departure on record he
 // RecordOffboardFinish records the departure's finish step (ADR 1272 section
 // 6) on a row that holds a departure. A later report replaces an earlier
 // one, so a failed finish that is run again shows its last outcome.
-func (s *Store) RecordOffboardFinish(ctx context.Context, id, by, outcome, summary string) error {
+func (s *Store) RecordOffboardFinish(ctx context.Context, id, by, outcome, summary string, checked *Proposal) error {
 	ok := false
 	for _, o := range FinishOutcomes {
 		ok = ok || o == outcome
@@ -682,11 +689,20 @@ func (s *Store) RecordOffboardFinish(ctx context.Context, id, by, outcome, summa
 	if !ok {
 		return fmt.Errorf("record offboard finish: %q is not one of success, failed, incomplete", outcome)
 	}
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	requestedAt := int64(-1)
+	if checked != nil {
+		requestedAt = checked.OffboardRequestedAt
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE onboard_proposals SET offboard_finished_at = $1, offboard_finished_by = $2,
 		   offboard_finish_outcome = $3, offboard_finish_summary = $4
-		 WHERE id = $5 AND status = ANY($6)`,
-		time.Now().Unix(), by, outcome, summary, id, DepartureStatuses)
+		 WHERE id = $5 AND status = ANY($6) AND ($7::bigint=-1 OR offboard_requested_at=$7)`,
+		time.Now().Unix(), by, outcome, summary, id, DepartureStatuses, requestedAt)
 	if err != nil {
 		return fmt.Errorf("record offboard finish: %w", err)
 	}
@@ -695,7 +711,11 @@ func (s *Store) RecordOffboardFinish(ctx context.Context, id, by, outcome, summa
 	if n == 0 {
 		return ErrFinishNotDeparted
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE onboard_security_advance SET verified_for=$2
+	    WHERE proposal_id=$1 AND closed`, id, requestedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetOffboardResult records the offboard leg's terminal result in ONE
@@ -1037,7 +1057,7 @@ func (s *Store) RestoreProposal(ctx context.Context, id, actor string) (bool, er
 	}
 	return s.reenterApproved(ctx, id, ProposalArchived,
 		emptyHeld+`UPDATE onboard_proposals SET status = $1, manifest_json = $2, setup_key = '', bundle_path = '',
-		        restored_by = $3, restored_at = $4, security_advance_pending = ''
+		        restored_by = $3, restored_at = $4
 		   WHERE id = $5 AND status = $6`,
 		func(manifest string) []any {
 			return []any{ProposalApproved, manifest, strings.TrimSpace(actor), time.Now().Unix(), id, ProposalArchived}
@@ -1084,27 +1104,8 @@ func (s *Store) reenterApproved(ctx context.Context, id, from, update string, ar
 	if err := ValidateProvisioningManifest(manifest); err != nil {
 		return false, err
 	}
-	if from == ProposalArchived && row.SecurityAdvancePending != "" {
-		// Restore cancels delivery but keeps the account binding. A GitHub
-		// write may have succeeded before its local outcome was committed.
-		var intent map[string]json.RawMessage
-		var history []json.RawMessage
-		if err := json.Unmarshal([]byte(row.SecurityAdvancePending), &intent); err != nil || intent == nil {
-			return false, errors.New("cannot preserve the archived GitHub invitation")
-		}
-		intent["state"] = json.RawMessage(`"unresolved"`)
-		record, err := json.Marshal(intent)
-		if err != nil {
-			return false, err
-		}
-		if err := json.Unmarshal([]byte(row.RepoGrantsJSON), &history); err != nil {
-			return false, fmt.Errorf("read archived GitHub grant history: %w", err)
-		}
-		encoded, err := json.Marshal(append(history, record))
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE onboard_proposals SET repo_grants=$1 WHERE id=$2`, string(encoded), id); err != nil {
+	if from == ProposalArchived {
+		if err := cancelSecurityAdvance(ctx, tx, id); err != nil {
 			return false, err
 		}
 	}

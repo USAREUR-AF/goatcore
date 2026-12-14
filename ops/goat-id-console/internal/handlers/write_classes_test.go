@@ -234,8 +234,10 @@ func TestClosedWriteClassRefusesBeforeAnySideEffect(t *testing.T) {
 	}
 	before, _ := b.Onboard.GetProposal(ctx, p.ID)
 
-	// This site owns the proposal, so only the gate stands in the way.
-	res := advancePost(t, b, p.ID, url.Values{"csrf": {b.csrfNonce}})
+	// Use a real preview and check that refusing delivery also leaves no queued intent.
+	form := advanceForm(t, b, advancePreview(t, b, p.ID))
+	callsBefore := calls.Load()
+	res := advancePost(t, b, p.ID, form)
 	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "write_class_closed") {
 		t.Fatalf("security-notice grant with class 2 closed = %d %s; want 409 write_class_closed", res.Code, res.Body.String())
 	}
@@ -245,8 +247,8 @@ func TestClosedWriteClassRefusesBeforeAnySideEffect(t *testing.T) {
 		}
 	}
 	sameRow(t, b, before, "the refused write")
-	if calls.Load() != 0 {
-		t.Fatalf("the refused write called GitHub %d times", calls.Load())
+	if calls.Load() != callsBefore {
+		t.Fatalf("the refused write called GitHub %d times", calls.Load()-callsBefore)
 	}
 
 	// A browser route answers with the error page, not JSON.

@@ -72,11 +72,10 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     -- as a mesh link (portal base + this path) so the enrollee pulls their own
     -- cert bundle over the private mesh — no operator hand-off.
     bundle_path     TEXT NOT NULL DEFAULT '',
-    -- Legacy grant history and explicitly approved security-notice outcomes.
+    -- Historical repository grant records.
     repo_grants     TEXT NOT NULL DEFAULT '[]',
     -- Retired repository overrides; lifecycle handlers no longer write them.
     repo_overrides  TEXT NOT NULL DEFAULT '{}',
-    security_advance_pending TEXT NOT NULL DEFAULT '',
     -- Collaboration-environment account the runner provisioned (collab.enabled),
     -- recorded read-only for mesh-plane AWARENESS — the mesh tracks who has collab
     -- access but never governs it. '' when not provisioned. The one-time setup link
