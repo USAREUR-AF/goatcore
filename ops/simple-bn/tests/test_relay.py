@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import simple_bn_sender as s  # noqa: E402
@@ -104,12 +104,38 @@ class Relay(unittest.TestCase):
 
     def test_forwards_unchanged_from_the_feed_port(self):
         f = self._relay(self.rx.getsockname())
-        for d in (sample(), sample(cat=34)):
-            self.tx.sendto(d, ("127.0.0.1", self.port))
-            got, addr = self.rx.recvfrom(65535)
-            self.assertEqual(got, d)
-            self.assertEqual(addr[1], self.port)
-        st = self._wait_for_datagrams(f, 2)
+        last_datagram = sample(cat=34)
+        allow_accounting = threading.Event()
+        sendto = f.sock.sendto
+        read_status = f.status
+
+        def send_before_accounting(data, dest):
+            sent = sendto(data, dest)
+            if data == last_datagram and not allow_accounting.wait(timeout=5):
+                raise TimeoutError("test did not release relay send accounting")
+            return sent
+
+        def release_after_first_status(now):
+            status = read_status(now)
+            if not allow_accounting.is_set():
+                self.assertEqual(status["totals"]["datagrams"], 1)
+                allow_accounting.set()
+            return status
+
+        # Keep the second send uncounted through the first status snapshot.
+        forwarding_socket = unittest.mock.Mock(sendto=send_before_accounting)
+        with unittest.mock.patch.object(f, "sock", forwarding_socket), \
+                unittest.mock.patch.object(f, "status", side_effect=release_after_first_status):
+            try:
+                for d in (sample(), last_datagram):
+                    self.tx.sendto(d, ("127.0.0.1", self.port))
+                    got, addr = self.rx.recvfrom(65535)
+                    self.assertEqual(got, d)
+                    self.assertEqual(addr[1], self.port)
+                st = self._wait_for_datagrams(f, 2)
+            finally:
+                allow_accounting.set()
+        self.assertEqual(st["totals"]["datagrams"], 2)
         self.assertEqual(st["totals"]["received"], 2)
         self.assertTrue(st["relay"]["forwarding"])
         self.assertEqual(st["state"], "sending")
