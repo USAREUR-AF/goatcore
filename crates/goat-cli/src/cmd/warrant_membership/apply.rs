@@ -120,7 +120,7 @@ async fn apply_plan(nb: &NetbirdClient, plan: &Plan) -> Applied {
     }
 }
 
-struct Live {
+pub(crate) struct Live {
     peers: Vec<LivePeer>,
     joins: BTreeMap<String, KeyJoin>,
     groups: BTreeMap<String, GroupState>,
@@ -137,12 +137,21 @@ async fn read_live(nb: &NetbirdClient) -> anyhow::Result<Live> {
     let peers = nb.list_peers().await.map_err(map_nb_err)?;
     let groups = nb.list_groups().await.map_err(map_nb_err)?;
     let policies = nb.list_policies().await.map_err(map_nb_err)?;
+    read_live_snapshot(nb, &peers, &groups, &covered_group_ids(&policies)).await
+}
+
+pub(crate) async fn read_live_snapshot(
+    nb: &NetbirdClient,
+    peers: &[panoscope_core::netbird::NbPeer],
+    groups: &[panoscope_core::netbird::NbGroup],
+    covered: &BTreeSet<String>,
+) -> anyhow::Result<Live> {
+    use crate::cmd::members::map_nb_err;
     let events = nb.list_events().await.map_err(map_nb_err)?;
     let keys = nb.list_setup_keys().await.map_err(map_nb_err)?;
-    let covered = covered_group_ids(&policies);
     Ok(Live {
         peers: peers.iter().map(LivePeer::from).collect(),
-        joins: key_joins(&events, &keys, &groups),
+        joins: key_joins(&events, &keys, groups),
         groups: groups
             .iter()
             .map(|g| {
@@ -157,25 +166,150 @@ async fn read_live(nb: &NetbirdClient) -> anyhow::Result<Live> {
     })
 }
 
+#[derive(Serialize)]
+pub(crate) struct MoveMembershipReview {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+    pub expiry_before: Option<String>,
+    pub expiry_after: Option<String>,
+}
+
+pub(crate) fn review_membership_move(
+    mut decl: MembershipDecl,
+    replacement: MembershipEntry,
+    live: &Live,
+    excluded: &[String],
+    from: &str,
+    to: &str,
+) -> anyhow::Result<MoveMembershipReview> {
+    use crate::cmd::members::{
+        declaration_move_groups, is_p2p_group, is_privileged_move_group, is_probation_group,
+        is_quarantine_group,
+    };
+
+    declaration_move_groups(from, to)?;
+    let prefix = scope_prefix(&decl.scope);
+    anyhow::ensure!(
+        is_managed(from, &prefix, excluded) && is_managed(to, &prefix, excluded),
+        "both move groups must be managed by the selected warrant scope"
+    );
+    let peer_id = replacement
+        .peer_id
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("missing peer binding"))?;
+    let expiry_after = replacement.expires.clone();
+    if let Some(expiry) = &expiry_after {
+        let date = chrono::NaiveDate::parse_from_str(expiry, "%Y-%m-%d")?;
+        anyhow::ensure!(
+            date >= chrono::Utc::now().date_naive(),
+            "the proposed entry has expired"
+        );
+    }
+    let entries = decl.entries.get_or_insert_with(Vec::new);
+    let expiry_before = if let Some(current) =
+        entries.iter_mut().find(|e| e.peer == replacement.peer)
+    {
+        anyhow::ensure!(
+            !current.declares_quarantine(),
+            "security quarantine already has an active declaration; use the hold and release procedure"
+        );
+        anyhow::ensure!(
+            !current
+                .exact
+                .iter()
+                .chain(current.grant.iter())
+                .flatten()
+                .any(|group| is_probation_group(group)),
+            "dormancy already has an active declaration; use the hold and reactivation procedure"
+        );
+        std::mem::replace(current, replacement).expires
+    } else {
+        entries.push(replacement);
+        None
+    };
+    let plan = plan_membership(
+        &decl,
+        &prefix,
+        excluded,
+        &live.peers,
+        &live.baselines(&decl),
+        &live.groups,
+    )?;
+    let row = plan
+        .rows
+        .into_iter()
+        .find(|row| row.id == peer_id)
+        .ok_or_else(|| anyhow::anyhow!("the selected peer was not found in the warrant plan"))?;
+    anyhow::ensure!(
+        matches!(row.status, Status::Match | Status::Drift),
+        "warrant cannot apply the selected peer's entry: {}",
+        row.note
+    );
+    let desired = row.desired.as_deref().unwrap_or_default();
+    anyhow::ensure!(
+        desired.iter().any(|group| group == to) && !desired.iter().any(|group| group == from),
+        "the effective warrant plan does not produce the selected move"
+    );
+    anyhow::ensure!(
+        !row.current
+            .iter()
+            .chain(row.unmanaged.iter())
+            .chain(desired)
+            .any(|group| is_quarantine_group(group)),
+        "security quarantine is present in the live or effective membership; use the hold and release procedure"
+    );
+    anyhow::ensure!(
+        !row.current.iter().chain(row.unmanaged.iter()).chain(desired).any(|group| is_probation_group(group)),
+        "dormancy is present in the live or effective membership; use the hold and reactivation procedure"
+    );
+    anyhow::ensure!(
+        !row.add
+            .iter()
+            .chain(&row.remove)
+            .any(|group| is_p2p_group(group)),
+        "P2P membership would change; use the graduation and revocation procedure"
+    );
+    anyhow::ensure!(
+        !row.add
+            .iter()
+            .chain(&row.remove)
+            .any(|group| is_privileged_move_group(group)),
+        "privileged membership would change; use its dedicated workflow"
+    );
+    Ok(MoveMembershipReview {
+        add: row.add,
+        remove: row.remove,
+        expiry_before,
+        expiry_after,
+    })
+}
+
+pub(crate) fn membership_excluded_prefixes(
+    ctx: &crate::cmd::Ctx,
+    scope: &str,
+    path: Option<&Path>,
+    verb: &str,
+) -> anyhow::Result<Vec<String>> {
+    let prefix = scope_prefix(scope);
+    let tax = crate::cmd::acl::declaration(&ctx.profile, path, verb)?;
+    if let Ok(model) = tax.model(scope) {
+        anyhow::ensure!(
+            model.prefix == prefix,
+            "scope `{scope}` has site_prefix `{}` in the taxonomy, not `{prefix}` — this converger derives the managed prefix from the scope name and refuses to guess",
+            model.prefix
+        );
+    }
+    Ok(longer_prefixes(&tax, &prefix))
+}
+
 pub async fn run_apply(ctx: &crate::cmd::Ctx, a: ApplyArgs) -> anyhow::Result<()> {
     if !a.membership {
         anyhow::bail!("`goat warrant apply` converges membership only today — pass --membership");
     }
     let decl = load_decl(&a.file, &a.scope)?;
     let prefix = scope_prefix(&a.scope);
-    let tax =
-        crate::cmd::acl::declaration(&ctx.profile, a.acl_declaration.as_deref(), "warrant apply")?;
-    if let Ok(m) = tax.model(&a.scope) {
-        if m.prefix != prefix {
-            anyhow::bail!(
-                "scope `{}` has site_prefix `{}` in the taxonomy, not `{prefix}` — this converger \
-                 derives the managed prefix from the scope name and refuses to guess",
-                a.scope,
-                m.prefix
-            );
-        }
-    }
-    let excluded = longer_prefixes(&tax, &prefix);
+    let excluded =
+        membership_excluded_prefixes(ctx, &a.scope, a.acl_declaration.as_deref(), "warrant apply")?;
     let requested = effective_mode(a.mode, decl.converge)?;
     let pause = read_pause(&a.state_dir, &a.scope, chrono::Utc::now());
     let mode = mode_under_pause(requested, &pause);
@@ -599,6 +733,7 @@ fn write_metrics(a: &ApplyArgs, r: &Report) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{all_groups, decl, peer, set};
     use super::*;
 
     #[test]
@@ -639,5 +774,162 @@ mod tests {
             .contains("goat_warrant_membership_changes_applied_total{scope=\"zagros-dev\"} 2\n"));
         assert!(body.contains("goat_warrant_membership_match_total"));
         assert!(body.contains("goat_warrant_membership_paused{scope=\"zagros-dev\"} 0\n"));
+    }
+
+    #[test]
+    fn move_review_refuses_live_declared_and_effective_quarantine() {
+        let mut replacement = MembershipEntry::with_form(
+            "laptop",
+            EntryForm::GrantAbsent {
+                grant: set(&["ZAGROS-DEV-OBSERVER"]),
+                absent: set(&["ZAGROS-DEV-DEVELOPER"]),
+            },
+            "operator",
+            "move",
+            None,
+        );
+        replacement.peer_id = Some("peer-a".into());
+        let mut live = Live {
+            peers: vec![peer("peer-a", "laptop", &["ZAGROS-DEV-DEVELOPER"])],
+            joins: BTreeMap::from([(
+                "peer-a".into(),
+                KeyJoin {
+                    groups: Some(set(&["ZAGROS-DEV-DEVELOPER"])),
+                    ..Default::default()
+                },
+            )]),
+            groups: all_groups(),
+        };
+        let review = |declaration, live: &Live| {
+            review_membership_move(
+                declaration,
+                replacement.clone(),
+                live,
+                &[],
+                "ZAGROS-DEV-DEVELOPER",
+                "ZAGROS-DEV-OBSERVER",
+            )
+        };
+        assert!(review(decl("enforce", " []"), &live).is_ok());
+        let outside_scope = review_membership_move(
+            decl("enforce", " []"),
+            replacement.clone(),
+            &live,
+            &["ZAGROS-DEV-NEIGHBOR".into()],
+            "ZAGROS-DEV-NEIGHBOR-DEVELOPER",
+            "ZAGROS-DEV-OBSERVER",
+        )
+        .err()
+        .expect("a source in an excluded scope must be refused");
+        assert!(outside_scope
+            .to_string()
+            .contains("both move groups must be managed"));
+
+        let pending = decl(
+            "enforce",
+            "\n  - peer: laptop\n    hold: quarantine\n    owner: operator\n    reason: test",
+        );
+        let err = review(pending, &live)
+            .err()
+            .expect("declared hold must block");
+        assert!(err.to_string().contains("active declaration"));
+        live.peers[0].groups.push("ZAGROS-DEV-QUARANTINED".into());
+        let err = review(decl("enforce", " []"), &live)
+            .err()
+            .expect("live quarantine must block");
+        assert!(err.to_string().contains("live or effective membership"));
+        live.peers[0].groups.pop();
+        live.joins.get_mut("peer-a").unwrap().groups =
+            Some(set(&["ZAGROS-DEV-DEVELOPER", "ZAGROS-DEV-QUARANTINED"]));
+        let err = review(decl("enforce", " []"), &live)
+            .err()
+            .expect("effective quarantine must block");
+        assert!(err.to_string().contains("live or effective membership"));
+        for (group, reason) in [
+            ("ZAGROS-DEV-PROBATION-DEVELOPER", "dormancy is present"),
+            ("ZAGROS-DEV-P2P", "P2P membership would change"),
+            (
+                "ZAGROS-DEV-PLATFORM-ADMIN",
+                "privileged membership would change",
+            ),
+            (
+                "ZAGROS-DEV-BREAKGLASS",
+                "privileged membership would change",
+            ),
+            (
+                "ZAGROS-DEV-EXTERNAL-INFRA",
+                "privileged membership would change",
+            ),
+        ] {
+            live.groups
+                .insert(group.into(), GroupState { covered: true });
+            live.joins.get_mut("peer-a").unwrap().groups =
+                Some(set(&["ZAGROS-DEV-DEVELOPER", group]));
+            let err = review(decl("enforce", " []"), &live)
+                .err()
+                .expect("managed lane must block");
+            assert!(err.to_string().contains(reason), "{err}");
+        }
+    }
+
+    #[test]
+    fn move_review_uses_warrant_baseline_and_reports_preserved_expiry() {
+        let declaration = decl(
+            "enforce",
+            "\n  - peer: laptop\n    grant: [ZAGROS-DEV-SHARED]\n    owner: operator\n    reason: test\n    expires: 2099-01-01",
+        );
+        let mut replacement = MembershipEntry::with_form(
+            "laptop",
+            EntryForm::GrantAbsent {
+                grant: set(&["ZAGROS-DEV-OBSERVER"]),
+                absent: set(&["ZAGROS-DEV-DEVELOPER"]),
+            },
+            "operator",
+            "move",
+            None,
+        );
+        replacement.peer_id = Some("peer-a".into());
+        let replacement = merge_entry(Some(&declaration.entries()[0]), replacement).unwrap();
+        let mut live = Live {
+            peers: vec![peer("peer-a", "laptop", &["ZAGROS-DEV-DEVELOPER"])],
+            joins: BTreeMap::from([(
+                "peer-a".into(),
+                KeyJoin {
+                    groups: Some(set(&["ZAGROS-DEV-DEVELOPER", "ZAGROS-DEV-INFRA"])),
+                    ..Default::default()
+                },
+            )]),
+            groups: all_groups(),
+        };
+        live.groups
+            .insert("ZAGROS-DEV-SHARED".into(), GroupState { covered: true });
+        live.groups
+            .insert("ZAGROS-DEV-INFRA".into(), GroupState { covered: true });
+        let review = |live: &Live| {
+            review_membership_move(
+                declaration.clone(),
+                replacement.clone(),
+                live,
+                &[],
+                "ZAGROS-DEV-DEVELOPER",
+                "ZAGROS-DEV-OBSERVER",
+            )
+        };
+        let effective = review(&live).unwrap();
+        assert_eq!(
+            effective.add,
+            [
+                "ZAGROS-DEV-INFRA",
+                "ZAGROS-DEV-OBSERVER",
+                "ZAGROS-DEV-SHARED"
+            ]
+        );
+        assert_eq!(effective.remove, ["ZAGROS-DEV-DEVELOPER"]);
+        assert_eq!(effective.expiry_before.as_deref(), Some("2099-01-01"));
+        assert_eq!(effective.expiry_after, effective.expiry_before);
+        live.groups.get_mut("ZAGROS-DEV-INFRA").unwrap().covered = false;
+        assert!(review(&live).is_err());
+        live.joins.clear();
+        assert!(review(&live).is_err());
     }
 }

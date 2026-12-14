@@ -219,6 +219,14 @@ id_admin_console_ses_api_secret_access_key: ""
 # goatnet wires it). URLs are the candidate-facing links in the final email.
 id_admin_console_notify_token: ""
 id_admin_console_notify_mgmt_url: ""
+# Opt in with a compatible host goat CLI and a dedicated planner profile.
+# Both are mounted read-only. The console requires the split NetBird read route.
+id_admin_console_move_planner_host_bin: ""
+id_admin_console_move_planner_host_profile_dir: ""
+id_admin_console_move_planner_sha256: ""
+id_admin_console_move_planner_enabled: false
+id_admin_console_move_planner_nb_token: "{{ lookup('env', ((join_founder_site | default(site_id, true)) | upper | replace('-', '_')) ~ '_MOVE_PLANNER_NB_TOKEN') }}"  # when: id_admin_console_move_planner_enabled=true
+id_admin_console_move_planner_read_url: "{{ netbird_dashboard_mgmt_read_url | default('https://mgmt-read.' ~ site_id ~ '.' ~ site_dns_zone) }}"
 # Where the NetBird management hostname in id_admin_console_notify_mgmt_url points INSIDE the container.
 # On a mgmt host `mesh-coredns` pins that name to 127.0.0.1 in /etc/hosts, and
 # Docker's embedded DNS hands the host resolver's answer to containers, where it

@@ -59,6 +59,8 @@ impl MembershipDecl {
 #[serde(deny_unknown_fields)]
 pub struct MembershipEntry {
     pub peer: String,
+    #[serde(default, deserialize_with = "deserialize_peer_id")]
+    pub peer_id: Option<String>,
     #[serde(default)]
     pub exact: Option<Vec<String>>,
     #[serde(default)]
@@ -73,6 +75,18 @@ pub struct MembershipEntry {
     pub reason: String,
     #[serde(default)]
     pub expires: Option<String>,
+}
+
+fn deserialize_peer_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_yaml::Value::deserialize(deserializer)? {
+        serde_yaml::Value::String(id) if !id.is_empty() && id.trim() == id => Ok(Some(id)),
+        _ => Err(serde::de::Error::custom(
+            "peer_id must be a non-empty string without surrounding whitespace",
+        )),
+    }
 }
 
 /// The three shapes an entry can take (§4.1: exactly one).
@@ -143,6 +157,18 @@ impl MembershipEntry {
             }
         }
         e
+    }
+
+    pub(crate) fn declares_quarantine(&self) -> bool {
+        use crate::cmd::members::is_quarantine_group;
+
+        self.hold.is_some()
+            || self
+                .exact
+                .iter()
+                .chain(self.grant.iter())
+                .flatten()
+                .any(|group| is_quarantine_group(group))
     }
 
     fn groups_named(&self) -> impl Iterator<Item = &String> {
@@ -634,5 +660,23 @@ mod tests {
         assert!(text.starts_with("# acme's people\n") && text.contains("  # keep me\n"));
         let d = load_decl(&dir, "zagros-dev").unwrap();
         assert_eq!(d.entries().len(), 2);
+    }
+
+    #[test]
+    fn membership_edits_preserve_an_existing_peer_binding() {
+        let declaration = decl(
+            "enforce",
+            "\n  - peer: laptop\n    peer_id: \"123\"\n    exact: [ZAGROS-DEV-OBSERVER]\n    owner: operator\n    reason: test",
+        );
+        let existing = &declaration.entries()[0];
+        let mut replacement =
+            MembershipEntry::with_form("laptop", EntryForm::Hold, "operator", "test", None);
+        let merged = merge_entry(Some(existing), replacement.clone()).unwrap();
+        assert_eq!(merged.peer_id.as_deref(), Some("123"));
+        let rendered = format!("version: 1\nentries:\n{}", entry_yaml(&merged, "  "));
+        assert_eq!(parse_fragment(&rendered, S).unwrap(), vec![merged]);
+        assert!(parse_fragment(&rendered.replace("\"123\"", "123"), S).is_err());
+        replacement.peer_id = Some("another-id".into());
+        assert!(merge_entry(Some(existing), replacement).is_err());
     }
 }

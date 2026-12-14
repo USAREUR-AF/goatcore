@@ -105,9 +105,10 @@ type Server struct {
 	// ended their own freshness window early. Kratos never retracts an
 	// authentication_methods[] entry, so re-locking cannot be expressed in the
 	// upstream ledger — it has to live here. See relockedAt in stepup.go.
-	stepUpLockMu sync.Mutex
-	stepUpLocks  map[string]time.Time
-	csrfNonce    string // server-instance CSRF nonce; rotated on restart
+	stepUpLockMu            sync.Mutex
+	stepUpLocks             map[string]time.Time
+	csrfNonce               string // server-instance CSRF nonce; rotated on restart
+	meshMoveConfirmationKey [32]byte
 
 	// testCompleteDraftOverride is a test-only hook: when set by tests,
 	// completeDraft delegates to it so handlers can exercise the errDraftChanged
@@ -157,6 +158,10 @@ func NewServer(
 		return nil, err
 	}
 	nonce := mintNonce()
+	var meshMoveConfirmationKey [32]byte
+	if _, err := rand.Read(meshMoveConfirmationKey[:]); err != nil {
+		return nil, fmt.Errorf("initialize mesh move confirmation key: %w", err)
+	}
 	// The framework registry is a DISPLAY input, so a load failure must not
 	// refuse startup — an operator locked out of the whole console because a
 	// standing row cannot render is a worse outcome than the row saying it is
@@ -177,15 +182,16 @@ func NewServer(
 		Cfg: cfg, Kratos: kratosClients, Hydra: hydraClients,
 		Invites: invites, Audit: auditEmitter, Permissions: perms,
 		Templates: tmpl, csrfNonce: nonce,
-		rotateNonces:     map[string]time.Time{},
-		StepUps:          newStepUpStore(),
-		Onboard:          onboard,
-		Coalition:        coalReg,
-		CoalitionLoadErr: coalErr,
-		Mailer:           newMailer(cfg),
-		SES:              sesapi.New(cfg.SESAPIRegion, cfg.SESAPIAccessKeyID, cfg.SESAPISecretAccessKey),
-		CollabDoor:       kanidmdoor.New(cfg.CollabDoorURL, cfg.CollabDoorAdminPW),
-		PublicDoor:       kanidmdoor.New(cfg.PublicDoorURL, cfg.PublicDoorAdminPW),
+		meshMoveConfirmationKey: meshMoveConfirmationKey,
+		rotateNonces:            map[string]time.Time{},
+		StepUps:                 newStepUpStore(),
+		Onboard:                 onboard,
+		Coalition:               coalReg,
+		CoalitionLoadErr:        coalErr,
+		Mailer:                  newMailer(cfg),
+		SES:                     sesapi.New(cfg.SESAPIRegion, cfg.SESAPIAccessKeyID, cfg.SESAPISecretAccessKey),
+		CollabDoor:              kanidmdoor.New(cfg.CollabDoorURL, cfg.CollabDoorAdminPW),
+		PublicDoor:              kanidmdoor.New(cfg.PublicDoorURL, cfg.PublicDoorAdminPW),
 	}
 	if len(cfg.TrustedProxyHosts) > 0 && !cfg.TrustNoProxy && !cfg.DevBypassAuth {
 		// Read this container's networks now, at startup (GHSA-6x9h): a
@@ -215,10 +221,12 @@ func loadTemplates() (*template.Template, error) {
 		// template define, "hold_badges", on the Holds page and on the
 		// member page's Access section, from meshstate's label tables;
 		// neither page carries its own wording or classes.
-		"holdKindLabel":  holdKindLabel,
-		"holdStateLabel": holdStateLabel,
-		"holdKindClass":  holdKindClass,
-		"holdStateClass": holdStateClass,
+		"holdKindLabel":        holdKindLabel,
+		"holdStateLabel":       holdStateLabel,
+		"holdKindClass":        holdKindClass,
+		"holdStateClass":       holdStateClass,
+		"meshMovePeerRefusal":  meshMovePeerRefusal,
+		"meshMoveGroupRefusal": meshMoveGroupRefusal,
 	})
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".html") {
@@ -533,6 +541,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /users/new", admin(s.handleUserNewForm))
 	mux.HandleFunc("POST /users/new", admin(s.handleUserCreate))
 	mux.HandleFunc("GET /users/{id}", admin(s.handleUserDetail))
+	mux.HandleFunc("POST /users/{id}/mesh-move/preview", admin(s.handleMeshMovePreview))
+	mux.HandleFunc("POST /users/{id}/mesh-move/confirm", admin(s.handleMeshMoveConfirm))
 	mux.HandleFunc("POST /users/{id}/groups", admin(s.handleUserPatchGroups))
 	mux.HandleFunc("POST /users/{id}/revoke-sessions", admin(s.adminTargetGate("revoke_sessions", false, s.handleUserRevokeSessions)))
 	mux.HandleFunc("POST /users/{id}/reset-2fa", admin(s.adminTargetGate("reset_2fa", true, s.handleUserReset2FA)))
@@ -711,9 +721,12 @@ func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		id := requestID(r)
+		w.Header().Set("X-Request-ID", id)
 		ww := &statusRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(ww, r)
 		slog.Info("http",
+			slog.String("request_id", id),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.String("query", r.URL.RawQuery),
@@ -741,6 +754,7 @@ type ctxKey int
 const (
 	ctxKeyActor ctxKey = iota
 	ctxKeyIdP
+	ctxKeyRequestID
 )
 
 // Actor is the operator making this request. Identity fields are derived from
@@ -951,19 +965,20 @@ type pageVars struct {
 	AccessReview   *accessReviewVars
 	// Reset2FAOK drives the post-reset success banner on the user-detail page,
 	// set from the ?reset2fa=ok redirect the reset handler issues.
-	Reset2FAOK          bool
-	Sessions            []sessionRow
-	SessionsUnavailable bool
-	ConsentsUnavailable bool
-	ConsentSessions     []consentRow
-	Invites             []inviteRow
-	Matrix              *permissions.Matrix
-	AccessByGroup       map[string]map[string]string
-	Events              []eventRow
-	RingCap             int
-	AuditDurable        bool
-	AuditFilter         string
-	AAL2FreshWindow     time.Duration
+	Reset2FAOK           bool
+	Sessions             []sessionRow
+	SessionsUnavailable  bool
+	ConsentsUnavailable  bool
+	ConsentSessions      []consentRow
+	Invites              []inviteRow
+	Matrix               *permissions.Matrix
+	AccessByGroup        map[string]map[string]string
+	Events               []eventRow
+	RingCap              int
+	AuditDurable         bool
+	MoveAuditUnavailable bool
+	AuditFilter          string
+	AAL2FreshWindow      time.Duration
 	// ssh-key page. SSHKeySelf switches the one template between the
 	// self-service view (your own key, no decision controls) and the operator
 	// queue (everyone's, with approve/reject/revoke) — same rows, and the
@@ -1583,8 +1598,14 @@ type userDetail struct {
 	Aff             affiliationView
 	// Access is the mesh hold + setup-key view rendered in the
 	// Access section of the user-detail page.
-	Access    meshstate.AccessView
-	Authority membershipAuthority
+	Access                 meshstate.AccessView
+	Authority              membershipAuthority
+	CanMovePeer            bool
+	MoveGroups             []string
+	MovePreviewAvailable   bool
+	MoveReviews            map[string]meshMoveReviewView
+	SavedMoveReviews       []meshMoveReviewView
+	MoveReviewsUnavailable bool
 }
 
 // affiliationView is the identity-grammar affiliation dimension as an operator
@@ -1743,12 +1764,7 @@ type consentRow struct {
 	AudienceCSV  string
 }
 
-// resolveAccess assembles the mesh Access view for one identity:
-// handle derivation via the onboarding store, hold-records load, and
-// live NetBird peers + setup keys. All I/O failures degrade to
-// "unavailable" states rendered on the page; they never fail the
-// user-detail view.
-func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) meshstate.AccessView {
+func (s *Server) resolveAccessOwner(ctx context.Context, identity *kratos.Identity) meshstate.AccessView {
 	av := meshstate.AccessView{Site: strings.TrimSpace(s.Cfg.NotifyGoatnet)}
 
 	if identity == nil {
@@ -1788,9 +1804,16 @@ func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) m
 
 	av.Handle = handle
 
-	// Name universe from the onboarding store for OwnsName. A read
-	// failure is carried onto the view: a partial roster weakens name
-	// ownership in the dangerous direction, so the page says so.
+	return av
+}
+
+// resolveAccess assembles the Access view using the enrollment watcher.
+// Failures degrade to unavailable states on the page.
+func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) meshstate.AccessView {
+	av := s.resolveAccessOwner(ctx, identity)
+	if av.HandleError != "" {
+		return av
+	}
 	known, knownErr := meshstate.KnownHandles(ctx, s.Onboard, nil)
 
 	// Hold records half: absent path or unreadable file degrades to the
@@ -1853,8 +1876,8 @@ func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) m
 	}
 
 	input := meshstate.ResolveInput{
-		Handle:     handle,
-		Site:       goatnet,
+		Handle:     av.Handle,
+		Site:       av.Site,
 		Known:      known,
 		KnownErr:   knownErr,
 		Records:    records,
@@ -1867,9 +1890,10 @@ func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) m
 	}
 	av = meshstate.Resolve(input)
 	authority := s.membershipAuthority()
-	if authority.AllowsLiveRelease() && peersErr == nil {
+	if peersErr == nil && authority.AllowsLiveRelease() {
 		cli := &meshstate.Client{MgmtURL: mgmtURL, Token: token}
-		if groups, err := cli.Groups(ctx); err == nil {
+		groups, err := cli.Groups(ctx)
+		if err == nil {
 			knownGroups := map[string]bool{}
 			for _, g := range groups {
 				knownGroups[strings.ToLower(strings.TrimSpace(g.Name))] = true
@@ -1915,11 +1939,25 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		OrgShortTag: vTag, OrgDisplayName: vName,
 		// GetIdentity is include_credential-augmented (Story 1) so this reflects
 		// the live factor state; flips to false right after a reset.
-		HasSecondFactor: identity.HasSecondFactor(),
-		Aff:             s.resolveAffiliation(*identity),
-		Authority:       s.membershipAuthority(),
+		HasSecondFactor:      identity.HasSecondFactor(),
+		Aff:                  s.resolveAffiliation(*identity),
+		Authority:            s.membershipAuthority(),
+		CanMovePeer:          idp.Key == tenantIdPKey && !targetOutranksActor(actorFromCtx(r.Context()), identity),
+		MovePreviewAvailable: s.movePlannerAvailable(),
 	}
 	ud.Access = s.resolveAccess(r.Context(), identity)
+	if ud.CanMovePeer && ud.MovePreviewAvailable && len(ud.Access.Peers) > 0 {
+		groups, err := meshMoveGroups(r.Context(), s.movePlannerClient())
+		if err != nil {
+			slog.WarnContext(r.Context(), "could not load move destination groups", "identity_id", identity.ID, "error", err)
+		} else {
+			ud.MoveGroups = groups
+		}
+	}
+	s.loadMeshMoveReviews(r, ud)
+	if ud.CanMovePeer {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	sessions, sessErr := cli.ListIdentitySessions(r.Context(), id)
 	if sessErr != nil {
 		// Keep failed reads distinct from an authoritative empty result.
@@ -2645,7 +2683,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	// event target's invite/proposal token prefix and email. This is how
 	// the review card's "console actions" link lands here pre-filtered.
 	targetFilter := strings.TrimSpace(r.URL.Query().Get("target"))
-	events := s.Audit.Recent(200)
+	events, moveAuditUnavailable := s.recentAuditEvents(r.Context(), 200)
 	rows := make([]eventRow, 0, len(events))
 	for _, e := range events {
 		if targetFilter != "" &&
@@ -2673,30 +2711,35 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.render(w, r, "audit", &pageVars{
-		Title:        "Audit",
-		Events:       rows,
-		RingCap:      200,
-		AuditDurable: s.Audit.Durable(),
-		AuditFilter:  targetFilter,
+		Title:                "Audit",
+		Events:               rows,
+		RingCap:              200,
+		AuditDurable:         s.Audit.Durable(),
+		MoveAuditUnavailable: moveAuditUnavailable,
+		AuditFilter:          targetFilter,
 	})
 }
 
 // --- audit helpers -----------------------------------------------------
 
 func (s *Server) emitAudit(r *http.Request, actor Actor, action string, target *kratos.Identity, idpKey string, before, after map[string]interface{}, stepUp bool, result, errMsg string) {
+	s.Audit.Emit(r.Context(), newAuditEvent(r, actor, action, target, idpKey, before, after, stepUp, result, errMsg))
+}
+
+func newAuditEvent(r *http.Request, actor Actor, action string, target *kratos.Identity, idpKey string, before, after map[string]interface{}, stepUp bool, result, errMsg string) audit.Event {
 	t := audit.Target{IdPKey: idpKey}
 	if target != nil {
 		t.IdentityID = target.ID
 		t.Email = target.Email()
 	}
-	s.Audit.Emit(r.Context(), audit.Event{
+	return audit.Event{
 		Actor: audit.Actor{
 			Email: actor.Email, IdentityID: actor.IdentityID, IdPKey: idpKey,
 			AAL: actor.AAL, SourceIP: actor.SourceIP,
 		},
 		Action: action, Target: t, Before: before, After: after,
 		RequestID: requestID(r), StepUpVerified: stepUp, Result: result, ErrorMessage: errMsg,
-	})
+	}
 }
 
 func (s *Server) emitAuditWithInviteToken(r *http.Request, actor Actor, action, tokenPrefix, idpKey string, before, after map[string]interface{}, stepUp bool, result, errMsg string) {
@@ -2995,18 +3038,15 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// requestID is the id every audit row written for r carries. A caller that
-// sends X-Request-ID names it; otherwise the first call mints one and stamps it
-// on the request, so a later call in the same request (a draft completion and
-// the decision that caused it) returns the same id and the rows join on it.
+// requestID is minted by the console and shared by logs and audit rows.
 func requestID(r *http.Request) string {
-	if id := r.Header.Get("X-Request-ID"); id != "" {
+	if id, ok := r.Context().Value(ctxKeyRequestID).(string); ok {
 		return id
 	}
 	buf := make([]byte, 12)
 	_, _ = rand.Read(buf)
 	id := base64.RawURLEncoding.EncodeToString(buf)
-	r.Header.Set("X-Request-ID", id)
+	*r = *r.WithContext(context.WithValue(r.Context(), ctxKeyRequestID, id))
 	return id
 }
 

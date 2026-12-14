@@ -8,13 +8,13 @@ import (
 )
 
 // LocalTables hold one site's own state and never replicate (design
-// island-mode-multi-writer.md §3.2). They exist only in a store opened with a
-// site (migration versions 7 to 10); spock_mesh_admin_local_tables lists them,
+// island-mode-multi-writer.md §3.2). spock_mesh_admin_local_tables lists them,
 // and ops/ci/check-admin-repset-tables.py holds the two lists equal.
 // operator_key_secrets holds an approved operator key's secret until its one
 // collection (operatorkey_secret.go). onboard_proposal_keys holds a person's
-// NetBird keys at the proposal's owner site (proposal_keys.go).
-var LocalTables = []string{"ssh_key_installs", "offboard_claims", "operator_key_secrets", "onboard_proposal_keys"}
+// NetBird keys at the proposal's owner site (proposal_keys.go). Move reviews
+// and their audit records are saved at the confirming site.
+var LocalTables = []string{"ssh_key_installs", "offboard_claims", "operator_key_secrets", "onboard_proposal_keys", "mesh_move_reviews", "mesh_move_review_audit"}
 
 // localTablesSQL is migration version 7, applied only by a store opened with a
 // site. It moves the installer's reports on an ssh key off the replicated

@@ -144,6 +144,24 @@ pub fn plan_membership(
         .collect();
     let quarantined = format!("{prefix}-QUARANTINED");
 
+    let mut names = BTreeMap::new();
+    for peer in peers {
+        names
+            .entry(peer.name.as_str())
+            .and_modify(|id| *id = None)
+            .or_insert(Some(peer.id.as_str()));
+    }
+    let mut blocked_names = BTreeSet::new();
+    let mut blocked_ids = BTreeSet::new();
+    for entry in decl.entries() {
+        if let Some(id) = entry.peer_id.as_deref() {
+            if names.get(entry.peer.as_str()).copied().flatten() != Some(id) {
+                blocked_names.insert(entry.peer.as_str());
+                blocked_ids.insert(id);
+            }
+        }
+    }
+
     let mut rows = Vec::new();
     for p in peers {
         let current: BTreeSet<String> = p.groups.iter().filter(|g| managed(g)).cloned().collect();
@@ -187,6 +205,26 @@ pub fn plan_membership(
             unmanaged,
             note: String::new(),
         };
+        // An independently declared hold on a uniquely identified peer
+        // still applies when an old name elsewhere names the same ID.
+        let containment = match &form {
+            Some(EntryForm::Hold) => managed(&quarantined),
+            Some(EntryForm::Exact(groups)) if !groups.is_empty() => groups.iter().all(|group| {
+                managed(group)
+                    && (group == &quarantined || crate::cmd::members::is_probation_group(group))
+            }),
+            _ => false,
+        };
+        let valid_hold =
+            containment && names.get(p.name.as_str()).copied().flatten() == Some(p.id.as_str());
+        if blocked_names.contains(p.name.as_str())
+            || (blocked_ids.contains(p.id.as_str()) && !valid_hold)
+        {
+            row.status = Status::Blocked;
+            row.note = "refused: declared peer name and ID do not identify one live peer".into();
+            rows.push(row);
+            continue;
+        }
         let Some(desired) = desired else {
             row.note = if entry.is_some() {
                 "grant/absent needs a baseline; none found (not in the declared baseline, no \
@@ -226,9 +264,8 @@ pub fn plan_membership(
         rows.push(row);
     }
 
-    let names: BTreeSet<&str> = peers.iter().map(|p| p.name.as_str()).collect();
     for e in decl.entries() {
-        if !names.contains(e.peer.as_str()) {
+        if !names.contains_key(e.peer.as_str()) {
             rows.push(Row {
                 peer: e.peer.clone(),
                 id: String::new(),
@@ -546,5 +583,68 @@ mod tests {
         groups.remove("ZAGROS-DEV-P2P");
         let plan = plan_membership(&d, P, &[], &peers, &base, &groups).unwrap();
         assert!(row(&plan, "peer-a").note.contains("does not exist"));
+    }
+
+    #[test]
+    fn peer_bound_entry_requires_a_unique_live_name_and_matching_id() {
+        let declaration = decl(
+            "enforce",
+            "\n  - peer: laptop\n    peer_id: \"peer-a\"\n    exact: [ZAGROS-DEV-OBSERVER]\n    owner: operator\n    reason: test",
+        );
+        let selected = peer("peer-a", "laptop", &["ZAGROS-DEV-DEVELOPER"]);
+        let replacement = peer("peer-b", "laptop", &["ZAGROS-DEV-DEVELOPER"]);
+        let renamed = peer("peer-a", "renamed", &["ZAGROS-DEV-DEVELOPER"]);
+        let unrelated = peer("peer-c", "unrelated", &["ZAGROS-DEV-OBSERVER"]);
+        let baselines = BTreeMap::from([
+            ("peer-a".to_string(), key(&["ZAGROS-DEV-OBSERVER"])),
+            ("peer-b".to_string(), key(&["ZAGROS-DEV-OBSERVER"])),
+            ("peer-c".to_string(), key(&["ZAGROS-DEV-DEVELOPER"])),
+        ]);
+        let groups = all_groups();
+        let plan = |peers: &[LivePeer]| {
+            plan_membership(&declaration, P, &[], peers, &baselines, &groups).unwrap()
+        };
+        assert_eq!(plan(std::slice::from_ref(&selected)).changes_planned(), 2);
+        for mut peers in [
+            vec![replacement.clone()],
+            vec![selected, replacement.clone()],
+            vec![renamed, replacement],
+        ] {
+            let blocked = peers.len();
+            peers.push(unrelated.clone());
+            let result = plan(&peers);
+            assert_eq!(result.blocked(), blocked);
+            assert_eq!(result.changes_planned(), 2);
+            assert!(result.rows[..blocked]
+                .iter()
+                .all(|row| row.desired.is_none()));
+        }
+    }
+    #[test]
+    fn stale_binding_preserves_an_independently_declared_hold() {
+        for hold in [
+            "hold: quarantine",
+            "exact: [ZAGROS-DEV-PROBATION-DEVELOPER]",
+        ] {
+            let declaration = decl(
+                "enforce",
+                &format!("\n  - peer: old-name\n    peer_id: peer-a\n    exact: [ZAGROS-DEV-OBSERVER]\n    owner: operator\n    reason: move\n  - peer: current-name\n    {hold}\n    owner: operator\n    reason: hold"),
+            );
+            let peers = [
+                peer("peer-a", "current-name", &["ZAGROS-DEV-DEVELOPER"]),
+                peer("peer-b", "old-name", &["ZAGROS-DEV-DEVELOPER"]),
+            ];
+            let mut groups = all_groups();
+            groups.insert(
+                "ZAGROS-DEV-PROBATION-DEVELOPER".into(),
+                GroupState { covered: true },
+            );
+            let plan =
+                plan_membership(&declaration, P, &[], &peers, &BTreeMap::new(), &groups).unwrap();
+            assert_eq!(row(&plan, "old-name").status, Status::Blocked);
+            let independently_held = row(&plan, "current-name");
+            assert_eq!(independently_held.status, Status::Drift);
+            assert_eq!(independently_held.remove, ["ZAGROS-DEV-DEVELOPER"]);
+        }
     }
 }

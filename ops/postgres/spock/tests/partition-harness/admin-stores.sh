@@ -115,14 +115,25 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
   # and the hold-record file the lifecycle sweep keeps (hold_record), one for both
   # sites. Every console's enrollment watcher reads the same API; its interval
   # is longer than a run, so it reads once, at start, before any proposal.
-  mkdir -p "$WORK/netbird-api/api" "$WORK/hold-records"
+  local netbird_host="$PFX-netbird-api"
+  mkdir -p "$WORK/netbird-api/api" "$WORK/netbird-api-tls" "$WORK/hold-records"
+  # Use a run-local certificate for this API so the consoles can enforce HTTPS
+  # without bypassing their trusted operator proxy in the partition scenarios.
+  (umask 077; openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj "/CN=$netbird_host" -addext "subjectAltName=DNS:$netbird_host" \
+    -keyout "$WORK/netbird-api-tls/key.pem" -out "$WORK/netbird-api-tls/cert.pem" \
+    > "$WORK/netbird-api-tls/openssl.log" 2>&1) \
+    || { echo "::error::the NetBird fixture certificate could not be generated"; tail -8 "$WORK/netbird-api-tls/openssl.log"; exit 1; }
   echo '[]' > "$WORK/netbird-api/api/peers"
   echo "[{\"id\": \"g-all\", \"name\": \"All\"}, {\"id\": \"g-hold\", \"name\": \"$NB_HOLD_GROUP\"}, {\"id\": \"g-prior\", \"name\": \"$NB_PRIOR_GROUP\"}]" \
     > "$WORK/netbird-api/api/groups"
   : > "$WORK/hold-records/hold-records.jsonl"
-  docker run -d --name "$PFX-netbird-api" --network "$NET" --user "$(id -u):$(id -g)" \
+  docker run -d --name "$netbird_host" --network "$NET" --user "$(id -u):$(id -g)" \
     -v "$WORK/netbird-api:/srv:ro" -v "$WORK/netbird-api-standin:/usr/local/bin/netbird-api-standin:ro" \
-    --entrypoint /usr/local/bin/netbird-api-standin "$IMAGE" /srv :8080 >/dev/null
+    -v "$WORK/netbird-api-tls/cert.pem:/netbird-cert.pem:ro" \
+    -v "$WORK/netbird-api-tls/key.pem:/netbird-key.pem:ro" \
+    --entrypoint /usr/local/bin/netbird-api-standin "$IMAGE" \
+    -tls-cert /netbird-cert.pem -tls-key /netbird-key.pem /srv :8080 >/dev/null
   for s in a b; do
     port="CONSOLE_PORT_$s"
     # Each site's operator-key directory (OPERATOR_KEY_DIR, read by that site's
@@ -138,7 +149,8 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
       -e STEP_UP_ENFORCED=false -e ONBOARD_CLAIM_SWEEP_EVERY="${CONSOLE_CLAIM_SWEEP_SECONDS}s" \
-      -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="http://$PFX-netbird-api:8080" \
+      -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="https://$netbird_host:8080" \
+      -e SSL_CERT_FILE=/netbird-cert.pem -v "$WORK/netbird-api-tls/cert.pem:/netbird-cert.pem:ro" \
       -e ENROLL_WATCH_NB_TOKEN=partition-harness-netbird-token-not-secret -e ENROLL_WATCH_INTERVAL=24h \
       -e MEMBERSHIP_AUTHORITY=ungoverned \
       -e HOLD_RECORDS_PATH=/hold-records/hold-records.jsonl -v "$WORK/hold-records:/hold-records:ro" \

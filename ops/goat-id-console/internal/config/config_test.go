@@ -356,3 +356,27 @@ func TestLoadNotifyPqMlkem(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadNotifyManagementURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, dev string
+		valid               bool
+	}{
+		{"unset", "", "", true},
+		{"HTTPS", "https://mgmt.example.test", "", true},
+		{"production HTTP", "http://127.0.0.1:8080", "", false},
+		{"IPv4 fixture", "http://127.0.0.1:8080/zagros", "1", true},
+		{"IPv6 fixture", "http://[::1]:8080/zagros", "1", true},
+		{"remote HTTP", "http://mgmt.example.test", "1", false},
+		{"host missing", "https:/api", "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NOTIFY_MGMT_URL", tc.endpoint)
+			t.Setenv("DEV_BYPASS_AUTH", tc.dev)
+			_, err := Load()
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "NOTIFY_MGMT_URL")) {
+				t.Fatalf("Load() = %v, valid endpoint = %v", err, tc.valid)
+			}
+		})
+	}
+}
