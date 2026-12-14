@@ -102,6 +102,18 @@ class Relay(unittest.TestCase):
                 return status
             time.sleep(min(0.01, remaining))
 
+    def test_wait_for_datagrams_fails_at_deadline(self):
+        feed = unittest.mock.Mock()
+        status = {"totals": {"datagrams": 1}}
+        feed.status.side_effect = (status, status)
+        clock = unittest.mock.Mock(spec=time)
+        clock.monotonic.side_effect = (10, 11, 12)
+
+        with unittest.mock.patch(f"{__name__}.time", clock), \
+                self.assertRaisesRegex(AssertionError, r"1 != 2.*'datagrams': 1"):
+            self._wait_for_datagrams(feed, 2)
+        clock.sleep.assert_called_once()
+
     def test_forwards_unchanged_from_the_feed_port(self):
         f = self._relay(self.rx.getsockname())
         last_datagram = sample(cat=34)
