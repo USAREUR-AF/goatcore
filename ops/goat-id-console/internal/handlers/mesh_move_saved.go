@@ -14,7 +14,6 @@ import (
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/audit"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
-	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/meshstate"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 )
 
@@ -138,15 +137,24 @@ func (s *Server) saveMeshMoveReview(w http.ResponseWriter, r *http.Request, bind
 	writeSavedMeshMoveReview(w, row, result.Error)
 }
 
-func (s *Server) recentAuditEvents(ctx context.Context, limit int) ([]audit.Event, bool) {
-	events := s.Audit.Recent(limit)
-	if s.Onboard == nil {
-		return events, false
+func (s *Server) recentAuditEvents(ctx context.Context, limit int, target string) ([]audit.Event, bool) {
+	ringLimit := limit
+	if target != "" {
+		ringLimit = 0 // Filter all retained ring entries before limiting the view.
 	}
-	moveEvents, err := s.Onboard.RecentMeshMoveAudit(ctx, limit)
+	events := s.Audit.Recent(ringLimit)
+	if target != "" {
+		events = slices.DeleteFunc(events, func(event audit.Event) bool {
+			return event.Target.Email != target && !strings.HasPrefix(event.Target.InviteTokenPrefix, target)
+		})
+	}
+	if s.Onboard == nil {
+		return events[:min(len(events), limit)], false
+	}
+	moveEvents, err := s.Onboard.RecentMeshMoveAudit(ctx, limit, target)
 	if err != nil {
 		slog.WarnContext(ctx, "could not load durable mesh move audit records", "error", err)
-		return events, true
+		return events[:min(len(events), limit)], true
 	}
 	operations := make(map[string]bool, len(moveEvents))
 	for _, event := range moveEvents {
@@ -196,14 +204,13 @@ func (s *Server) loadMeshMoveReviews(r *http.Request, user *userDetail) {
 			continue
 		}
 		// Pre-fill the dialog only from a result for a peer still eligible to move.
-		idx := slices.IndexFunc(user.Access.Peers, func(peer meshstate.PeerView) bool { return peer.ID == row.PeerID })
-		if idx < 0 || meshMovePeerRefusal(user.Access.Peers[idx].Groups) != "" {
+		peer, ok := user.MovePeers[row.PeerID]
+		if !ok || meshMovePeerRefusal(peer.Groups) != "" {
 			continue
 		}
 		if success && (user.Authority.Mode != authorityEnforce ||
-			!user.Access.MeshAvailable || user.Access.KnownHandlesError != "" ||
 			!slices.Contains(user.MoveGroups, view.From) || !slices.Contains(user.MoveGroups, view.To) ||
-			(!slices.Contains(user.Access.Peers[idx].Groups, view.From) && !slices.Contains(user.Access.Peers[idx].Groups, view.To))) {
+			(!slices.Contains(peer.Groups, view.From) && !slices.Contains(peer.Groups, view.To))) {
 			continue
 		}
 		state, notice := "", ""

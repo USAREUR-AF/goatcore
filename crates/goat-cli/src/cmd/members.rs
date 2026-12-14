@@ -1277,7 +1277,10 @@ fn prepare_move_declaration(
         .owner
         .clone()
         .unwrap_or_else(|| super::audit::actor_handle(&ctx.profile));
-    let reason = format!("members move {} -> {}", plan.from_group, plan.to_group);
+    let reason = args
+        .reason
+        .clone()
+        .unwrap_or_else(|| format!("members move {} -> {}", plan.from_group, plan.to_group));
     let expires = args
         .expires
         .clone()

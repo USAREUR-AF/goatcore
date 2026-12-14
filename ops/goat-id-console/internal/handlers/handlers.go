@@ -221,12 +221,12 @@ func loadTemplates() (*template.Template, error) {
 		// template define, "hold_badges", on the Holds page and on the
 		// member page's Access section, from meshstate's label tables;
 		// neither page carries its own wording or classes.
-		"holdKindLabel":        holdKindLabel,
-		"holdStateLabel":       holdStateLabel,
-		"holdKindClass":        holdKindClass,
-		"holdStateClass":       holdStateClass,
-		"meshMovePeerRefusal":  meshMovePeerRefusal,
-		"meshMoveGroupRefusal": meshMoveGroupRefusal,
+		"holdKindLabel":           holdKindLabel,
+		"holdStateLabel":          holdStateLabel,
+		"holdKindClass":           holdKindClass,
+		"holdStateClass":          holdStateClass,
+		"meshMovePeerRefusal":     meshMovePeerRefusal,
+		"meshMoveSelectableGroup": meshMoveSelectableGroup,
 	})
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".html") {
@@ -541,8 +541,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /users/new", admin(s.handleUserNewForm))
 	mux.HandleFunc("POST /users/new", admin(s.handleUserCreate))
 	mux.HandleFunc("GET /users/{id}", admin(s.handleUserDetail))
-	mux.HandleFunc("POST /users/{id}/mesh-move/preview", admin(s.handleMeshMovePreview))
-	mux.HandleFunc("POST /users/{id}/mesh-move/confirm", admin(s.handleMeshMoveConfirm))
+	mux.Handle("POST /users/{id}/mesh-move/preview", meshMoveWithin(meshMoveRequestBudget, admin(s.handleMeshMovePreview)))
+	mux.Handle("POST /users/{id}/mesh-move/confirm", meshMoveWithin(meshMoveRequestBudget, admin(s.handleMeshMoveConfirm)))
 	mux.HandleFunc("POST /users/{id}/groups", admin(s.handleUserPatchGroups))
 	mux.HandleFunc("POST /users/{id}/revoke-sessions", admin(s.adminTargetGate("revoke_sessions", false, s.handleUserRevokeSessions)))
 	mux.HandleFunc("POST /users/{id}/reset-2fa", admin(s.adminTargetGate("reset_2fa", true, s.handleUserReset2FA)))
@@ -1602,6 +1602,8 @@ type userDetail struct {
 	Authority              membershipAuthority
 	CanMovePeer            bool
 	MoveGroups             []string
+	MovePeers              map[string]meshstate.PeerView
+	PlannerOnlyMovePeers   []meshstate.PeerView
 	MovePreviewAvailable   bool
 	MoveReviews            map[string]meshMoveReviewView
 	SavedMoveReviews       []meshMoveReviewView
@@ -1946,14 +1948,7 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		MovePreviewAvailable: s.movePlannerAvailable(),
 	}
 	ud.Access = s.resolveAccess(r.Context(), identity)
-	if ud.CanMovePeer && ud.MovePreviewAvailable && len(ud.Access.Peers) > 0 {
-		groups, err := meshMoveGroups(r.Context(), s.movePlannerClient())
-		if err != nil {
-			slog.WarnContext(r.Context(), "could not load move destination groups", "identity_id", identity.ID, "error", err)
-		} else {
-			ud.MoveGroups = groups
-		}
-	}
+	s.loadMeshMoveControls(r.Context(), identity, ud)
 	s.loadMeshMoveReviews(r, ud)
 	if ud.CanMovePeer {
 		w.Header().Set("Cache-Control", "no-store")
@@ -2683,15 +2678,9 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	// event target's invite/proposal token prefix and email. This is how
 	// the review card's "console actions" link lands here pre-filtered.
 	targetFilter := strings.TrimSpace(r.URL.Query().Get("target"))
-	events, moveAuditUnavailable := s.recentAuditEvents(r.Context(), 200)
+	events, moveAuditUnavailable := s.recentAuditEvents(r.Context(), 200, targetFilter)
 	rows := make([]eventRow, 0, len(events))
 	for _, e := range events {
-		if targetFilter != "" &&
-			e.Target.InviteTokenPrefix != targetFilter &&
-			e.Target.Email != targetFilter &&
-			!strings.HasPrefix(e.Target.InviteTokenPrefix, targetFilter) {
-			continue
-		}
 		diff := map[string]interface{}{}
 		if e.Before != nil {
 			diff["before"] = e.Before

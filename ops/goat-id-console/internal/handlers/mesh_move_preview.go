@@ -35,6 +35,21 @@ type meshMovePlan struct {
 	Declaration          *meshMoveDeclaration `json:"declaration,omitempty"`
 }
 
+// The route budget includes authorization and target lookup and stays below
+// the console server's write timeout. Keep a reserve for saving a receipt.
+const (
+	meshMoveRequestBudget = 25 * time.Second
+	meshMoveReceiptBudget = 2 * time.Second
+)
+
+func meshMoveWithin(budget time.Duration, next http.HandlerFunc) http.Handler {
+	timed := http.TimeoutHandler(next, budget, "Move review timed out. Preview the move again.")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		timed.ServeHTTP(w, r)
+	})
+}
+
 const meshMoveQuarantineRefusal = "Use the security quarantine hold and release procedure for this device."
 
 func isMeshQuarantineGroup(group string) bool {
@@ -126,6 +141,10 @@ func (s *Server) movePlannerClient() *meshstate.Client {
 	return &meshstate.Client{MgmtURL: s.movePlannerReadURL(), Token: strings.TrimSpace(s.Cfg.MovePlannerToken)}
 }
 
+func meshMoveSelectableGroup(name string) bool {
+	return strings.TrimSpace(name) != "" && !strings.EqualFold(name, "All") && meshMoveGroupRefusal(name) == ""
+}
+
 func meshMoveGroups(ctx context.Context, client *meshstate.Client) ([]string, error) {
 	groups, err := client.Groups(ctx)
 	if err != nil {
@@ -134,11 +153,10 @@ func meshMoveGroups(ctx context.Context, client *meshstate.Client) ([]string, er
 	var names []string
 	seen := make(map[string]bool, len(groups))
 	for _, group := range groups {
-		key := strings.ToLower(group.Name)
-		if strings.TrimSpace(key) == "" || key == "all" || seen[key] || meshMoveGroupRefusal(group.Name) != "" {
+		if seen[group.Name] || !meshMoveSelectableGroup(group.Name) {
 			continue
 		}
-		seen[key] = true
+		seen[group.Name] = true
 		names = append(names, group.Name)
 	}
 	slices.Sort(names)
@@ -158,6 +176,39 @@ func (s *Server) resolveMeshMoveAccess(ctx context.Context, identity *kratos.Ide
 	}), peersErr
 }
 
+// loadMeshMoveControls keeps planner ownership and group reads independent
+// of the enrollment watcher's Access and hold-release view.
+func (s *Server) loadMeshMoveControls(ctx context.Context, identity *kratos.Identity, user *userDetail) {
+	if !user.CanMovePeer || !user.MovePreviewAvailable {
+		return
+	}
+	client := s.movePlannerClient()
+	view, err := s.resolveMeshMoveAccess(ctx, identity, client)
+	if err != nil {
+		slog.WarnContext(ctx, "could not load move peers", "identity_id", identity.ID, "error", err)
+		return
+	}
+	if !view.MeshAvailable || view.KnownHandlesError != "" || len(view.Peers) == 0 {
+		return
+	}
+	groups, err := meshMoveGroups(ctx, client)
+	if err != nil {
+		slog.WarnContext(ctx, "could not load move destination groups", "identity_id", identity.ID, "error", err)
+	}
+	user.MoveGroups = groups
+	watcherPeers := make(map[string]bool, len(user.Access.Peers))
+	for _, peer := range user.Access.Peers {
+		watcherPeers[peer.ID] = true
+	}
+	user.MovePeers = make(map[string]meshstate.PeerView, len(view.Peers))
+	for _, peer := range view.Peers {
+		user.MovePeers[peer.ID] = peer
+		if !watcherPeers[peer.ID] {
+			user.PlannerOnlyMovePeers = append(user.PlannerOnlyMovePeers, peer)
+		}
+	}
+}
+
 func (s *Server) handleMeshMovePreview(w http.ResponseWriter, r *http.Request) {
 	s.handleMeshMoveReview(w, r, false)
 }
@@ -174,7 +225,7 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 	}
 	peerID, from, to := r.PostForm.Get("peer"), r.PostForm.Get("from"), r.PostForm.Get("to")
 	if peerID == "" || strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" ||
-		strings.EqualFold(from, to) || strings.EqualFold(from, "All") || strings.EqualFold(to, "All") {
+		from == to || strings.EqualFold(from, "All") || strings.EqualFold(to, "All") {
 		http.Error(w, "Select a device and two different mesh groups.", http.StatusBadRequest)
 		return
 	}
@@ -234,8 +285,14 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 		fail("Move preview is unavailable. Contact an administrator.", http.StatusServiceUnavailable)
 		return
 	}
+	workCtx := r.Context()
+	if deadline, ok := workCtx.Deadline(); ok {
+		var cancel context.CancelFunc
+		workCtx, cancel = context.WithDeadline(workCtx, deadline.Add(-meshMoveReceiptBudget))
+		defer cancel()
+	}
 	client := s.movePlannerClient()
-	access, lookupErr := s.resolveMeshMoveAccess(r.Context(), identity, client)
+	access, lookupErr := s.resolveMeshMoveAccess(workCtx, identity, client)
 	if access.HandleError != "" {
 		fail("Could not verify the device and available groups. Refresh the page and retry.", http.StatusServiceUnavailable)
 		return
@@ -258,7 +315,7 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 		fail(refusal, http.StatusUnprocessableEntity)
 		return
 	}
-	groups, lookupErr := meshMoveGroups(r.Context(), client)
+	groups, lookupErr := meshMoveGroups(workCtx, client)
 	if lookupErr != nil {
 		failPlanner(moveReadFailure(lookupErr))
 		return
@@ -289,9 +346,9 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 	var plan meshMovePlan
 	var failure *meshMovePreviewFailure
 	if authority == authorityEnforce {
-		plan, failure = s.prepareMeshMoveDeclaration(r, binding)
+		plan, failure = s.prepareMeshMoveDeclaration(r.WithContext(workCtx), binding)
 	} else {
-		plan, failure = s.planMeshMove(r.Context(), access.Site, peerID, from, to, nil)
+		plan, failure = s.planMeshMove(workCtx, access.Site, peerID, from, to, nil)
 	}
 	if failure != nil {
 		failPlanner(failure)

@@ -205,8 +205,9 @@ pub fn plan_membership(
             unmanaged,
             note: String::new(),
         };
-        // An independently declared hold on a uniquely identified peer
-        // still applies when an old name elsewhere names the same ID.
+        // An independently declared hold or a change that only removes
+        // current access can proceed on a uniquely identified peer even
+        // when a stale entry elsewhere points to the same ID.
         let containment = match &form {
             Some(EntryForm::Hold) => managed(&quarantined),
             Some(EntryForm::Exact(groups)) if !groups.is_empty() => groups.iter().all(|group| {
@@ -215,10 +216,14 @@ pub fn plan_membership(
             }),
             _ => false,
         };
-        let valid_hold =
-            containment && names.get(p.name.as_str()).copied().flatten() == Some(p.id.as_str());
+        let removes_only = entry.is_some()
+            && desired
+                .as_ref()
+                .is_some_and(|groups| groups.is_subset(&current));
+        let safe_independent_change = (containment || removes_only)
+            && names.get(p.name.as_str()).copied().flatten() == Some(p.id.as_str());
         if blocked_names.contains(p.name.as_str())
-            || (blocked_ids.contains(p.id.as_str()) && !valid_hold)
+            || (blocked_ids.contains(p.id.as_str()) && !safe_independent_change)
         {
             row.status = Status::Blocked;
             row.note = "refused: declared peer name and ID do not identify one live peer".into();
@@ -646,5 +651,47 @@ mod tests {
             assert_eq!(independently_held.status, Status::Drift);
             assert_eq!(independently_held.remove, ["ZAGROS-DEV-DEVELOPER"]);
         }
+    }
+    #[test]
+    fn stale_binding_allows_only_effective_removals_under_an_independent_name() {
+        let declaration = decl(
+            "enforce",
+            "\n  - peer: old-name\n    peer_id: peer-a\n    exact: [ZAGROS-DEV-DEVELOPER]\n    owner: operator\n    reason: move\n  - peer: current-name\n    absent: [ZAGROS-DEV-DEVELOPER]\n    owner: operator\n    reason: remove",
+        );
+        let peers = [
+            peer(
+                "peer-a",
+                "current-name",
+                &["ZAGROS-DEV-DEVELOPER", "ZAGROS-DEV-OBSERVER"],
+            ),
+            peer("peer-b", "old-name", &["ZAGROS-DEV-DEVELOPER"]),
+        ];
+        let baseline = |groups: &[&str]| BTreeMap::from([("peer-a".into(), key(groups))]);
+        let groups = all_groups();
+        let result = plan_membership(
+            &declaration,
+            P,
+            &[],
+            &peers,
+            &baseline(&["ZAGROS-DEV-DEVELOPER", "ZAGROS-DEV-OBSERVER"]),
+            &groups,
+        )
+        .unwrap();
+        assert_eq!(row(&result, "old-name").status, Status::Blocked);
+        let removed = row(&result, "current-name");
+        assert_eq!(removed.status, Status::Drift);
+        assert_eq!(removed.remove, ["ZAGROS-DEV-DEVELOPER"]);
+        assert!(removed.add.is_empty());
+
+        let with_addition = plan_membership(
+            &declaration,
+            P,
+            &[],
+            &peers,
+            &baseline(&["ZAGROS-DEV-P2P"]),
+            &groups,
+        )
+        .unwrap();
+        assert_eq!(row(&with_addition, "current-name").status, Status::Blocked);
     }
 }

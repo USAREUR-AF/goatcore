@@ -17,12 +17,14 @@ import (
 // visible while the administrator is choosing a move.
 func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		token  string
+		name        string
+		status      int
+		token       string
+		watcherDown bool
 	}{
 		{name: "empty group list", status: http.StatusOK, token: "fixture-planner"},
 		{name: "group lookup fails", status: http.StatusBadGateway, token: "fixture-planner"},
+		{name: "watcher unavailable", status: http.StatusOK, token: "fixture-planner", watcherDown: true},
 		{name: "planner not configured"},
 		{name: "planner shares watcher token", token: "fixture-watcher"},
 	} {
@@ -59,6 +61,10 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/api/peers":
+					if tc.watcherDown && r.Header.Get("Authorization") == "Token fixture-watcher" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
 					_, _ = w.Write([]byte(`[{"id":"p-move","name":"` + peerName + `","groups":[{"id":"g-dev","name":"ZAGROS-DEVELOPER"},{"name":"ZAGROS-SHARED  ACCESS"}]}]`))
 				case "/api/setup-keys":
 					_, _ = w.Write([]byte(`[]`))
@@ -72,7 +78,11 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 						return
 					}
 					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(`[]`))
+					if tc.watcherDown {
+						_, _ = w.Write([]byte(`[{"name":"ZAGROS-OBSERVER"},{"name":"zagros-observer"}]`))
+					} else {
+						_, _ = w.Write([]byte(`[]`))
+					}
 				default:
 					http.NotFound(w, r)
 				}
@@ -91,6 +101,10 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 			}
 			wantLookups := int32(1)
 			wantCopy := []string{peerName, "ZAGROS-DEVELOPER", "No destination groups are available.", `data-move-preview disabled`, `value="ZAGROS-SHARED  ACCESS"`}
+			if tc.watcherDown {
+				wantCopy = []string{"Peer list unavailable", "Devices available to move", peerName,
+					`data-move-preview-url`, `>ZAGROS-OBSERVER</li>`, `>zagros-observer</li>`}
+			}
 			if tc.status == 0 {
 				wantLookups = 0
 				wantCopy = []string{peerName, "Move preview is currently unavailable."}
@@ -107,8 +121,8 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 					t.Errorf("user detail is missing %q", want)
 				}
 			}
-			if strings.Contains(body, `aria-autocomplete="list"`) {
-				t.Error("user detail offers destination selection without a group list")
+			if strings.Contains(body, `aria-autocomplete="list"`) != tc.watcherDown {
+				t.Error("destination selection does not match planner group availability")
 			}
 		})
 	}

@@ -187,9 +187,9 @@ def taxonomy_scopes(path: Path = TAXONOMY) -> dict[str, tuple[str, set[str]]]:
 # ---- reading -----------------------------------------------------------------
 
 
-def load(path: Path) -> dict:
+def load(path: Path, *, text: str | None = None) -> dict:
     try:
-        doc = yaml.safe_load(Path(path).read_text())
+        doc = yaml.safe_load(Path(path).read_text() if text is None else text)
     except (OSError, yaml.YAMLError) as exc:
         raise SourceError(f"cannot read {path}: {exc}") from exc
     if doc is None:
@@ -1015,7 +1015,12 @@ def upsert_entry(path: Path, entry: dict) -> str:
     lines = text.split("\n")
     for peer, start, end in _blocks(lines):
         if peer == entry["peer"]:
-            previous = yaml.safe_load("\n".join(lines[start:end]))[0]
+            # Aliases in an entry can reference anchors defined elsewhere in
+            # the fragment. Parse its existing contents before splicing lines.
+            entries = load(path, text=text).get("entries") or []
+            previous = next((row for row in entries if isinstance(row, dict) and row.get("peer") == peer), None)
+            if previous is None:
+                raise SourceError(f"{path}: entry block for {peer} has no matching parsed entry")
             if "peer_id" in previous:
                 if entry.get("peer_id", previous["peer_id"]) != previous["peer_id"]:
                     raise SourceError(f"{path}: {peer} is already bound to a different peer ID")

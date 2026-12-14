@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Browser coverage for the Move Group entry point on the user detail page.
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test, expect, type Page } from "@playwright/test";
 import { CONSOLE_URL, CONSOLE_API_KEY, GOVERNED_CONSOLE_URL, IDENTITY_URL } from "../playwright.config";
 
@@ -496,6 +497,16 @@ test("governed preview shows effective changes and confirmation saves a read-onl
     await dialog.getByRole("combobox", { name: "To group" }).fill(group);
     await dialog.getByRole("listbox").getByRole("option", { name: group, exact: true }).click();
   };
+  const profile = process.env.MOVE_PLANNER_PROFILE_DIR!;
+  const scope = fileURLToPath(new URL("../fixtures/membership-governed", import.meta.url));
+  const reason = "Reviewed membership change";
+  const prepared = JSON.parse(execFileSync(process.env.MOVE_PLANNER_GOAT_BIN!, [
+    "--profile-dir=" + profile, "--context=zagros-dev", "admin", "members", "move",
+    "--env=zagros-dev", "--planes=mesh", "--json", "--mgmt-url=" + IDENTITY_URL + "/zagros-dev",
+    "--peer-id=d3e4f5a60718293b4c5d6e7f", "--from=ZAGROS-DEV-MONITOR", "--to=ZAGROS-DEV-DEVELOPER",
+    "--prepare-declaration=" + scope, "--owner=fixture-operator", "--reason=" + reason,
+  ], { cwd: profile, env: { GOAT_NB_API_TOKEN: "e2e-planner-token", NO_COLOR: "1" }, encoding: "utf8" }));
+  expect(prepared.declaration.yaml).toContain(`reason: ${JSON.stringify(reason)}`);
   await destination("ZAGROS-DEV-DEVELOPER");
   const [review] = await Promise.all([
     page.waitForResponse(response => response.url().includes("/mesh-move/preview")),

@@ -69,7 +69,7 @@ func TestMeshMovePreview(t *testing.T) {
 		case "/api/setup-keys":
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/groups":
-			_, _ = w.Write([]byte(`[{"name":"All"},{"name":"ZAGROS-DEVELOPER"},{"name":"ZAGROS-OBSERVER"},{"name":"ZAGROS-P2P"},{"name":"ZAGROS-INFRA"},{"name":"ZAGROS-QUARANTINED"}]`))
+			_, _ = w.Write([]byte(`[{"name":"All"},{"name":"ZAGROS-DEVELOPER"},{"name":"ZAGROS-OBSERVER"},{"name":"zagros-observer"},{"name":"ZAGROS-P2P"},{"name":"ZAGROS-INFRA"},{"name":"ZAGROS-QUARANTINED"}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -88,6 +88,9 @@ func TestMeshMovePreview(t *testing.T) {
 		{"already there", "PLATFORM-ADMIN", s.csrfNonce, "p-done", from, to,
 			`printf '%s' '{"from_group":"ZAGROS-DEVELOPER","to_group":"ZAGROS-OBSERVER","movers":[],"already_at_destination":1}'`,
 			`"already_at_destination":1`, 200, true},
+		{"case-distinct groups", "PLATFORM-ADMIN", s.csrfNonce, "p-done", to, "zagros-observer",
+			`printf '%s' '{"from_group":"ZAGROS-OBSERVER","to_group":"zagros-observer","movers":[{"peer_id":"p-done","name":"Fixture phone","other_groups":[]}],"already_at_destination":0}'`,
+			`"to_group":"zagros-observer"`, 200, true},
 		{"IAM admin can preview", "IAM-ADMIN", s.csrfNonce, peer, from, to, good, `"peer_id":"p-preview"`, 200, true},
 		{"console access required", "NETBIRD-ADMIN", s.csrfNonce, peer, from, to, "", "no group with admin access", 403, false},
 		{"missing CSRF", "PLATFORM-ADMIN", "", peer, from, to, "", "CSRF token mismatch", 400, false},
@@ -721,5 +724,24 @@ func TestClassifyMeshMovePlannerError(t *testing.T) {
 				t.Fatalf("classification = %s (%d), want %s (%d)", got.reason, got.status, tc.reason, tc.status)
 			}
 		})
+	}
+}
+
+func TestMeshMoveRouteDeadline(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	handler := meshMoveWithin(25*time.Millisecond, func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(stopped)
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil))
+	<-started
+	<-stopped
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(response.Body.String(), "timed out") {
+		t.Fatalf("deadline returned status %d, headers %v, body %q", response.Code, response.Header(), response.Body)
 	}
 }

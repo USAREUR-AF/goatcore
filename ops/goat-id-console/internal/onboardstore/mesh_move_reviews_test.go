@@ -94,7 +94,7 @@ func TestMeshMoveReviewsConcurrentReplayAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	events, err := reopened.RecentMeshMoveAudit(ctx, 10)
+	events, err := reopened.RecentMeshMoveAudit(ctx, 10, "")
 	if err != nil || len(events) != 1 {
 		t.Fatalf("want one durable audit event after expiry: %+v, %v", events, err)
 	}
@@ -129,8 +129,35 @@ func TestMeshMoveReviewAuditFailureRollsBackResult(t *testing.T) {
 	if _, created, err := s.SaveMeshMoveReview(ctx, row, event); !created || err != nil {
 		t.Fatalf("retry could not save review and audit: created=%v, err=%v", created, err)
 	}
-	events, err := s.RecentMeshMoveAudit(ctx, 10)
+	events, err := s.RecentMeshMoveAudit(ctx, 10, "")
 	if err != nil || len(events) != 1 || events[0].Result != "error" {
 		t.Fatalf("want the failed preparation's durable audit record: %+v, %v", events, err)
+	}
+}
+
+func TestRecentMeshMoveAuditFiltersBeforeLimit(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	for i, target := range []audit.Target{
+		{Email: "older@example.test", InviteTokenPrefix: "invite_a%bc"},
+		{Email: "newer@example.test"},
+	} {
+		at := now.Add(time.Duration(i) * time.Second)
+		row := MeshMoveReview{ID: fmt.Sprintf("move-%d", i), SavedAt: at, ExpiresAt: at.Add(time.Hour)}
+		_, created, err := s.SaveMeshMoveReview(ctx, row, audit.Event{Target: target})
+		if err != nil || !created {
+			t.Fatalf("save fixture %d: created=%v, err=%v", i, created, err)
+		}
+	}
+	for _, tc := range []struct{ filter, email string }{
+		{"", "newer@example.test"},
+		{"older@example.test", "older@example.test"},
+		{"invite_a%", "older@example.test"},
+	} {
+		events, err := s.RecentMeshMoveAudit(ctx, 1, tc.filter)
+		if err != nil || len(events) != 1 || events[0].Target.Email != tc.email {
+			t.Fatalf("filter %q: events=%+v, err=%v", tc.filter, events, err)
+		}
 	}
 }

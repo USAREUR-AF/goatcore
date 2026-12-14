@@ -143,7 +143,9 @@ long as their receipts.
   `id_admin_console_move_planner_sha256` to the digest from the verified
   release. Install the binary in a root-controlled path, owned by root, with
   group and world write access disabled. Leave the Ansible flag off to disable the
-  planner. The standard console image ships without the executable.
+  planner. The standard console image supplies the glibc loader and libraries
+  for the published Linux `goat` binary through its `runtime-cc` base. Mount
+  the release binary for the console's architecture.
 - Set `NOTIFY_GOATNET` for the target NetBird instance and
   `MOVE_PLANNER_NB_TOKEN` to a dedicated planner credential from the deployment
   secret store. Keep operator-side references and resolve them at deploy

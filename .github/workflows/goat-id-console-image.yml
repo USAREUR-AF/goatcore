@@ -111,6 +111,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the image
         run: docker build -t goat-id-console:probe ops/goat-id-console
+      - name: Check the runtime can load a host glibc executable
+        run: |
+          docker run --rm --network none \
+            --mount type=bind,source=/usr/bin/true,target=/usr/local/bin/planner-probe,readonly \
+            --entrypoint /usr/local/bin/planner-probe goat-id-console:probe
       - name: Probe the module, the mTLS listener and its key-exchange group
         run: bash ops/goat-id-console/tests/fips-probe.sh goat-id-console:probe
 

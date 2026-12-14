@@ -115,10 +115,12 @@ func (s *Store) SaveMeshMoveReview(ctx context.Context, row MeshMoveReview, even
 	return stored, err == nil, err
 }
 
-func (s *Store) RecentMeshMoveAudit(ctx context.Context, limit int) ([]audit.Event, error) {
+func (s *Store) RecentMeshMoveAudit(ctx context.Context, limit int, target string) ([]audit.Event, error) {
 	var payloads []string
 	err := s.db.SelectContext(ctx, &payloads, `SELECT event_json::text FROM mesh_move_review_audit
-		ORDER BY recorded_at DESC, operation_id DESC LIMIT $1`, limit)
+		WHERE $2 = '' OR event_json->'target'->>'email' = $2
+			OR starts_with(event_json->'target'->>'invite_token_prefix', $2)
+		ORDER BY recorded_at DESC, operation_id DESC LIMIT $1`, limit, target)
 	if err != nil {
 		return nil, err
 	}

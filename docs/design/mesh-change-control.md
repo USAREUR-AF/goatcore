@@ -244,8 +244,9 @@ The warrant planner requires the name to identify exactly one live peer with
 that ID. If the name is ambiguous or its ID differs, the planner reports a
 blocked change. If the name is absent, the planner reports the missing name.
 A stale binding blocks ordinary reconciliation for the conflicting name and
-ID. A separately declared quarantine or dormancy hold can still apply when
-the current name identifies a unique peer and satisfies its own binding, if
+ID. A separately declared quarantine or dormancy hold, or a declaration whose
+effective changes only remove current access, can still apply when the
+current name identifies a unique peer and satisfies its own binding, if
 present. Entries that omit `peer_id` retain name-based matching. Adding,
 changing or dropping a binding requires widening review.
 
@@ -433,9 +434,12 @@ On a governed scope each of these writes or prints the entry instead:
 
 Move Group is available on authoritative tenant identity records. The
 preview and confirm routes check the realm before resolving peer ownership
-through onboarding records. Enforced previews show the effective change.
-Only a fresh confirmation returns copyable YAML. The identity page shows
-saved receipts and failures by operation ID for seven days.
+through onboarding records. Both routes have a shared request budget for
+authorization, planning and response preparation. Enforced previews show the
+effective change. Only a fresh confirmation returns copyable YAML. The
+identity page shows saved receipts and failures by operation ID for seven
+days. The target-specific audit view filters retained move records before
+applying its result limit.
 
 For report-only and explicitly ungoverned scopes, Move Group confirmation
 provides a copyable, mesh-only CLI command scoped to the reviewed peer and
@@ -454,10 +458,11 @@ Move Group also excludes `PLATFORM-ADMIN`, `BREAKGLASS`, and `EXTERNAL-INFRA`
 transitions in both the selection and the effective warrant plan. Those
 changes go through their dedicated workflows.
 Move Group validates ownership through onboarding and reads NetBird peers
-and groups with `MOVE_PLANNER_NB_TOKEN` on the HTTPS read-only management
-route. The enrollment watcher keeps its own endpoint and credential. A missing
-planner token or reuse of the enrollment watcher’s token disables the planner. The governed operator CLI creates the hold via
-`--strip-others`.
+and groups with `MOVE_PLANNER_NB_TOKEN` on the HTTPS read-only management route.
+An unavailable enrollment watcher leaves planner-owned devices available
+for Move Group. Access and hold release continue to use watcher data. A
+missing planner token or reuse of the enrollment watcher's token disables
+the planner. The governed operator CLI creates the hold via `--strip-others`.
 
 Quarantine is a `hold: quarantine` entry; release is reverting the commit that
 added it. A peer has one entry, so a hold replaces any `grant`/`absent`/`exact`
