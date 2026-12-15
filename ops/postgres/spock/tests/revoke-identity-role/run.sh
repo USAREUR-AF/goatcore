@@ -182,8 +182,11 @@ fi
 
 echo "== goat_identity_reissue and an owner edit racing it"
 # Two sessions: one holds its transaction open, after its first statement, until
-# the other waits on a lock, then commits (hold_until_waiting). The identities
-# table here gains metadata_admin, the owner-held field, for these cases.
+# the other waits on a lock, then commits (hold_until_waiting). Each case passes
+# only when both waits were seen: the holder fails and rolls back if no session
+# waited on its lock within 20 s, and until_holding fails if the holder did not
+# reach its wait within 10 s. The identities table here gains metadata_admin,
+# the owner-held field, for these cases.
 q "ALTER TABLE identities ADD COLUMN IF NOT EXISTS metadata_admin jsonb;
    CREATE TABLE IF NOT EXISTS identity_verifiable_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);
    CREATE TABLE IF NOT EXISTS identity_recovery_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);"
@@ -194,9 +197,12 @@ hold_until_waiting() { # hold_until_waiting <tag> <first statement> <what the wa
     DO \$\$ /* $1 */ BEGIN
       FOR i IN 1..400 LOOP
         PERFORM pg_stat_clear_snapshot();
-        EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%$3%');
+        IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%$3%') THEN
+          RETURN;
+        END IF;
         PERFORM pg_sleep(0.05);
       END LOOP;
+      RAISE EXCEPTION 'unit: no session waited on the lock';
     END \$\$;
     COMMIT;" >/dev/null
 }
@@ -206,6 +212,11 @@ until_holding() { # until_holding <tag>   wait until hold_until_waiting <tag> ha
                AND pid <> pg_backend_pid();")" == 1 ]] && return
     sleep 0.1
   done
+  echo "FAIL  $1: the holding session did not reach its wait"; fail=1
+}
+held() { # held <pid> <tag>   the holding session's end: it saw the other session wait on its lock
+  if wait "$1"; then echo "ok    $2: the other session waited on the lock"
+  else echo "FAIL  $2: no session waited on the lock"; fail=1; fi
 }
 RID=66666666-6666-4666-8666-666666666666
 row() { q "SELECT (traits->>'name') || ' ' || (metadata_admin->>'note') FROM identities WHERE id = '$RID';"; }
@@ -220,7 +231,7 @@ hold_until_waiting unit-edit-first \
 EDIT_PID=$!
 until_holding unit-edit-first
 expect "re-issue during an edit in progress" "$(q "SELECT goat_identity_reissue('$RID');")" 1
-wait "$EDIT_PID"
+held "$EDIT_PID" unit-edit-first
 expect "the edit in progress survives the re-issue" "$(row)" "edited edited"
 
 # An owner edit that starts while the re-issue holds the lock: it waits, then
@@ -232,7 +243,7 @@ until_holding unit-reissue-first
 expect "an edit started during the re-issue updates" \
   "$(q "WITH u AS (UPDATE identities /* unit-late-edit */ SET metadata_admin = '{\"note\": \"late\"}' WHERE id = '$RID' RETURNING 1)
         SELECT count(*) || ' row(s)' FROM u;")" "0 row(s)"
-wait "$REISSUE_PID"
+held "$REISSUE_PID" unit-reissue-first
 expect "after the re-issue the row is the re-issued one" "$(row)" "edited edited"
 
 echo "== reapplying kratos.sql keeps the grants"
