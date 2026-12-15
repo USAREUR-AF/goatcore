@@ -28,9 +28,20 @@ set -euo pipefail
 state_dir="${FRONTDOOR_RESUBNET_STATE_DIR:-/var/lib/goat/frontdoor-resubnet}"
 mkdir -p "$state_dir"
 
-# The ID of network $1, or nothing when the host does not hold it.
+# The ID of network $1, or nothing when Docker reports the host does not hold
+# it. Any other failure to read it returns 1: every caller ends the script on
+# that, since it runs in $(...) where set -e does not reach.
 net_id() {
-    docker network inspect "$1" --format '{{.Id}}' 2>/dev/null || true
+    local out
+    if out=$(docker network inspect "$1" --format '{{.Id}}' 2>&1); then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    if printf '%s\n' "$out" | grep -qiE 'no such (network|object)|network .* not found'; then
+        return 0
+    fi
+    echo "frontdoor-networks-resubnet: cannot read network $1: $out" >&2
+    return 1
 }
 
 # True when container $1 exists, false when Docker reports it does not; any
@@ -58,7 +69,7 @@ entry_id() {
 # True when container $2 is attached to network $1 as it exists now (running or stopped).
 attached() {
     local id e
-    id=$(net_id "$1")
+    id=$(net_id "$1") || exit 1
     [[ -n "$id" ]] || return 1
     e=$(entry_id "$1" "$2")
     [[ "$e" == "$id" || -z "$e" ]]
@@ -89,7 +100,7 @@ record() {
 
 # Bring network $1 to what its record says, from whatever step was reached.
 apply() {
-    local net="$1" file="$state_dir/$1" want="" internal="" cur kind rest c
+    local net="$1" file="$state_dir/$1" want="" internal="" cur kind rest c id
     local -a labels=() members=() args=() a=()
     while read -r kind rest; do
         case "$kind" in
@@ -101,7 +112,8 @@ apply() {
     done <"$file"
     [[ -n "$want" && -n "$internal" ]] || { echo "frontdoor-networks-resubnet: record $file is incomplete" >&2; exit 1; }
 
-    if [[ -n "$(net_id "$net")" ]]; then
+    id=$(net_id "$net") || exit 1
+    if [[ -n "$id" ]]; then
         cur=$(docker network inspect "$net" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
         if [[ "$cur" != "$want" ]]; then
             for rest in "${members[@]}"; do
@@ -113,7 +125,8 @@ apply() {
             docker network rm "$net" >/dev/null
         fi
     fi
-    if [[ -z "$(net_id "$net")" ]]; then
+    id=$(net_id "$net") || exit 1
+    if [[ -z "$id" ]]; then
         args=(--driver bridge --subnet "$want" "${labels[@]}")
         [[ "$internal" == true ]] && args+=(--internal)
         docker network create "${args[@]}" "$net" >/dev/null
@@ -138,7 +151,8 @@ while (( $# )); do
     net="$1" want="$2" internal="$3"
     shift 3
     if [[ ! -f "$state_dir/$net" ]]; then
-        [[ -n "$(net_id "$net")" ]] || continue
+        id=$(net_id "$net") || exit 1
+        [[ -n "$id" ]] || continue
         cur=$(docker network inspect "$net" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
         [[ "$cur" == "$want" ]] && continue
         record "$net" "$want" "$internal"
