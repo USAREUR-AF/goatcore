@@ -153,3 +153,32 @@ for (const [what, env, msg] of [
     assert.match(r.stderr, msg)
   })
 }
+
+test("a new SVID whose key is not written yet is held back: the last matching pair is presented", async () => {
+  const s = await server("kratos")
+  const port = s.address().port
+  const code = `
+    const https = require("https"), fs = require("fs")
+    const get = () => new Promise((ok) => https.get({ host: "127.0.0.1", port: ${port}, path: "/" }, (r) => {
+      let b = ""; r.on("data", (c) => (b += c)); r.on("end", () => ok(b))
+    }).on("error", (e) => ok("ERR " + e.message)))
+    const put = (src, dst) => {
+      fs.copyFileSync(${JSON.stringify(D)} + "/" + src, ${JSON.stringify(SVID)} + "/" + dst + ".tmp")
+      fs.renameSync(${JSON.stringify(SVID)} + "/" + dst + ".tmp", ${JSON.stringify(SVID)} + "/" + dst)
+    }
+    ;(async () => {
+      console.log(await get())
+      put("ui2.crt", "svid.pem")
+      console.log(await get())
+      put("ui2.key", "svid-key.pem")
+      console.log(await get())
+    })()`
+  const r = await run(["--require", path.join(D, "preload.js"), "-e", code], envFor(port))
+  s.close()
+  placeSvid("ui")
+  const lines = r.stdout.trim().split("\n")
+  assert.match(lines[0], /^client=spiffe:\/\/example\.org\/selfservice-ui proto/, r.stdout + r.stderr)
+  assert.match(lines[1], /^client=spiffe:\/\/example\.org\/selfservice-ui proto/, r.stdout + r.stderr)
+  assert.match(lines[2], /^client=spiffe:\/\/example\.org\/selfservice-ui-rotated proto/, r.stdout + r.stderr)
+  assert.match(r.stderr, /do not match yet/, r.stderr)
+})

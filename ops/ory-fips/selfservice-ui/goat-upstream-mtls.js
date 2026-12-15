@@ -18,7 +18,10 @@
 //
 // The three files are read again at the next connection after their
 // modification time or size changes, so a rotated SVID or bundle needs no
-// restart. Every other host keeps Node's default behaviour.
+// restart. spiffe-helper writes the certificate and the key one after the
+// other, so a new certificate is presented only once the key file holds its
+// key; until then the last certificate and key that match are presented.
+// Every other host keeps Node's default behaviour.
 //
 //   GOAT_TLS_UPSTREAM_SPIFFE_IDS  comma-separated host:port=SPIFFE ID, for example
 //                                 kratos:4433=spiffe://example.org/kratos
@@ -142,10 +145,34 @@ function install(env) {
   const cert = new Watched(env.GOAT_TLS_UPSTREAM_CERT_FILE)
   const key = new Watched(env.GOAT_TLS_UPSTREAM_KEY_FILE)
   const ca = new Watched(env.GOAT_TLS_UPSTREAM_CA_FILE)
+  let pair
   try {
-    tls.createSecureContext({ cert: cert.get(), key: key.get(), ca: ca.get() })
+    pair = { cert: cert.get(), key: key.get() }
+    tls.createSecureContext({ cert: pair.cert, key: pair.key, ca: ca.get() })
   } catch (err) {
     refuse(`the SVID, key or bundle cannot be used: ${err.message}`)
+  }
+  // The certificate and key to present: a newly read pair replaces the last
+  // one only if the key belongs to the certificate.
+  let mismatchWarned = false
+  const currentPair = () => {
+    const c = cert.get()
+    const k = key.get()
+    if (c === pair.cert && k === pair.key) return pair
+    try {
+      tls.createSecureContext({ cert: c, key: k })
+    } catch (err) {
+      if (!mismatchWarned) {
+        process.stderr.write(
+          `goat upstream mTLS: the new SVID and key do not match yet (${err.message}); presenting the last matching pair\n`,
+        )
+        mismatchWarned = true
+      }
+      return pair
+    }
+    pair = { cert: c, key: k }
+    mismatchWarned = false
+    return pair
   }
   const debug = (env.GOAT_TLS_UPSTREAM_DEBUG || "") === "1"
 
@@ -154,9 +181,10 @@ function install(env) {
       const host = String(options.host || options.hostname || "").toLowerCase()
       const want = ids.get(`${host}:${options.port || 443}`)
       if (!want) return super.createConnection(options, cb)
+      const { cert: c, key: k } = currentPair()
       const opts = Object.assign({}, options, {
-        cert: cert.get(),
-        key: key.get(),
+        cert: c,
+        key: k,
         ca: ca.get(),
         rejectUnauthorized: true,
         minVersion: "TLSv1.3",
