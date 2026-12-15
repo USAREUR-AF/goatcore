@@ -1162,8 +1162,12 @@ twice.
   now asserts that view (#3256); its only failure under `skew` is the clock-ordered
   resolution row. Nothing corrects the column itself; doing so is a change of its own. In `netbird-x6-role-demote-at-a-login-at-b` B's login is not
   kept; `portal-c1-schema-same-version-both-sides` keeps A's bytes; and
-  `kratos-c3-deactivate-at-a-edit-at-b` leaves `kratos.identities` different between the
-  sites. No class issued anything to two subjects. Built: the partition-revoke suite
+  `kratos-c3-deactivate-at-a-edit-at-b` left `kratos.identities` different between the
+  sites: site A's deactivation through the ledger rewrote only A's own row, so the owner B
+  never re-issued it. The owner now re-issues such an identity (`goat_owner_receive_revoke`,
+  hub-authority/kratos.sql, built); measured under `skew` at that change, the sites are
+  equal 3 s after the heal and the scenario's only failure is A's `keep_local` resolution
+  row, the clock-ordered class above. No class issued anything to two subjects. Built: the partition-revoke suite
   under the same faults (ADR 1322 decision 5, step 2). `partition-revoke/run.sh` takes
   `REVOKE_FAULT` (`none`, `loss`, `skew`, `kill`, from `lib/faults.sh`): `loss` from the
   seed until after the heal, `skew` on site B's database from the start, `kill` of site B's
