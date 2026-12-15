@@ -269,4 +269,51 @@ test.describe("a format field error follows the selected format", () => {
     await expect(form.getByText(xmlMessage)).toHaveCount(0);
     await expect(xmlName).not.toHaveAttribute("aria-invalid");
   });
+
+  test("an answer that arrives after a field was corrected keeps only the errors for unchanged fields", async ({ page }) => {
+    await page.route("**/api/orgs", (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ vendors: [{ prefix: "zagros", approved: true }] }),
+      }),
+    );
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    const keyMessage = "The key must start with the org prefix.";
+    await page.route("**/api/orgs/*/topics", async (route: Route, req: Request) => {
+      if (req.method() !== "POST") {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ topics: [] }) });
+      }
+      await answered;
+      return route.fulfill({
+        status: 400,
+        headers: xmlFailure.headers,
+        body: JSON.stringify({
+          ...xmlFailure.body,
+          field_errors: [
+            { field: "key_pattern", code: "invalid", message: keyMessage },
+            ...xmlFailure.body.field_errors!,
+          ],
+        }),
+      });
+    });
+    await openForm(page);
+    const form = page.locator("#create-topic-form");
+    const xmlName = form.locator("#t-format-elname");
+    const keyInput = form.locator("#t-key");
+    await keyInput.fill(KEY);
+    await form.locator("#t-format").selectOption("xml:");
+    await xmlName.fill("a".repeat(29));
+    await form.getByRole("button", { name: "Register topic" }).click();
+    await expect(page.locator("#topic-create-result")).toContainText("Registering...");
+    await xmlName.fill("Root");
+    answer();
+    await expect(page.locator("#topic-create-result")).toContainText("API code: validate");
+    await expect(keyInput).toHaveAttribute("aria-invalid", "true");
+    await expect(keyInput).toHaveAccessibleDescription(keyMessage);
+    await expect(form.getByText(xmlMessage)).toHaveCount(0);
+    await expect(xmlName).not.toHaveAttribute("aria-invalid");
+    await expect(keyInput).toBeFocused();
+  });
 });

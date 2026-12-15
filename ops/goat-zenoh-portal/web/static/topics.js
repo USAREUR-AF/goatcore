@@ -177,10 +177,19 @@ function clearTopicFieldErrors(form, controls) {
   }
 }
 
-// `chosen` is the format selected when the form was submitted: a "format"
-// error is not shown when another format is selected by the time it arrives.
-function showTopicCreateError(form, out, error, key, format, chosen) {
-  const formatChanged = document.getElementById("t-format").value !== chosen;
+// The controls whose submitted values a field error can refer to.
+const TOPIC_FIELD_CONTROLS = ["t-key", "t-format", "t-format-msgname", "t-format-elname", "t-schema-ref", "t-desc"];
+
+// The value of each of TOPIC_FIELD_CONTROLS, read when the form is submitted.
+function topicFieldValues() {
+  return new Map(TOPIC_FIELD_CONTROLS.map((id) => [id, document.getElementById(id)?.value]));
+}
+
+// `submitted` holds the field values sent (topicFieldValues at submit). An
+// error for a field whose control, or for "format" the selected format, has
+// changed since then is not shown: it refers to a value no longer entered.
+function showTopicCreateError(form, out, error, key, format, submitted) {
+  const changed = (id) => document.getElementById(id)?.value !== submitted.get(id);
   const fields = new Map([
     ["key_pattern", "t-key"],
     ["format", format.startsWith("protobuf:") ? "t-format-msgname"
@@ -216,8 +225,9 @@ function showTopicCreateError(form, out, error, key, format, chosen) {
   }
   let firstInvalid;
   for (const violation of error.fieldErrors || []) {
-    if (violation.field === "format" && formatChanged) continue;
     const controlId = fields.get(violation.field);
+    if (violation.field === "format" && changed("t-format")) continue;
+    if (controlId && changed(controlId)) continue;
     const input = controlId && document.getElementById(controlId);
     if (!input || input.form !== form) {
       lines.push(`${violation.field}: ${violation.message}`);
@@ -266,8 +276,8 @@ async function createTopic(e) {
   // gate, but it isn't deployed everywhere yet, and a bad message name
   // here lands the topic in the F-162 state where panoscope/the viewer
   // can't decode anything.
+  const submitted = topicFieldValues();
   let format = document.getElementById("t-format").value;
-  const chosen = format;
   if (format.startsWith("protobuf:")) {
     const msg = document.getElementById("t-format-msgname").value.trim();
     if (!msg || msg === "MyMessage") {
@@ -307,7 +317,7 @@ async function createTopic(e) {
     out.textContent = JSON.stringify(resp, null, 2);
     await refreshTopics();
   } catch (err) {
-    showTopicCreateError(form, out, err, key, format, chosen);
+    showTopicCreateError(form, out, err, key, format, submitted);
   } finally {
     submit.disabled = false;
   }

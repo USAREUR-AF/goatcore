@@ -544,7 +544,7 @@ fn map_topic_create_err(
                 let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
                 let _ = write!(
                     hint,
-                    "\n  command: goat --profile-dir {} --context {} topic show -- {}",
+                    "\n  command: goat --profile-dir={} --context={} topic show -- {}",
                     sq(&profile.dir.to_string_lossy()),
                     sq(&profile.context),
                     sq(key)

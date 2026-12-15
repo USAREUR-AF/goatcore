@@ -963,10 +963,11 @@ func (r *Registry) CreateTopic(ctx context.Context, t *Topic) (int64, error) {
 }
 
 // IsTopicActive checks the exact registered key on the writer, so a conflict
-// can distinguish an active row from a retired row despite replica lag.
+// can distinguish an active row from a retired row despite replica lag. It
+// reads under the registry's read deadline (reader uses the same r.db).
 func (r *Registry) IsTopicActive(ctx context.Context, vendor, key string) (bool, error) {
 	var active bool
-	err := r.db.GetContext(ctx, &active,
+	err := r.reader().GetContext(ctx, &active,
 		`SELECT retired_at IS NULL FROM topics WHERE vendor_prefix = $1 AND key_pattern = $2`,
 		vendor, key)
 	return active, err

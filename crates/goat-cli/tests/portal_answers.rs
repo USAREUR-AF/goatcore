@@ -231,9 +231,10 @@ async fn a_conflicts_show_command_asks_the_portal_that_answered_it() {
         .expect(0)
         .mount(&other)
         .await;
-    // The default context points at the other portal; the create names its own.
+    // The default context points at the other portal; the create names its own,
+    // whose name starts with a hyphen, so the printed command must attach it.
     let dir = tempfile::tempdir().unwrap();
-    for (name, uri) in [("fixture", answered.uri()), ("default-one", other.uri())] {
+    for (name, uri) in [("-fixture", answered.uri()), ("default-one", other.uri())] {
         let context = dir.path().join("contexts").join(name);
         std::fs::create_dir_all(&context).unwrap();
         std::fs::write(
@@ -261,8 +262,7 @@ async fn a_conflicts_show_command_asks_the_portal_that_answered_it() {
     let create = [
         "--profile-dir",
         dir.path().to_str().unwrap(),
-        "--context",
-        "fixture",
+        "--context=-fixture",
         "topic",
         "create",
         "--format",
@@ -400,7 +400,7 @@ async fn topic_create_renders_shared_error_fixtures() {
                     "{stderr}"
                 );
                 assert_eq!(
-                    stderr.contains(&format!("--context 'fixture' topic show -- '{KEY}'")),
+                    stderr.contains(&format!("--context='fixture' topic show -- '{KEY}'")),
                     action == "inspect_existing_topic",
                     "{stderr}"
                 );
