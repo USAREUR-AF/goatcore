@@ -146,6 +146,20 @@ if out="$(STUB_PGREP_RC=0 STUB_HELD=1 STUB_CALLS="$calls" STUB_LOG="$work/audit/
     && echo "  ok   a running auditd holding a moved log is resumed, then rotated to a new log" || fail "held log: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
 else fail "held log: play failed"; printf '%s\n' "$out" | tail -6; fi
 
+# 11c. auditd holds a moved log and does not rotate (num_logs below 2): resume
+#     and rotate open nothing, and the play stops naming the auditd settings.
+rm -rf "$work/audit/audit.log" "$calls"
+if out="$(STUB_PGREP_RC=0 STUB_NOLOG=1 STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" PATH="$stub:$PATH" play "${base[@]}" "${nod[@]}" "${rec[@]}")"; then fail "no rotation: play passed"
+elif printf '%s\n' "$out" | tr -s ' \n' ' ' | grep -q "num_logs 2 or more or max_log_file_action keep_logs"; then echo "  ok   an auditd that does not rotate stops the play naming num_logs and max_log_file_action"
+else fail "no rotation: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+
+# 11d. Check mode with the log absent: no recovery, no signal, the play passes.
+rm -rf "$work/audit/audit.log" "$calls"
+if out="$(STUB_PGREP_RC=0 STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" PATH="$stub:$PATH" play "${base[@]}" "${nod[@]}" "${rec[@]}" --check)"; then
+  [ ! -s "$calls" ] && echo "  ok   check mode with an absent log sends no signal and passes" || fail "check mode: calls $(tr '\n' ';' < "$calls")"
+else fail "check mode: play failed"; printf '%s\n' "$out" | tail -8; fi
+: > "$work/audit/audit.log"
+
 # 12. A symlink inside the directory is regrouped through its target.
 rm -rf "$work/audit/audit.log"; : > "$work/audit/real.log"; chmod 0600 "$work/audit/real.log"; chgrp "$my_gid" "$work/audit/real.log"
 ln -s "$work/audit/real.log" "$work/audit/audit.log"

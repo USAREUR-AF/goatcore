@@ -56,8 +56,10 @@ design `cyber-logging-and-conmon-export.md`.
   its place.
   An empty directory left at the audit log path that way is removed, auditd
   is resumed (SIGUSR2) and rotated (SIGUSR1, which opens a new log at its
-  path) or started, and the play checks that `auditd.service` is active and
-  the log path is a regular file (where the unit is installed); one with
+  path when `auditd.conf` has `num_logs` 2 or more or `max_log_file_action`
+  `keep_logs`) or started, and the play checks that `auditd.service` is active and
+  the log path is a regular file (where the unit is installed; not in check
+  mode); one with
   content stops the play. A log path that is a symlink must
   point inside its directory, and a log needs a directory of its own, named
   in normal form (no `.`, `..` or `//`).
