@@ -50,13 +50,21 @@ The link has no automatic second path: ADR 1326 rejects one, because two paths
 double the configuration and the firewall rules. If the cable or a port fails,
 the operator replaces it, or repoints the pair at the cores' reservations.
 
-A repoint keeps Core B's copy. Core A admits the reservation address in
-`pg_hba.conf`, and Core B's `primary_conninfo` names Core A's reservation; Core
-B then restarts and resumes streaming from where it stopped. Running the
-replication role on Core B is not a repoint: with the cable down Core B is not
-streaming, so the role takes its rebuild path, which empties the data
-directory before the new base backup. The role runs on Core B only once the
-repointed stream is streaming, when it finds Core B healthy and skips the
+A repoint keeps Core B's copy, and moves the declared addresses with it:
+
+1. In the site's group values, `postgres_primary_lan_ip` and
+   `postgres_standby_lan_ip` change to the two cores' reservation addresses.
+   Left at the `/30`, the next role run on Core A fails its check that the
+   standby streams from `postgres_standby_lan_ip`, and a later rebuild on Core B
+   writes the `/30` address back into `primary_conninfo`.
+2. Core A admits Core B's reservation address in `pg_hba.conf`.
+3. Core B's `primary_conninfo` names Core A's reservation; Core B restarts and
+   resumes streaming from where it stopped.
+
+Running the replication role on Core B is not a repoint: with the cable down
+Core B is not streaming, so the role takes its rebuild path, which empties the
+data directory before the new base backup. The role runs on Core B only once
+the repointed stream is streaming, when it finds Core B healthy and skips the
 rebuild, or when the copy is already lost.
 
 ## Failover today
