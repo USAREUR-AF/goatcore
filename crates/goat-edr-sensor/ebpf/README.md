@@ -13,7 +13,7 @@ target. Licence: MIT OR GPL-2.0-only; the object's `license` section says
 | `exit` | tracepoint `sched/sched_process_exit` | `exit` |
 | `file_open` | fentry `security_file_open`, only for inodes in `WATCHED_INODES` | `open`, with the access mode |
 | `connect` | fexit `tcp_connect` | `connect`, both ends |
-| `accept` | fexit `inet_csk_accept` | `accept`, both ends |
+| `accept2`, `accept4` | fexit `inet_csk_accept`; user space loads the one for the kernel's prototype (2 parameters from 6.10, 4 before) | `accept`, both ends |
 
 Every record carries the current cgroup id and, when `SPIFFE_BY_CGROUP` has
 an entry for it, the SPIFFE ID, copied in the kernel when the hook runs. The

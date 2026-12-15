@@ -144,23 +144,34 @@ fn attach(bpf: &mut Ebpf, aya_btf: &AyaBtf, offs: &Offsets) -> Result<()> {
     p.load("tcp_connect", aya_btf)
         .map_err(|e| load_error("program connect", e))?;
     p.attach().map_err(|e| load_error("fexit tcp_connect", e))?;
-    // The return value's index is read by the program from OFFSETS; it is
-    // the prototype's parameter count, between 1 and 5 on every kernel.
-    if !(1..=5).contains(&offs.accept_ret_index) {
-        bail!(
-            "{LOAD_ERROR}: inet_csk_accept has {} parameters",
+    let prog = accept_program(offs.accept_ret_index).with_context(|| {
+        format!(
+            "{LOAD_ERROR}: kernel {} has an inet_csk_accept with {} parameters; \
+             this sensor reads the 2 of 6.10 and later or the 4 of earlier kernels",
+            kernel_release(),
             offs.accept_ret_index
-        );
-    }
+        )
+    })?;
     let p: &mut FExit = bpf
-        .program_mut("accept")
-        .context("no program accept")?
+        .program_mut(prog)
+        .with_context(|| format!("{LOAD_ERROR}: the object has no program {prog}"))?
         .try_into()?;
     p.load("inet_csk_accept", aya_btf)
-        .map_err(|e| load_error("program accept", e))?;
+        .map_err(|e| load_error(&format!("program {prog}"), e))?;
     p.attach()
         .map_err(|e| load_error("fexit inet_csk_accept", e))?;
     Ok(())
+}
+
+/// The accept program for an `inet_csk_accept` with `params` parameters:
+/// its return value is argument `params`, and each program reads one
+/// constant index.
+fn accept_program(params: u32) -> Option<&'static str> {
+    match params {
+        2 => Some("accept2"),
+        4 => Some("accept4"),
+        _ => None,
+    }
 }
 
 fn raise_memlock() {
@@ -329,6 +340,13 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn the_accept_program_follows_the_prototype() {
+        assert_eq!(accept_program(2), Some("accept2"));
+        assert_eq!(accept_program(4), Some("accept4"));
+        assert_eq!(accept_program(3), None);
+    }
 
     #[test]
     fn only_run_with_a_config_is_accepted() {

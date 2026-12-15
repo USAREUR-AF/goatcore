@@ -214,8 +214,9 @@ pub struct Offsets {
     /// The `filename` `__data_loc` field of `sched_process_exec`'s record,
     /// from the tracepoint's `format` file.
     pub exec_filename_loc: u32,
-    /// The index of `inet_csk_accept`'s return value among an fexit
-    /// program's arguments: its parameter count, which changed in 6.10.
+    /// `inet_csk_accept`'s parameter count, which changed in 6.10: the index
+    /// of its return value among an fexit program's arguments. User space
+    /// picks the accept program by it; the programs do not read it.
     pub accept_ret_index: u32,
 }
 

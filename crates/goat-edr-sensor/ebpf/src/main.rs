@@ -258,27 +258,32 @@ pub fn connect(ctx: FExitContext) -> u32 {
     0
 }
 
-#[fexit(function = "inet_csk_accept")]
-pub fn accept(ctx: FExitContext) -> u32 {
-    let Some(o) = OFFSETS.get(0) else { return 0 };
-    // The return value (the new socket) follows the parameters, whose count
-    // changed in 6.10. Context reads need a constant index.
-    // SAFETY: each index is within the prototype user space measured.
-    let sk: *const u8 = unsafe {
-        match o.accept_ret_index {
-            1 => ctx.arg(1),
-            2 => ctx.arg(2),
-            3 => ctx.arg(3),
-            4 => ctx.arg(4),
-            5 => ctx.arg(5),
-            _ => return 0,
-        }
-    };
+fn accepted(sk: *const u8) -> u32 {
     if sk.is_null() {
         return 0;
     }
+    let Some(o) = OFFSETS.get(0) else { return 0 };
     socket(Kind::Accept, sk, o);
     0
+}
+
+// The return value (the new socket) follows the parameters, whose count
+// changed in 6.10, and a tracing program reads its context only at constant
+// offsets. So there is one program per prototype; user space loads the one
+// that matches the running kernel's BTF and leaves the other unloaded.
+
+/// `struct sock *inet_csk_accept(struct sock *sk, struct proto_accept_arg *arg)`, 6.10 and later.
+#[fexit(function = "inet_csk_accept")]
+pub fn accept2(ctx: FExitContext) -> u32 {
+    // SAFETY: two parameters, so the return value is argument 2.
+    accepted(unsafe { ctx.arg(2) })
+}
+
+/// `struct sock *inet_csk_accept(struct sock *sk, int flags, int *err, bool kern)`, before 6.10.
+#[fexit(function = "inet_csk_accept")]
+pub fn accept4(ctx: FExitContext) -> u32 {
+    // SAFETY: four parameters, so the return value is argument 4.
+    accepted(unsafe { ctx.arg(4) })
 }
 
 #[panic_handler]
