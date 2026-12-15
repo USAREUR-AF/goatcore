@@ -872,6 +872,11 @@ def adoption_gate(m: dict, new: str, sets: dict, args, today: datetime.date) -> 
 def cmd_bump(root, args):
     m = load_manifest(root, args.name)
     old, new = m["version"], args.version.lstrip("v")
+    if new == old:
+        # The report for this version, and its signature, would be replaced by one over an empty range.
+        print(f"{args.name} is already at {new}; bump moves to another version and leaves this one's report "
+              "and signature as they are")
+        return 1
     sets = dict(s.split("=", 1) for s in args.set or [])
     adoption = adoption_gate(m, new, sets, args, utc_today())
     if adoption is None:
@@ -1232,7 +1237,7 @@ def _self_test():
         try:
             cmd_bump(t, ns)
         except SystemExit:
-            pass
+            pass  # the refusal is expected; the files compared below are the result under test
         if any(q.read_bytes() != b for q, b in tree.items()):
             print("[self-test FAIL] a bump whose checkout lacks the ref rewrote files")
             return 1
@@ -1259,6 +1264,10 @@ def _self_test():
             return 1
         if cmd_verify_report(t, argparse.Namespace(names=["foo"], signers=str(signers))) != 0:
             print("[self-test FAIL] verify-report refused a report signed by a listed signer")
+            return 1
+        signed = {q: q.read_bytes() for q in (rpt, rpt.with_name(rpt.name + ".sig"))}
+        if cmd_bump(t, ns) == 0 or any(q.read_bytes() != b for q, b in signed.items()):
+            print("[self-test FAIL] a bump to the version already pinned replaced its signed report")
             return 1
         sig = rpt.with_name(rpt.name + ".sig")
         good_sig = sig.read_text()

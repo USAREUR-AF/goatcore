@@ -147,7 +147,8 @@ that they read it. A malicious change that waits out the seven days still has to
 are the manifest's `source_ref` fact when it has one, else `v<version>` or `<version>`;
 `--from-ref` and `--to-ref` name them for an upstream that tags its releases another way (for
 example `aws-lc-fips-sys/v0.13.11`). `bump` writes the report before it changes any other file, so
-a ref it cannot resolve leaves the tree untouched:
+a ref it cannot resolve leaves the tree untouched. `bump` refuses the version already pinned, so a
+signed report is never replaced by one over an empty range:
 
 | Section | What it holds |
 |---|---|
