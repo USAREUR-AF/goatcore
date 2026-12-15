@@ -8,54 +8,115 @@
 # when no other container is attached; with the front door or a sidecar on it,
 # `docker compose up` fails ("has active endpoints") and leaves the service it
 # stopped down. So before any compose up, each such network is recreated in
-# place: its members and their aliases are read, the members disconnected, the
-# network removed and created again at the list's subnet with the same labels,
-# and every member connected back under the same aliases. Compose's config-hash
-# label is left off, so Compose takes the new network as its own and does not
-# recreate it again.
+# place: its labels and members (running or stopped) with their aliases are
+# written to a record first, then the members are disconnected, the network is
+# removed and created again at the list's subnet with the same labels, and
+# every member is connected back under the same aliases. Compose's config-hash
+# label is left off, so Compose takes the new network as its own.
+#
+# The record is removed only once every member is back. A run that stops part
+# way leaves it, and the next run finishes the change from it, whatever step
+# was reached.
 #
 # Arguments: one "name subnet internal" word triple per network of the list.
 # A network the host does not hold, or holds at the right subnet, is left alone.
-# Prints one "RESUBNET <name> <old> -> <new> [members]" line per network changed.
+# Prints one "RESUBNET <name> -> <subnet>" line per network changed.
+# Records: $FRONTDOOR_RESUBNET_STATE_DIR (default /var/lib/goat/frontdoor-resubnet).
 set -euo pipefail
 
 (( $# % 3 == 0 )) || { echo "usage: $0 name subnet internal [name subnet internal ...]" >&2; exit 2; }
+state_dir="${FRONTDOOR_RESUBNET_STATE_DIR:-/var/lib/goat/frontdoor-resubnet}"
+mkdir -p "$state_dir"
 
-while (( $# )); do
-    net="$1" want="$2" internal="$3"
-    shift 3
-    cur=$(docker network inspect "$net" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null) || continue
-    [[ "$cur" == "$want" ]] && continue
+# The ID of network $1, or nothing when the host does not hold it.
+net_id() {
+    docker network inspect "$1" --format '{{.Id}}' 2>/dev/null || true
+}
 
-    labels=()
-    while IFS= read -r l; do
-        [[ -n "$l" ]] && labels+=(--label "$l")
-    done < <(docker network inspect "$net" --format \
+# True when container $2 is attached to network $1 as it exists now (running or stopped).
+attached() {
+    local id
+    id=$(net_id "$1")
+    [[ -n "$id" ]] || return 1
+    [[ "$(docker inspect "$2" --format "{{with index .NetworkSettings.Networks \"$1\"}}{{.NetworkID}}{{end}}")" == "$id" ]]
+}
+
+# Write the record for network $1 (target subnet $2, internal $3).
+record() {
+    local net="$1" want="$2" internal="$3" labels names c aliases tmp
+    labels=$(docker network inspect "$net" --format \
         '{{range $k, $v := .Labels}}{{if ne $k "com.docker.compose.config-hash"}}{{$k}}={{$v}}{{"\n"}}{{end}}{{end}}')
+    names=$(docker ps -a --filter "network=$net" --format '{{.Names}}')
+    tmp="$state_dir/.$net.tmp"
+    {
+        echo "want $want"
+        echo "internal $internal"
+        while IFS= read -r l; do
+            [[ -n "$l" ]] && echo "label $l"
+        done <<<"$labels"
+        while IFS= read -r c; do
+            [[ -n "$c" ]] || continue
+            aliases=$(docker inspect "$c" --format \
+                "{{with index .NetworkSettings.Networks \"$net\"}}{{range .Aliases}}{{.}} {{end}}{{end}}")
+            echo "member $c $aliases"
+        done <<<"$names"
+    } >"$tmp"
+    mv "$tmp" "$state_dir/$net"
+}
 
-    read -r -a members <<<"$(docker network inspect "$net" --format '{{range .Containers}}{{.Name}} {{end}}')"
-    declare -A aliases=()
-    for c in "${members[@]}"; do
-        aliases[$c]=$(docker inspect "$c" --format \
-            "{{with index .NetworkSettings.Networks \"$net\"}}{{range .Aliases}}{{.}} {{end}}{{end}}")
-    done
+# Bring network $1 to what its record says, from whatever step was reached.
+apply() {
+    local net="$1" file="$state_dir/$1" want="" internal="" cur kind rest c
+    local -a labels=() members=() args=() a=()
+    while read -r kind rest; do
+        case "$kind" in
+            want) want="$rest" ;;
+            internal) internal="$rest" ;;
+            label) labels+=(--label "$rest") ;;
+            member) members+=("$rest") ;;
+        esac
+    done <"$file"
+    [[ -n "$want" && -n "$internal" ]] || { echo "frontdoor-networks-resubnet: record $file is incomplete" >&2; exit 1; }
 
-    for c in "${members[@]}"; do
-        docker network disconnect --force "$net" "$c"
-    done
-    docker network rm "$net" >/dev/null
-
-    args=(--driver bridge --subnet "$want" "${labels[@]}")
-    [[ "$internal" == true ]] && args+=(--internal)
-    docker network create "${args[@]}" "$net" >/dev/null
-
-    for c in "${members[@]}"; do
+    if [[ -n "$(net_id "$net")" ]]; then
+        cur=$(docker network inspect "$net" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
+        if [[ "$cur" != "$want" ]]; then
+            for rest in "${members[@]}"; do
+                c="${rest%% *}"
+                if docker inspect "$c" >/dev/null 2>&1 && attached "$net" "$c"; then
+                    docker network disconnect --force "$net" "$c"
+                fi
+            done
+            docker network rm "$net" >/dev/null
+        fi
+    fi
+    if [[ -z "$(net_id "$net")" ]]; then
+        args=(--driver bridge --subnet "$want" "${labels[@]}")
+        [[ "$internal" == true ]] && args+=(--internal)
+        docker network create "${args[@]}" "$net" >/dev/null
+    fi
+    for rest in "${members[@]}"; do
+        read -r c rest <<<"$rest"
+        docker inspect "$c" >/dev/null 2>&1 || continue
+        attached "$net" "$c" && continue
         a=()
-        for x in ${aliases[$c]}; do
+        for x in $rest; do
             a+=(--alias "$x")
         done
         docker network connect "${a[@]}" "$net" "$c"
     done
-    unset aliases
-    echo "RESUBNET $net $cur -> $want [${members[*]}]"
+    rm -f "$file"
+    echo "RESUBNET $net -> $want"
+}
+
+while (( $# )); do
+    net="$1" want="$2" internal="$3"
+    shift 3
+    if [[ ! -f "$state_dir/$net" ]]; then
+        [[ -n "$(net_id "$net")" ]] || continue
+        cur=$(docker network inspect "$net" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
+        [[ "$cur" == "$want" ]] && continue
+        record "$net" "$want" "$internal"
+    fi
+    apply "$net"
 done

@@ -46,7 +46,9 @@
 # A network the host already holds at another subnet than the list's: Compose
 # would recreate it on the next up and fail while the front door or a sidecar is
 # attached. files/frontdoor-networks-resubnet.sh recreates it in place first,
-# its members connected back under the same aliases, so no container stops.
+# its members (running or stopped) connected back under the same aliases, so no
+# container stops. It keeps a record per network until every member is back,
+# and a later run finishes a change a failed run left part way.
 - name: Give each per-service network on this host the list's subnet
   ansible.builtin.script:
     cmd: >-
@@ -55,5 +57,7 @@
       {{ name | quote }} {{ n.subnet | quote }} {{ 'false' if (n.egress | default(false)) else 'true' }}
       {% endfor %}
     executable: /bin/bash
+  environment:
+    FRONTDOOR_RESUBNET_STATE_DIR: "{{ frontdoor_resubnet_state_dir | default('/var/lib/goat/frontdoor-resubnet') }}"
   register: _frontdoor_resubnet
   changed_when: "'RESUBNET' in _frontdoor_resubnet.stdout"
