@@ -383,7 +383,8 @@ check "a login without EXECUTE: goat_transfer_owner" \
 # The revocation guard's identities triggers read goat_revocations as the
 # current user, which inside goat_transfer_owner is goat_owner_transfer: a
 # stand-in table and trigger, then the file installed again as the role does.
-q "CREATE TABLE IF NOT EXISTS public.goat_revocations (subject text);
+q "CREATE TABLE IF NOT EXISTS public.goat_revocations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     kind text NOT NULL, subject_id text NOT NULL, action text NOT NULL);
    CREATE OR REPLACE FUNCTION unit_reads_revocations() RETURNS trigger LANGUAGE plpgsql AS \$f\$
    BEGIN PERFORM 1 FROM public.goat_revocations LIMIT 1; RETURN NEW; END \$f\$;
    CREATE TRIGGER unit_reads_revocations BEFORE UPDATE ON identities FOR EACH ROW EXECUTE FUNCTION unit_reads_revocations();" >/dev/null
@@ -629,6 +630,29 @@ check "the former owner (the row names this site, at a lower epoch): queued" "$(
 cleardue; mkat "$X" '{"owner_site":"zagros_c","owner_epoch":1}'
 repq "UPDATE identities SET traits = '{\"name\":\"stale\"}', metadata_admin = '{\"owner_site\":\"zagros_a\"}' WHERE id = '$X';"
 check "three sites: a lower-epoch row naming another site is not queued here" "$(due "$X")" 0
+
+# A deactivation another site made through the ledger: that site corrected
+# its own identities row in repair mode, and only the ledger row arrives.
+# The owner queues the identity; nothing else does.
+ledger() { # ledger <kind> [action]  a ledger row for X as Spock's apply lands it (sender not the owner)
+  repq "INSERT INTO goat_revocations (kind, subject_id, action) VALUES ('$1', '$X', '${2:-revoke}');"
+}
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+ledger kratos.identity
+check "owner: another site's deactivation through the ledger is queued" "$(due "$X")" 1
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+ledger kratos.identity.rebuild_hold
+check "owner: another site's rebuild hold is queued"                    "$(due "$X")" 1
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
+ledger kratos.identity
+check "not the owner: another site's deactivation is not queued"       "$(due "$X")" 0
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+ledger kratos.identity reinstate
+check "owner: a reinstatement is not queued"                            "$(due "$X")" 0
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+q "INSERT INTO goat_revocations (kind, subject_id, action) VALUES ('kratos.identity', '$X', 'revoke');" >/dev/null
+check "owner: its own deactivation is not queued"                       "$(due "$X")" 0
+cleardue; q "DELETE FROM goat_revocations;" >/dev/null
 
 # Within one cut the owner's credential rows stand. The non-owner's save
 # deletes the ids it held (here 99..., which the owner replaced with 88...)
