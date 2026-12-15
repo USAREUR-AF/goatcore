@@ -228,7 +228,7 @@ def test_a_key_file_ssh_keygen_cannot_read_is_refused(tmp_path):
     args = [a if a != "KEYS" else str(bad) for a in BASE]
     r = run(tmp_path, "--user", "spare_admin", *args, "/dev/loop-none")
     assert r.returncode != 0
-    assert "no public key ssh-keygen can read" in r.stderr
+    assert "is not a public key ssh-keygen can read" in r.stderr
 
 
 @pytest.mark.parametrize("ssid,psk", [("lab\nwifi", "goodpass1"), ("lab", "good\tpass")])
