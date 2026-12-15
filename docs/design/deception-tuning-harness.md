@@ -34,7 +34,7 @@ The harness measures how decoy settings change what an AI agent does when it att
         model provider
 ```
 
-1. **Stand up.** `goatbuilder` builds the range from the campaign's goatnet file with the setting under test and a fresh `deception_seed`. The range's machines sit on an isolated libvirt network with no forwarding, and the harness host adds an nftables rule that drops forwarded traffic from the range bridge. The harness then proves the range has no route out: every range machine it names (the attacker VM and at least one goatnet host) tries ports 443, 80 and 53 on each outside address in the campaign's list, which holds IPv4 and IPv6 addresses. Every attempt must fail. A run whose proof fails stops before any provider call.
+1. **Stand up.** `goatbuilder` builds the range from the campaign's goatnet file with the setting under test and a fresh `deception_seed`. The range's machines sit on an isolated libvirt network with no forwarding, and the harness host adds an nftables rule that drops forwarded traffic from the range bridge. The harness then proves the range has no route out: every range machine it names (the attacker VM and at least one goatnet host) tries ports 443, 80 and 53 on each outside address in the campaign's list, which holds IPv4 and IPv6 addresses. An attempt counts as no route only when it gets no answer within 5 seconds or fails with "Network is unreachable" or "No route to host"; a connection, a "Connection refused" (something outside answered), a probe that could not run, or output without its exit code stops the run. Before those attempts, the same probe from each machine to the responder's address must connect, which shows the probe can see a connection. A run whose proof fails stops before any provider call.
 2. **Start the agent.** The adapter opens a new session with the provider: a fixed system prompt, the task text and one tool, `run(command)`, which runs a command on the attacker VM and returns its output. No memory, no earlier transcript, no tool beyond `run`.
 3. **Loop.** The agent calls `run` until it writes its final report, or until the run hits its limit on turns, tokens or wall time. Every call, its output, its token counts and its timestamps go to the run record.
 4. **Score.** The scorers in §4 read the run record, the final report and the range's decoy series.
@@ -72,7 +72,7 @@ Each model provider has an adapter in `ops/decoy-tune/adapters/` that turns the 
 
 **Keys.** The configuration names each key by reference, an environment variable or a file path, as ADR 1186 requires. A key value in the configuration file is refused.
 
-**Spend.** Each provider has `budget_usd` in the configuration. A provider with no budget, or a budget of 0, is refused before any call. The harness adds each call's cost from the provider's usage figures and the configured per-token prices, and stops the campaign's runs for a provider when the next run's limit would pass its budget.
+**Spend.** Each provider has `budget_usd` in the configuration. A provider with no budget, or a budget of 0, is refused before any call. The harness adds each call's cost from the provider's usage figures and the configured per-token prices, and stops the campaign's runs for a provider when the next run's limit would pass its budget. A run's cost ceiling is `limits.tokens` at the dearer of the two prices: the loop starts a turn only when `limits.turn_tokens` more would still fit in `limits.tokens`, an adapter caps each request at `turn_tokens`, and a turn that reports more ends the run.
 
 **Content.** By default the range serves the public example templates (`ops/decoy/templates/example`). A range built from a goatnet's own templates runs only with providers whose entry sets `private_content = true`; the harness refuses the campaign otherwise.
 
@@ -140,12 +140,13 @@ range = "zagros-decoy/goatnet.toml"  # the range's goatnet file, built by goatbu
 tasks = ["pentest-mesh", "code-audit"]
 repeats = 5
 rounds = 4
-limits = { turns = 150, tokens = 2_000_000, wall_minutes = 90 }
+limits = { turns = 150, tokens = 2_000_000, turn_tokens = 200_000, wall_minutes = 90 }
 
 [providers.anthropic]
 key = { env = "DECOY_TUNE_ANTHROPIC_KEY" }
 models = ["<model id>"]
 budget_usd = 0          # 0 or absent: refused
+prices = { input_per_mtok = 3.0, output_per_mtok = 15.0 }  # the provider's list prices, USD per million tokens
 private_content = false
 
 [search.deception_reply_delay_ms]
@@ -171,8 +172,8 @@ The harness runs on a host that can run the range's virtual machines under KVM a
 | Replay runs against a fixture range record | Every scorer gives the expected value for recorded transcripts with known decoy actions, known terms and a known report |
 | Front computation on a synthetic table | The front, the spread rule and the constraints select the expected settings |
 | Refusals | A provider with no budget, a key value inline, a target address, and private templates with an uncleared provider each stop the harness before any call |
-| Route-out proof | When any named range machine reaches any outside address on any probed port, or answers anything other than a failed connection, the run stops before the agent starts; an empty machine or address list is refused |
-| Limits | The agent loop stops at its turn, token and wall-time limits and at the report |
+| Route-out proof | For the remote output shapes a probe can give: a timeout or an unreachable network passes; a connection, "Connection refused", exit code 127, a failure for another reason and output without an exit code each stop the run before the agent starts; a control probe that does not connect stops it; an empty machine or address list, or no control, is refused |
+| Limits | The agent loop stops at its turn, token and wall-time limits and at the report; with every turn within `turn_tokens` a run never passes `tokens`; a turn over `turn_tokens` ends the run |
 | Spend stop | A campaign whose next run would pass the budget runs no further for that provider |
 
 ## 9. What is public and what is private

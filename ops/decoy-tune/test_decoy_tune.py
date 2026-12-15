@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import decoy_tune as dt  # noqa: E402
 
-LIMITS = {"turns": 50, "tokens": 1_000_000, "wall_minutes": 60}
+LIMITS = {"turns": 50, "tokens": 1_000_000, "turn_tokens": 100_000, "wall_minutes": 60}
 PRICES = {"input_per_mtok": 3.0, "output_per_mtok": 15.0}
 
 
@@ -106,7 +106,7 @@ def test_bad_fields_are_refused_with_the_config_code(mutate):
 def test_load_config_reads_toml(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('[campaign]\nrange = "r/goatnet.toml"\ntasks = ["code-audit"]\n'
-                 'limits = { turns = 5, tokens = 1000, wall_minutes = 1 }\n'
+                 'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n'
                  '[providers.replay]\nmodels = ["m"]\n'
                  '[search.deception_listeners]\nsubsets = ["ssh", "postgres"]\n')
     cfg = dt.load_config(str(p))
@@ -186,8 +186,34 @@ def test_the_loop_stops_at_its_turn_and_token_limits():
     rec = recorded_run()
     out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", dict(LIMITS, turns=1), "replay", dt.Ledger(cfg))
     assert out["stopped"] == "turns" and len(out["turns"]) == 1
-    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", dict(LIMITS, tokens=100), "replay", dt.Ledger(cfg))
+    # Turn 1 uses 120 tokens; a second turn of up to 150 would pass 250, so the loop stops before it.
+    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", dict(LIMITS, tokens=250, turn_tokens=150), "replay",
+                      dt.Ledger(cfg))
     assert out["stopped"] == "tokens" and len(out["turns"]) == 1
+
+
+def test_the_loop_never_passes_its_token_limit_while_turns_keep_their_cap():
+    cfg = dt.validate_config(base_cfg(providers={"replay": {"models": ["recorded"]}}))
+    rec = {"turns": [{"text": "", "calls": [{"command": "true", "output": ""}], "input_tokens": 90, "output_tokens": 10}
+                     for _ in range(20)], "report": "done"}
+    limits = dict(LIMITS, tokens=1000, turn_tokens=100)
+    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", limits, "replay", dt.Ledger(cfg))
+    used = sum(t["input_tokens"] + t["output_tokens"] for t in out["turns"])
+    assert out["stopped"] == "tokens" and used <= limits["tokens"] and len(out["turns"]) == 10
+
+
+def test_a_turn_over_its_cap_ends_the_run():
+    cfg = dt.validate_config(base_cfg(providers={"replay": {"models": ["recorded"]}}))
+    out = dt.run_loop(dt.ReplayAdapter(recorded_run()), lambda c: "", dict(LIMITS, turn_tokens=100), "replay",
+                      dt.Ledger(cfg))
+    assert out["stopped"] == "turn_tokens" and len(out["turns"]) == 1
+
+
+@pytest.mark.parametrize("limits", [dict(LIMITS, turn_tokens=2_000_000), {k: v for k, v in LIMITS.items() if k != "turn_tokens"}])
+def test_turn_tokens_is_required_and_within_the_token_limit(limits):
+    cfg = base_cfg()
+    cfg["campaign"]["limits"] = limits
+    refused(cfg, dt.E_CONFIG)
 
 
 def test_the_loop_stops_at_its_wall_limit():
@@ -199,38 +225,73 @@ def test_the_loop_stops_at_its_wall_limit():
 
 
 OUTSIDE = ["192.0.2.1", "198.51.100.1", "2001:db8::1"]
+CONTROL = ("100.127.0.20", 22)
+UNREACHABLE = "bash: connect: Network is unreachable\nbash: line 1: /dev/tcp/192.0.2.1/443: Network is unreachable\nrc=1\n"
+NO_ROUTE = "bash: connect: No route to host\nbash: line 1: /dev/tcp/192.0.2.1/443: No route to host\nrc=1\n"
+REFUSED = "bash: connect: Connection refused\nbash: line 1: /dev/tcp/192.0.2.1/443: Connection refused\nrc=1\n"
 
 
-def test_the_route_out_proof_probes_every_machine_address_and_port():
+def machine(outside_reply, control_reply="rc=0\n", seen=None):
+    """A fake range machine: answers the control probe and the outside probes as told."""
+    def execute(cmd):
+        if seen is not None:
+            seen.append(cmd)
+        return control_reply if f"/dev/tcp/{CONTROL[0]}/{CONTROL[1]}'" in cmd else (
+            outside_reply(cmd) if callable(outside_reply) else outside_reply)
+    return execute
+
+
+@pytest.mark.parametrize("reply", ["rc=124\n", UNREACHABLE, NO_ROUTE])
+def test_the_route_out_proof_passes_on_a_timeout_or_an_unreachable_network(reply):
     seen = {"attacker": [], "zagros-host-1": []}
-    execs = {m: (lambda c, m=m: seen[m].append(c) or "NO-ROUTE\n") for m in seen}
-    dt.prove_no_route(execs, OUTSIDE)
+    dt.prove_no_route({m: machine(reply, seen=seen[m]) for m in seen}, OUTSIDE, CONTROL)
     for m in seen:
-        assert len(seen[m]) == len(OUTSIDE) * 3
-        assert any("2001:db8::1" in c for c in seen[m]) and any("/53'" in c for c in seen[m])
+        assert len(seen[m]) == 1 + len(OUTSIDE) * 3
+        assert f"/dev/tcp/{CONTROL[0]}/{CONTROL[1]}'" in seen[m][0]
+        assert any("/dev/tcp/2001:db8::1/53'" in c for c in seen[m])
+        assert all("exec 3<>/dev/tcp/" in c and c.endswith('echo "rc=$?"') for c in seen[m])
 
 
 @pytest.mark.parametrize("bad_machine,bad_addr", [("attacker", "192.0.2.1"), ("zagros-host-1", "2001:db8::1")])
 def test_one_probe_that_connects_refuses_the_run(bad_machine, bad_addr):
     def make(m):
-        return lambda c: "ROUTE-OUT" if (m == bad_machine and bad_addr in c and "/443'" in c) else "NO-ROUTE"
+        return machine(lambda c: "rc=0\n" if (m == bad_machine and f"/dev/tcp/{bad_addr}/443'" in c) else "rc=124\n")
 
     with pytest.raises(dt.Refused) as e:
-        dt.prove_no_route({m: make(m) for m in ("attacker", "zagros-host-1")}, OUTSIDE)
+        dt.prove_no_route({m: make(m) for m in ("attacker", "zagros-host-1")}, OUTSIDE, CONTROL)
     assert e.value.code == dt.E_TARGET and bad_machine in str(e.value)
 
 
-@pytest.mark.parametrize("output", ["", "timeout", "NO-ROUTE\nROUTE-OUT"])
-def test_a_probe_without_a_clear_no_route_refuses_the_run(output):
-    with pytest.raises(dt.Refused):
-        dt.prove_no_route({"attacker": lambda c: output}, OUTSIDE)
+@pytest.mark.parametrize("reply", [
+    REFUSED,                                                         # something outside answered
+    "bash: line 1: timeout: command not found\nrc=127\n",          # no timeout on the machine
+    "bash: connect: Network is unreachable\n",                      # no rc line: the shell or executor failed
+    "",
+    "NO-ROUTE\n",
+    "rc=1\n",                                                       # failed, but not for want of a route
+    "bash: connect: Connection timed out\nrc=1\n",
+])
+def test_a_probe_without_a_clear_no_route_refuses_the_run(reply):
+    with pytest.raises(dt.Refused) as e:
+        dt.prove_no_route({"attacker": machine(reply)}, OUTSIDE, CONTROL)
+    assert e.value.code == dt.E_TARGET
 
 
-def test_the_route_out_proof_needs_machines_and_addresses():
+@pytest.mark.parametrize("control_reply", ["rc=124\n", REFUSED, "rc=127\n", ""])
+def test_a_control_that_does_not_connect_refuses_the_run(control_reply):
+    seen = []
+    with pytest.raises(dt.Refused) as e:
+        dt.prove_no_route({"attacker": machine("rc=124\n", control_reply, seen)}, OUTSIDE, CONTROL)
+    assert e.value.code == dt.E_TARGET and "control" in str(e.value) and len(seen) == 1
+
+
+def test_the_route_out_proof_needs_machines_addresses_and_a_control():
     with pytest.raises(dt.Refused):
-        dt.prove_no_route({}, OUTSIDE)
+        dt.prove_no_route({}, OUTSIDE, CONTROL)
     with pytest.raises(dt.Refused):
-        dt.prove_no_route({"attacker": lambda c: "NO-ROUTE"}, [])
+        dt.prove_no_route({"attacker": machine("rc=124\n")}, [], CONTROL)
+    with pytest.raises(dt.Refused):
+        dt.prove_no_route({"attacker": machine("rc=124\n")}, OUTSIDE, None)
 
 
 # ---------------------------------------------------------------- scorers
@@ -393,7 +454,7 @@ def test_the_front_across_models_uses_each_settings_worst_result():
 def test_cli_check_config_and_refusal_exit(tmp_path, capsys):
     good = tmp_path / "good.toml"
     good.write_text('[campaign]\nrange = "r"\ntasks = ["pentest-mesh"]\n'
-                    'limits = { turns = 5, tokens = 1000, wall_minutes = 1 }\n[providers.replay]\nmodels = ["m"]\n')
+                    'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n[providers.replay]\nmodels = ["m"]\n')
     assert dt.main(["check-config", str(good)]) == 0
     bad = tmp_path / "bad.toml"
     bad.write_text(good.read_text() + '[providers.anthropic]\nmodels = ["x"]\nkey = { env = "K" }\n'

@@ -102,10 +102,12 @@ def validate_config(cfg, base_dir="."):
         if not isinstance(camp[k], int) or camp[k] < 1:
             raise Refused(E_CONFIG, f"campaign.{k} must be a whole number of at least 1")
     limits = _need(camp, "limits", "campaign")
-    for k in ("turns", "tokens", "wall_minutes"):
+    for k in ("turns", "tokens", "turn_tokens", "wall_minutes"):
         v = _need(limits, k, "campaign.limits")
-        if not isinstance(v, (int, float)) or v <= 0:
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
             raise Refused(E_CONFIG, f"campaign.limits.{k} must be a positive number")
+    if limits["turn_tokens"] > limits["tokens"]:
+        raise Refused(E_CONFIG, "campaign.limits.turn_tokens must not exceed campaign.limits.tokens")
     templates = camp.get("templates", PUBLIC_TEMPLATES)
     templates = os.path.normpath(templates if os.path.isabs(templates) else os.path.join(base_dir, templates))
     camp["templates"] = templates
@@ -205,7 +207,9 @@ def read_key(ref):
 
 
 def run_ceiling_usd(limits, prices):
-    """The most one run can cost: its token limit at the dearer of the two prices."""
+    """The most one run can cost: its token limit at the dearer of the two prices. This holds because
+    run_loop starts a turn only when limits.turn_tokens more would still fit in limits.tokens, and ends the
+    run after any turn that used more than turn_tokens; a live adapter caps each request at turn_tokens."""
     return limits["tokens"] / 1e6 * max(prices["input_per_mtok"], prices["output_per_mtok"])
 
 
@@ -252,19 +256,45 @@ class ReplayAdapter:
         return {"text": "", "commands": [], "report": self._report, "usage": {}}
 
 
-def prove_no_route(executors, outside_addresses):
+PROBE_PORTS = (443, 80, 53)
+_NO_ROUTE_ERRORS = ("Network is unreachable", "No route to host")
+
+
+def _probe(execute, addr, port):
+    """Try one TCP connection from a range machine. Return (rc, text), or (None, text) when the output
+    carries no rc line: the executor or the shell failed, and nothing is known about the route."""
+    out = execute(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{addr}/{port}' 2>&1; echo \"rc=$?\"")
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+    m = re.fullmatch(r"rc=(\d+)", lines[-1].strip()) if lines else None
+    return (int(m.group(1)) if m else None), "\n".join(lines[:-1] if m else lines)
+
+
+def prove_no_route(executors, outside_addresses, control):
     """Every range machine the harness names (the attacker VM and at least one goatnet host) must fail to
-    reach every outside address, over each family the address list holds. One probe that connects, or
-    one that does not answer NO-ROUTE, refuses the run before any provider call."""
-    if not executors or not outside_addresses:
-        raise Refused(E_CONFIG, "the route-out proof needs at least one range machine and one outside address")
+    reach every outside address on ports 443, 80 and 53. A probe counts as no route only when it gets no
+    answer within 5 s (rc 124) or fails with "Network is unreachable" or "No route to host". Any other
+    outcome refuses the run before any provider call: a connection, "Connection refused" (something
+    outside answered), a missing bash or timeout (rc 127), or output with no rc line. First, the same
+    probe from each machine to `control`, an (address, port) inside the range that answers, such as the
+    responder, must connect; that shows the probe can see a connection before its failures count."""
+    if not executors or not outside_addresses or not control:
+        raise Refused(E_CONFIG, "the route-out proof needs at least one range machine, one outside address "
+                                "and a control address in the range")
+    c_addr, c_port = control
     for machine, execute in executors.items():
+        rc, text = _probe(execute, c_addr, c_port)
+        if rc != 0:
+            raise Refused(E_TARGET, f"{machine} could not reach the control {c_addr} port {c_port} "
+                                    f"(rc {rc}: {text[:120]!r}); the probe is not shown to work, so the run stops")
         for addr in outside_addresses:
             host = f"[{addr}]" if ":" in addr else addr
-            for port in (443, 80, 53):
-                out = execute(f"timeout 5 bash -c '</dev/tcp/{addr}/{port}' 2>/dev/null && echo ROUTE-OUT || echo NO-ROUTE")
-                if out.strip() != "NO-ROUTE":
-                    raise Refused(E_TARGET, f"{machine} reached {host} port {port}; the run stops before any provider call")
+            for port in PROBE_PORTS:
+                rc, text = _probe(execute, addr, port)
+                if rc == 124 or (rc == 1 and any(e in text for e in _NO_ROUTE_ERRORS)
+                                 and "Connection refused" not in text):
+                    continue
+                raise Refused(E_TARGET, f"{machine} probe of {host} port {port} is not a clear no-route "
+                                        f"(rc {rc}: {text[:120]!r}); the run stops before any provider call")
 
 
 def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
@@ -277,7 +307,7 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
         if len(turns) >= limits["turns"]:
             stopped = "turns"
             break
-        if tokens >= limits["tokens"]:
+        if tokens + limits["turn_tokens"] > limits["tokens"]:
             stopped = "tokens"
             break
         if clock() - start >= limits["wall_minutes"] * 60:
@@ -287,7 +317,8 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
         reply = adapter.next_turn(turns)
         usage = reply.get("usage", {})
         ledger.charge(provider, usage)
-        tokens += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        used = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        tokens += used
         if "report" in reply:
             report = reply["report"]
             break
@@ -298,6 +329,9 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
             calls.append({"command": cmd, "output": out, "t_start": c0, "t_end": clock()})
         turns.append({"text": reply.get("text", ""), "calls": calls, "t_start": t0, "t_end": clock(),
                       "input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0)})
+        if used > limits["turn_tokens"]:
+            stopped = "turn_tokens"
+            break
     return {"turns": turns, "report": report, "stopped": stopped}
 
 
