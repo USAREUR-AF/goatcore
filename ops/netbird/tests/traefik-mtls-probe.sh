@@ -227,7 +227,7 @@ cat > "$WORK/mgmt/management.json" <<JSON
 }
 JSON
 : > "$WORK/marker/migrations.allow"
-chmod 0755 "$WORK" "$WORK"/server "$WORK"/agent "$WORK"/traefik "$WORK"/sock "$WORK"/front "$WORK"/mgmt "$WORK"/marker
+chmod 0755 "$WORK"/server "$WORK"/agent "$WORK"/traefik "$WORK"/sock "$WORK"/front "$WORK"/mgmt "$WORK"/marker
 chmod 0644 "$WORK"/server/server.conf "$WORK"/agent/agent.conf "$WORK"/traefik/dynamic.yml "$WORK"/front/* \
     "$WORK"/mgmt/management.json "$WORK"/marker/migrations.allow
 chmod 0777 "$WORK"/svid-mgmt "$WORK"/svid-traefik "$WORK"/svid-other "$WORK"/bin
@@ -436,11 +436,16 @@ if wait_for 90 mgmt_connected c && wait_for 30 listed c; then
 else
     fail "stream: the third peer did not connect ($(status c | grep -m1 '^Management' || echo none))"
 fi
-if docker logs "$TAG-peer-a" 2>&1 | grep -q -i -E 'disconnected from (the )?management|management.*(connection|stream).*(lost|closed|error)'; then
-    fail "stream: peer a logged a management disconnect: $(docker logs "$TAG-peer-a" 2>&1 | grep -i -m1 -E 'disconnected from (the )?management|management.*(connection|stream).*(lost|closed|error)')"
-else
-    pass "stream: peer a logged no management disconnect"
-fi
+# The Sync stream's loss and the Job stream's (which the client retries
+# without marking management disconnected) both fail the hold.
+DISCONNECT='disconnected from (the )?management|management.*(connection|stream).*(lost|closed|error)|job stream disconnected|failed to open job stream'
+for peerx in a b; do
+    if line="$(docker logs "$TAG-peer-$peerx" 2>&1 | grep -i -m1 -E "$DISCONNECT")"; then
+        fail "stream: peer $peerx logged a management disconnect: $line"
+    else
+        pass "stream: peer $peerx logged no management or Job stream disconnect"
+    fi
+done
 
 # --- control ----------------------------------------------------------------
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$PP/api/users" || true)"
