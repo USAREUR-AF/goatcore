@@ -589,7 +589,8 @@ def bump_report(src: Path, m: dict, old: str, new: str, sets: dict, adoption: di
         rows = lock_changes(lock_entries(p, before), lock_entries(p, after))
         out += [f"### `{p}` ({s[0]})", ""]
         if not rows:
-            out += ["Entries unchanged (formatting or hashes only).", ""]
+            out += ["No entry changed its name or version (only those are compared: read this file's diff "
+                    "for a changed source, replace target or checksum).", ""]
             continue
         out += ["| Entry | From | To |", "|---|---|---|"]
         out += [f"| `{n}` | {a or 'added'} | {b or 'removed'} |" for n, a, b in rows] + [""]
@@ -633,6 +634,15 @@ def report_subject_mismatch(m: dict, text: str) -> str | None:
     ref = m["facts"].get("source_ref")
     if ref and to.group(1) != str(ref):
         return f"the report read ref {to.group(1)}, not the manifest's source_ref {ref}"
+    # The account the reader signed is the one the age check enforces.
+    a = m.get("adoption") or {}
+    for label, key in (("Published", "published"), ("Adopted", "adopted"), ("Fast path", "fast_path")):
+        if key not in a:
+            continue
+        want = str(a[key]) if a[key] else "none"
+        row = re.search(rf"(?m)^\| {label} \| (\S+)", text)
+        if not row or row.group(1) != want:
+            return f"the report's {label} row says {row.group(1) if row else 'nothing'}, the adoption record {want}"
     return None
 
 
@@ -663,9 +673,10 @@ def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
 
 
 # bump refuses the version already pinned, so a report is redone from the state before the bump.
-REDO_BUMP = ("commit other edits to the manifest and the files bump listed as rewritten, then take those files "
-             "back to before the bump (`git revert` the bump's commit, or, uncommitted, `git restore --staged "
-             "--worktree` them) and run bump again; it writes the report again in place")
+REDO_BUMP = ("commit other edits to the files the bump changed (`git status` lists them: the manifest, the files "
+             "it listed as rewritten and any lock files --lockfiles regenerated), then take them back to before "
+             "the bump (`git revert` the bump's commit, or, uncommitted, `git restore --staged --worktree` them) "
+             "and run bump again; it writes the report again in place")
 
 
 def cmd_sign_report(root, args):
@@ -878,12 +889,22 @@ def adoption_gate(m: dict, new: str, sets: dict, args, today: datetime.date) -> 
 def cmd_bump(root, args):
     m = load_manifest(root, args.name)
     old, new = m["version"], args.version.lstrip("v")
-    if new == old:
-        # The report for this version, and its signature, would be replaced by one over an empty range.
-        print(f"{args.name} is already at {new}; bump moves to another version and leaves this one's report "
-              "and signature as they are")
-        return 1
     sets = dict(s.split("=", 1) for s in args.set or [])
+    pinned_ref = m["facts"].get("source_ref")
+    if pinned_ref is not None:
+        # The report reads source_ref, and sign-report compares the report's To ref with it.
+        if not sets.get("source_ref"):
+            print(f"{args.name} pins its upstream by the source_ref fact: pass --set source_ref=<the release's "
+                  "commit>; the report reads that ref")
+            return 1
+        if getattr(args, "to_ref", None) and args.to_ref != sets["source_ref"]:
+            print("--to-ref names another ref than --set source_ref; drop --to-ref, the report reads source_ref")
+            return 1
+    if new == old and (pinned_ref is None or sets["source_ref"] == str(pinned_ref)):
+        # The report for this version, and its signature, would be replaced by one over an empty range.
+        print(f"{args.name} is already at {new}" + (f" and {pinned_ref}" if pinned_ref is not None else "")
+              + "; bump moves to another version or source_ref and leaves this report and signature as they are")
+        return 1
     adoption = adoption_gate(m, new, sets, args, utc_today())
     if adoption is None:
         return 1
@@ -1272,6 +1293,13 @@ def _self_test():
             print("[self-test FAIL] verify-report refused a report signed by a listed signer")
             return 1
         signed = {q: q.read_bytes() for q in (rpt, rpt.with_name(rpt.name + ".sig"))}
+        bar = yaml.safe_load((t / DEPS_DIR / "foo.yaml").read_text())
+        bar["name"], bar["facts"]["source_ref"] = "bar", "v1.3.0"
+        (t / DEPS_DIR / "bar.yaml").write_text(yaml.safe_dump(bar))
+        if cmd_bump(t, argparse.Namespace(**{**vars(ns), "name": "bar", "version": "1.4.0", "set": []})) == 0:
+            print("[self-test FAIL] bump of a source_ref manifest ran with no --set source_ref")
+            return 1
+        (t / DEPS_DIR / "bar.yaml").unlink()
         if cmd_bump(t, ns) == 0 or any(q.read_bytes() != b for q, b in signed.items()):
             print("[self-test FAIL] a bump to the version already pinned replaced its signed report")
             return 1

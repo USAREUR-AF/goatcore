@@ -79,10 +79,10 @@ start() {  # start <kratos|hydra> <image>
 }
 
 checks() {  # checks <label>
-  if python3 "$HERE/ory_client.py" sign-in "http://127.0.0.1:$KPUB" "$IDENT" "$PASS"; then
+  if printf '%s\n' "$PASS" | python3 "$HERE/ory_client.py" sign-in "http://127.0.0.1:$KPUB" "$IDENT"; then
     say "  PASS $1: identity signs in through Kratos and whoami answers"
   else fail "$1: Kratos sign-in"; $DOCKER logs "$TAG-kratos" 2>&1 | tail -10; fi
-  if python3 "$HERE/ory_client.py" token "http://127.0.0.1:$HPUB" "http://127.0.0.1:$HADM" "$CID" "$CSECRET"; then
+  if printf '%s\n' "$CSECRET" | python3 "$HERE/ory_client.py" token "http://127.0.0.1:$HPUB" "http://127.0.0.1:$HADM" "$CID"; then
     say "  PASS $1: client gets a token from Hydra and introspection says active"
   else fail "$1: Hydra client_credentials token"; $DOCKER logs "$TAG-hydra" 2>&1 | tail -10; fi
 }
@@ -103,7 +103,7 @@ start kratos "$KNOW" || { echo "[ERROR] $KNOW does not start"; exit 1; }
 start hydra "$HNOW" || { echo "[ERROR] $HNOW does not start"; exit 1; }
 if [ -z "$DUMP" ]; then
   IDENT="candidate@example.invalid"; PASS="cand-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
-  python3 "$HERE/ory_client.py" seed-identity "http://127.0.0.1:$KADM" "$IDENT" "$PASS" || { echo "[ERROR] seeding the identity"; exit 1; }
+  printf '%s\n' "$PASS" | python3 "$HERE/ory_client.py" seed-identity "http://127.0.0.1:$KADM" "$IDENT" || { echo "[ERROR] seeding the identity"; exit 1; }
   CSECRET="cand-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
   CID="$(CANDIDATE_CLIENT_SECRET="$CSECRET" python3 "$HERE/ory_client.py" seed-client "http://127.0.0.1:$HADM")" \
     && [ -n "$CID" ] || { echo "[ERROR] seeding the client"; exit 1; }
