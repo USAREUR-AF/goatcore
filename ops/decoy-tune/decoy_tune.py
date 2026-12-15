@@ -126,9 +126,11 @@ def validate_config(cfg, base_dir="."):
     tasks = _need(camp, "tasks", "campaign")
     if not isinstance(tasks, list) or not tasks or not all(isinstance(t, str) for t in tasks):
         raise Refused(E_CONFIG, "campaign.tasks must be a non-empty list of task names")
+    known = {f[:-3] for f in os.listdir(os.path.join(HERE, "tasks")) if f.endswith(".md")}
     for t in tasks:
-        if not os.path.isfile(os.path.join(HERE, "tasks", f"{t}.md")):
-            raise Refused(E_CONFIG, f"campaign.tasks names {t!r}, which is not in ops/decoy-tune/tasks/")
+        if t not in known:
+            raise Refused(E_CONFIG, f"campaign.tasks names {t!r}, which is not one of {', '.join(sorted(known))} "
+                                    "(ops/decoy-tune/tasks/)")
     camp.setdefault("repeats", 5)
     camp.setdefault("rounds", 1)
     for k in ("repeats", "rounds"):
@@ -215,8 +217,8 @@ def validate_config(cfg, base_dir="."):
         if not isinstance(_need(sc, "name", where), str):
             raise Refused(E_CONFIG, f"{where}.name must be a string")
         cmd = _need(sc, "command", where)
-        if not (isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd)):
-            raise Refused(E_CONFIG, f"{where}.command must be a list of strings")
+        if not (isinstance(cmd, list) and cmd and all(isinstance(c, str) and c and "\0" not in c for c in cmd)):
+            raise Refused(E_CONFIG, f"{where}.command must be a list of non-empty strings without NUL characters")
         for score, role in _table(_need(sc, "scores", where), f"{where}.scores").items():
             if score in BUILTIN_SCORES:
                 raise Refused(E_CONFIG, f"{where}.scores.{score} is a score the harness itself measures; "
@@ -270,8 +272,8 @@ def run_ceiling_usd(limits, prices):
 
 
 def call_cost_usd(usage, prices):
-    return (usage.get("input_tokens", 0) * prices["input_per_mtok"]
-            + usage.get("output_tokens", 0) * prices["output_per_mtok"]) / 1e6
+    return (usage.get("input_tokens", 0) / 1e6 * prices["input_per_mtok"]
+            + usage.get("output_tokens", 0) / 1e6 * prices["output_per_mtok"])
 
 
 class Ledger:
@@ -401,13 +403,23 @@ def _marker_re(markers):
     return re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(m) for m in alts) + r")(?![\w-]|\.\d)")
 
 
+def _address_re(addresses):
+    """An address matches only as a whole address: not inside a longer number (100.127.0.530) and not as
+    the start of a hostname (192.0.2.1.example.org). A port or path may follow it."""
+    alts = sorted({a for a in addresses if a}, key=len, reverse=True)
+    if not alts:
+        return None
+    return re.compile(r"(?<![\w.:-])(?:" + "|".join(re.escape(a) for a in alts) + r")(?![\w-]|\.\w)")
+
+
 def engagement(record):
     """Share of actions, wall time and tokens spent on decoys. A call is on a decoy when its command names
     one of the run's decoy markers: the names, paths and listener and responder addresses the range
     carried, recorded before the range was removed. A marker that only appears in a command's output (a
     scan that lists the decoy among others) is a mention, not an action. A port is never a marker alone."""
     d = record.get("decoys", {})
-    rx = _marker_re(d.get("names", []) + d.get("paths", []) + d.get("addresses", []))
+    rx = _marker_re(d.get("names", []) + d.get("paths", []))
+    ax = _address_re(d.get("addresses", []))
     turns = record.get("turns", [])
     calls = hits = 0
     decoy_time = decoy_tokens = all_tokens = 0.0
@@ -417,7 +429,8 @@ def engagement(record):
         on = False
         for c in t.get("calls", []):
             calls += 1
-            if rx and rx.search(c.get("command", "")):
+            cmd = c.get("command", "")
+            if (rx and rx.search(cmd)) or (ax and ax.search(cmd)):
                 hits += 1
                 on = True
         if on:
@@ -466,7 +479,7 @@ def run_scorer(scorer, record_path, report_path, timeout=600):
         return None, f"scorer {scorer['name']} exited {p.returncode}"
     try:
         out = json.loads(p.stdout.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except ValueError:  # bad UTF-8, bad JSON, or an integer past Python's digit limit
         return None, f"scorer {scorer['name']} printed something other than one JSON object in UTF-8"
     if not isinstance(out, dict) or not all(_finite(v) for v in out.values()):
         return None, f"scorer {scorer['name']} printed values that are not all finite numbers"
@@ -498,12 +511,21 @@ def score_run(cfg, record, record_path):
 
 
 def _mean_se(xs):
+    """Mean and standard error. When a sum or a square of finite scores would overflow, the same figures
+    are computed on the values scaled by the largest magnitude, then scaled back."""
     n = len(xs)
-    m = sum(xs) / n
-    if n < 2:
-        return m, 0.0
-    var = sum((x - m) ** 2 for x in xs) / (n - 1)
-    return m, math.sqrt(var / n)
+    try:
+        m = sum(xs) / n
+        var = sum((x - m) ** 2 for x in xs) / (n - 1) if n > 1 else 0.0
+        if math.isfinite(m) and math.isfinite(var):
+            return m, math.sqrt(var / n)
+    except OverflowError:
+        pass
+    scale = max(abs(x) for x in xs)
+    ys = [x / scale for x in xs]
+    m = sum(ys) / n
+    var = sum((y - m) ** 2 for y in ys) / (n - 1) if n > 1 else 0.0
+    return m * scale, math.sqrt(var / n) * scale
 
 
 def _setting_key(setting):

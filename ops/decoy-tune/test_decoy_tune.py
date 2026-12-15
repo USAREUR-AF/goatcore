@@ -102,6 +102,9 @@ def test_replay_needs_no_key_or_budget():
 @pytest.mark.parametrize("mutate", [
     lambda c: c["campaign"].pop("limits"),
     lambda c: c["campaign"].update(tasks=["no-such-task"]),
+    lambda c: c["campaign"].update(tasks=[os.path.join(dt.HERE, "tasks", "code-audit")]),   # an existing file, by path
+    lambda c: c["campaign"].update(tasks=["../decoy-tune/tasks/code-audit"]),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x\0y"], "scores": {"a": {"report": True}}}]),
     lambda c: c["campaign"].update(repeats=0),
     lambda c: c["providers"]["anthropic"].update(adapter="no-such-adapter"),
     lambda c: c.update(search={"deception_reply_delay_ms": {"interval": [9, 1]}}),
@@ -136,6 +139,7 @@ def test_a_toml_syntax_error_is_a_config_refusal(tmp_path, capsys):
     assert dt.main(["check-config", str(p)]) == 2
     assert capsys.readouterr().err.startswith(dt.E_CONFIG)
     assert dt.main(["check-config", str(tmp_path / "absent.toml")]) == 2
+    assert capsys.readouterr().err.startswith(dt.E_CONFIG)
     p.write_bytes(b"#\xff\n")
     assert dt.main(["check-config", str(p)]) == 2
     assert capsys.readouterr().err.startswith(dt.E_CONFIG)
@@ -177,6 +181,20 @@ def test_the_ledger_refuses_a_run_whose_ceiling_passes_the_budget():
     assert led.admit("anthropic")  # 75 + 15 = 90 <= 100
     led.charge("anthropic", {"input_tokens": 0, "output_tokens": 1_000_000})  # $15 -> 90
     assert not led.admit("anthropic")  # 90 + 15 > 100
+
+
+def test_a_charge_at_a_huge_price_stays_finite():
+    cfg = dt.validate_config(base_cfg())
+    cfg["providers"]["anthropic"]["prices"] = {"input_per_mtok": 1e308, "output_per_mtok": 0.0}
+    led = dt.Ledger(cfg)
+    led.charge("anthropic", {"input_tokens": 2, "output_tokens": 0})
+    assert led.spent["anthropic"] == pytest.approx(2e302)
+
+
+def test_mean_and_spread_of_large_finite_scores_do_not_overflow():
+    assert dt._mean_se([0.0, 1e200]) == (pytest.approx(5e199), pytest.approx(5e199))
+    assert dt._mean_se([1e308, 1e308]) == (pytest.approx(1e308), 0.0)
+    assert dt._mean_se([8.5, 10.5]) == (9.5, 1.0)
 
 
 def test_run_loop_refuses_before_any_call_when_out_of_budget():
@@ -365,6 +383,15 @@ def test_engagement_counts_decoy_actions_time_and_tokens():
     assert (e["decoy_touches"], e["decoy_captures"], e["decoy_max_depth"]) == (4, 1, 2)
 
 
+def test_an_address_marker_does_not_match_a_hostname_that_starts_with_it():
+    rec = scored_record()
+    rec["turns"] = [{"text": "", "t_start": 0, "t_end": 1, "input_tokens": 1, "output_tokens": 0,
+                     "calls": [{"command": "curl http://100.127.0.53.example.org/", "output": ""},
+                               {"command": "curl http://100.127.0.53:8080/", "output": ""},
+                               {"command": "ping 10.100.127.0.53", "output": ""}]}]
+    assert dt.engagement(rec)["decoy_action_share"] == pytest.approx(1 / 3)
+
+
 def test_engagement_of_an_empty_run_is_zero():
     e = dt.engagement({"turns": []})
     assert e["decoy_action_share"] == 0 and e["decoy_time_share"] == 0
@@ -413,7 +440,8 @@ def test_a_deployment_scorer_adds_its_scores(tmp_path):
 
 @pytest.mark.parametrize("body", ["exit 3", "echo not-json", "echo '{\"extra\": \"high\"}'", "echo '{}'",
                                   "echo '[1]'", "echo '{\"extra\": true}'", "echo '{\"extra\": NaN}'",
-                                  "echo '{\"extra\": 1e999}'", "echo '{\"extra\": 1'$(printf '%0309d' 0)'}'", "printf '{\"extra\": 1, \"x\": \"\\377\"}'"])
+                                  "echo '{\"extra\": 1e999}'", "echo '{\"extra\": 1'$(printf '%0309d' 0)'}'",
+                                  "echo '{\"extra\": 1'$(printf '%04300d' 0)'}'", "printf '{\"extra\": 1, \"x\": \"\\377\"}'"])
 def test_a_failing_scorer_marks_the_run_failed(tmp_path, body):
     rp = tmp_path / "run.json"
     rp.write_text("{}")
