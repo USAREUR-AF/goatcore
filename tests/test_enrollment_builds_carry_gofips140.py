@@ -47,7 +47,7 @@ ENTERS_IN_FILE = re.compile(r"^\s*working-directory:\s*[\"']?ops/enrollment[\"']
 STEP = re.compile(r"^\s*-\s+name:")
 PKG_DIR = re.compile(r"^ops/enrollment/cmd/(?:%s)/[^/]+\.go$" % "|".join(re.escape(b) for b in BINARIES))
 PKG_BUILD = re.compile(r'"go",\s*"build",.*"\."\s*\)')
-MOVES_DIR = re.compile(r"\.Dir\s*=")
+MOVES_DIR = re.compile(r"\.Dir\s*=(?!\s*\"\.\"\s*$)")
 TARGET_VAR = re.compile(r"(?<![\w/])\./cmd/\$\{?[A-Za-z_]\w*\}?(?![\w/-])")
 ASSIGNS = re.compile(r"\bGOFIPS140\s*[=:]")
 SETTING = re.compile(r"\bGOFIPS140\s*[=:]\s*[\"']?v1\.0\.0-c2097c7c\b")
@@ -61,10 +61,8 @@ SKIP_SUFFIXES = (".md", ".golden.json")
 SKIP_PREFIXES = ("ops/enrollment/tests/", "tests/test_enrollment_builds_carry_gofips140.py")
 
 # (path, line number when listed, stripped line text). Matched on path and text, as a multiset;
-# the line number is for the reader. Emptied by the change that puts these callers on GOFIPS140.
-KNOWN_UNSET = [
-    ("ops/scripts/external-service-finish.py", 529, "run([\"go\", \"run\", \"./cmd/name-snapshot-sign\", \"--snapshot\", \"../dns/%s/name-snapshot.json\" % facts[\"zone_dir\"],"),
-]
+# the line number is for the reader. Empty: every caller sets GOFIPS140, and a new site without it fails.
+KNOWN_UNSET = []
 
 NEGATIVE_CONTROL = [
     (".github/workflows/enrollment.yml", 168, "( cd \"$RUNNER_TEMP/before/ops/enrollment\" && for c in cmd/*/; do go build -o \"$RUNNER_TEMP/before/bin/$(basename \"$c\")\" \"./$c\"; done )"),
@@ -236,6 +234,11 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = src\n',
                        name="x_test.go", where="ops/enrollment/cmd/wg-cp0")
         self.assertEqual(list(sites(d)), [])
+
+    def test_a_dir_of_the_package_itself_keeps_the_site(self):
+        d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = "."\n',
+                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)])
 
 
 if __name__ == "__main__":
