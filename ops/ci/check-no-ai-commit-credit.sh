@@ -31,8 +31,12 @@ head=$2
 
 # Names of AI models and assistants, matched as whole words, case-insensitive.
 names='claude|opus|sonnet|gemini|codex|copilot|chatgpt|openai|anthropic'
-# An identity: one of the names, a "[bot]" login, or the word "bot".
-identity="(^|[^a-z0-9])(${names})([^a-z0-9]|$)|\\[bot\\]|(^|[^a-z0-9])bot([^a-z0-9]|$)"
+# Generic AI identities: "AI Agent", "ai-assistant", "LLM", "language model".
+# "AI" alone is not one: it is also a person's name.
+generic_id='(^|[^a-z0-9])(ai[^a-z0-9]?(agent|assistant|model|bot)|llm|language[^a-z0-9]?model)([^a-z0-9]|$)'
+# An identity: one of the names, a generic AI identity, a "[bot]" login, or
+# the word "bot".
+identity="(^|[^a-z0-9])(${names})([^a-z0-9]|$)|${generic_id}|\\[bot\\]|(^|[^a-z0-9])bot([^a-z0-9]|$)"
 # Identities that stay allowed: Dependabot and GitHub Actions.
 allowed='^(dependabot(\[bot\])?|github-actions(\[bot\])?|([0-9]+\+)?(dependabot|github-actions)\[bot\]@users\.noreply\.github\.com)$'
 # A credit: a credit verb, then with/by/using/via, then a model's name, or "AI"
@@ -42,8 +46,11 @@ allowed='^(dependabot(\[bot\])?|github-actions(\[bot\])?|([0-9]+\+)?(dependabot|
 # A bot is credited by a "[bot]" login anywhere, or by "a bot" ending the line.
 # Dependabot and GitHub Actions stay allowed: their logins are removed from a
 # line before it is matched.
-generic="(an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm|an? bot)[[:space:]]*[.!)]?[[:space:]]*$"
-target="((${names})([^a-z0-9]|$)|[a-z0-9_.-]+\\[bot\\]|${generic})"
+# Inline Markdown around the credited name still credits it: "[Codex]",
+# "**Codex**", "`Codex`".
+md='[][*_`~]*'
+generic="(an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm|an? bot)${md}[[:space:]]*[.!)]?[[:space:]]*$"
+target="${md}((${names})([^a-z0-9]|$)|[a-z0-9_.-]+\\[bot\\]|${generic})"
 credit="(^|[^a-z0-9])(generated|written|authored|co-authored|created|drafted|produced|assisted|coded|made)( [a-z-]+)? (with|by|using|via|in)( the help of)? ${target}|(^|[^a-z0-9])(${names}) code([^a-z0-9]|$)"
 
 is_identity() {

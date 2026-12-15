@@ -159,3 +159,35 @@ scan() {
   run bash -c "cd '$T' && bash '$SCAN' main"
   [ "$status" -eq 2 ]
 }
+
+@test "a generic AI identity is refused as author, committer and co-author" {
+  commit "AI Agent" "12345678+octocat@users.noreply.github.com" "fix: a thing"
+  scan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"author name 'AI Agent'"* ]]
+  git -C "$T" checkout -q -B pr main
+  commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "fix: a thing" "Octo Cat" "llm@example.org"
+  scan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"committer email 'llm@example.org'"* ]]
+  git -C "$T" checkout -q -B pr main
+  commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "$(printf 'fix: a thing\n\nCo-authored-by: AI Agent <ai-agent@example.org>')"
+  scan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"trailer names an AI or bot"* ]]
+}
+
+@test "a person named Ai passes" {
+  commit "Ai Weiwei" "12345678+octocat@users.noreply.github.com" "fix: a thing"
+  scan
+  [ "$status" -eq 0 ]
+}
+
+@test "a credit wrapped in inline Markdown is refused" {
+  for line in "Generated with [Codex]" "Generated with **Codex**" 'written by `Gemini`' "Generated with [Codex](https://example.org)" "assisted by **AI**" "Written by _goat-agent[bot]_"; do
+    git -C "$T" checkout -q -B pr main
+    commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "$(printf 'fix: a thing\n\n%s' "$line")"
+    scan
+    [ "$status" -eq 1 ] || { echo "not refused: $line"; return 1; }
+  done
+}
