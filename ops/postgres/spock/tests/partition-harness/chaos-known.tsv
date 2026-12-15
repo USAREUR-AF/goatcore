@@ -34,6 +34,7 @@ skew	kratos-c2-owner-edit-at-a-save-at-b	spock.exception_log / spock.resolutions
 skew	kratos-c2-reissue-crosses-save-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	kratos-c2-reset-2fa-at-a-save-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	kratos-c2-transfer-at-a-group-remove-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
+skew	kratos-c3-deactivate-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	kratos-c3-deactivate-by-api-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	kratos-x6-group-remove-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	netbird-c1-peer-provenance-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
