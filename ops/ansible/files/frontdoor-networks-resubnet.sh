@@ -33,12 +33,21 @@ net_id() {
     docker network inspect "$1" --format '{{.Id}}' 2>/dev/null || true
 }
 
+# The network ID container $2 records for network $1: "none" when it has no
+# entry for it, "" when it has one without an ID yet (a stopped container
+# connected since it last ran), or the ID.
+entry_id() {
+    docker inspect "$2" --format \
+        "{{with index .NetworkSettings.Networks \"$1\"}}{{.NetworkID}}{{else}}none{{end}}"
+}
+
 # True when container $2 is attached to network $1 as it exists now (running or stopped).
 attached() {
-    local id
+    local id e
     id=$(net_id "$1")
     [[ -n "$id" ]] || return 1
-    [[ "$(docker inspect "$2" --format "{{with index .NetworkSettings.Networks \"$1\"}}{{.NetworkID}}{{end}}")" == "$id" ]]
+    e=$(entry_id "$1" "$2")
+    [[ "$e" == "$id" || -z "$e" ]]
 }
 
 # Write the record for network $1 (target subnet $2, internal $3).
@@ -99,6 +108,8 @@ apply() {
         read -r c rest <<<"$rest"
         docker inspect "$c" >/dev/null 2>&1 || continue
         attached "$net" "$c" && continue
+        # An entry left from the network before it was recreated: drop it first.
+        [[ "$(entry_id "$net" "$c")" == none ]] || docker network disconnect --force "$net" "$c"
         a=()
         for x in $rest; do
             a+=(--alias "$x")
