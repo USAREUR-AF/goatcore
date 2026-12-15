@@ -22,13 +22,15 @@ osquery reports host state, not events with a severity, so an osquery query page
 
 A rule may be promoted when it produced **no event on any host of the development goatnet for 14 consecutive days**, with the rule as it will be promoted. Fourteen days spans two of Falco's seven-day file retentions and, on the development goatnet, the deploys and package updates that are the expected false-positive sources below. A change to a rule's condition (a narrowing, an exception list) restarts its 14 days.
 
-The 14 days count only while the rule's sensor ran. Each sensor role writes `goat_edr_sensor_unit_active` (1 when the sensor's unit is active, written by the role's health timer), and on every host it must be 1 for the whole window, with no gap in the series:
+The 14 days count only while the rule's sensor ran. Each sensor role writes `goat_edr_sensor_unit_active` (1 when the sensor's unit is active, written by the role's health timer), and on every host it must be 1 for the whole window, with no gap. Three queries per sensor (`<sensor>` is `falco` or `osquery`), each per host:
 
 ```
-min by (instance) (min_over_time(goat_edr_sensor_unit_active{sensor="<falco or osquery>"}[14d]))
+min_over_time(goat_edr_sensor_unit_active{sensor="<sensor>"}[14d])
+count_over_time(goat_edr_sensor_unit_active{sensor="<sensor>"}[14d:5m])
+max_over_time((time() - node_textfile_mtime_seconds{file=~".*goat_edr_sensor_<sensor>\\.prom"})[14d:5m])
 ```
 
-A host where this is 0, or where the series has a gap, restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
+The first must be 1: the unit never reported inactive. The second must be 4032 (14 days of 5-minute steps): `min_over_time` reads only the samples present, so this count is what shows a gap in the series. The third must be at most 300: node-exporter serves the last file written, so a health timer that stopped leaves the series at its old value, and a file older than five minutes is the state `EdrSensorCheckStalled` treats as unknown. A host that fails any of the three restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
 
 Measured once the counter is built, per rule, on the development goatnet's Prometheus:
 
