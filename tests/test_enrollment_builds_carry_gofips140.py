@@ -77,17 +77,43 @@ def _norm(line):
     return re.sub(r"\.into\(\)|[\"'`,\[\]\\]|^\s*-\s", " ", line)
 
 
+def _call_args(lines, i, start):
+    """The top-level arguments after `start` on line i, up to the call's closing
+    parenthesis, read over at most CALL_LINES lines: (stripped arguments, last line)."""
+    depth, quote, args, cur, end = 0, None, [], "", i
+    text = lines[i][start:]
+    while True:
+        for ch in text:
+            if quote:
+                cur += ch
+                if ch == quote:
+                    quote = None
+            elif ch in "\"`":
+                quote, cur = ch, cur + ch
+            elif ch == "(":
+                depth, cur = depth + 1, cur + ch
+            elif ch == ")":
+                if depth == 0:
+                    return [a.strip() for a in args + [cur] if a.strip()], end
+                depth, cur = depth - 1, cur + ch
+            elif ch == "," and depth == 0:
+                args, cur = args + [cur], ""
+            else:
+                cur += ch
+        if end + 1 >= min(len(lines), i + CALL_LINES):
+            return None, end
+        end += 1
+        text = " " + lines[end]
+
+
 def _builds_own_package(lines, i):
     """Line i opens a `"go", "build"` call with "." among its arguments, and the
     call's variable is not given another directory within three lines after it."""
     m = PKG_BUILD.search(lines[i])
     if not m:
         return False
-    args, end = lines[i][m.end():], i
-    while ")" not in args and end + 1 < min(len(lines), i + CALL_LINES):
-        end += 1
-        args += " " + lines[end]
-    if ")" not in args or '"."' not in [a.strip() for a in args.split(")")[0].split(",")]:
+    args, end = _call_args(lines, i, m.end())
+    if args is None or '"."' not in args:
         return False
     recv = PKG_RECEIVER.search(lines[i][:m.start()])
     if not recv:
@@ -260,6 +286,11 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
 
     def test_a_package_build_over_several_lines_is_a_site(self):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin,\n\t\t".",\n\t)\n',
+                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(1, False)])
+
+    def test_a_nested_call_before_the_dot_keeps_the_site(self):
+        d = self._tree('\tcmd := exec.Command("go", "build", "-o", filepath.Join(work, "ca-init"), ".")\n',
                        name="x_test.go", where="ops/enrollment/cmd/ca-init")
         self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(1, False)])
 
