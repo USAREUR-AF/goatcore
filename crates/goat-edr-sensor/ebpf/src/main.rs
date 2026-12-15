@@ -144,7 +144,7 @@ fn emit(kind: Kind, o: &Offsets, d: &Detail, exec_name: *const u8) {
         (*r)._pad = 0;
         (*r).local_port = d.local_port;
         (*r).remote_port = d.remote_port;
-        (*r)._pad2 = 0;
+        (*r).exec_id = read::<u32>(task, o.task_self_exec_id).unwrap_or(0);
         (*r).inode = d.inode;
         (*r).local_addr = d.local_addr;
         (*r).remote_addr = d.remote_addr;
@@ -186,14 +186,32 @@ pub fn exec(ctx: TracePointContext) -> u32 {
     0
 }
 
+/// Whether the exiting thread ends its process. do_exit decrements
+/// `signal->live` before this tracepoint, so the last thread out reads 0,
+/// even when the leader called pthread_exit earlier. Threads that exit
+/// together can each read 0; the adapter names the first such exit and
+/// leaves the rest untranslated. Without the offsets, the leader's exit
+/// stands for the process.
+#[inline(always)]
+fn group_dead(o: &Offsets) -> bool {
+    // SAFETY: a helper without arguments.
+    let task = unsafe { gen::bpf_get_current_task() } as *const u8;
+    match read::<*const u8>(task, o.task_signal).and_then(|s| read::<i32>(s, o.signal_live)) {
+        Some(live) => live == 0,
+        None => {
+            let pid_tgid = bpf_get_current_pid_tgid();
+            pid_tgid as u32 == (pid_tgid >> 32) as u32
+        }
+    }
+}
+
 #[tracepoint]
 pub fn exit(_ctx: TracePointContext) -> u32 {
-    let pid_tgid = bpf_get_current_pid_tgid();
+    let Some(o) = OFFSETS.get(0) else { return 0 };
     // A thread's exit is not the process's.
-    if pid_tgid as u32 != (pid_tgid >> 32) as u32 {
+    if !group_dead(o) {
         return 0;
     }
-    let Some(o) = OFFSETS.get(0) else { return 0 };
     emit(Kind::Exit, o, &NO_DETAIL, core::ptr::null());
     0
 }

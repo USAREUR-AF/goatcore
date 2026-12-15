@@ -1,8 +1,10 @@
 //! `goat-edr-sensor run --config <file>`: loads the kernel half, keeps
 //! `SPIFFE_BY_CGROUP` in step with the cgroup tree, and appends each record
 //! the kernel half submits to the output file as one JSON line. Runs as root
-//! (CAP_BPF, CAP_PERFMON, CAP_SYS_RESOURCE). When it exits its programs
-//! detach; the pinned maps stay for the next start, which reconciles them.
+//! (CAP_BPF, CAP_PERFMON, CAP_SYS_RESOURCE). SIGTERM or SIGINT stops it
+//! after the records already read are written and the metrics rewritten.
+//! When it exits its programs detach; the pinned maps stay for the next
+//! start, which reconciles them.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -11,6 +13,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -19,7 +22,7 @@ use aya::programs::{FEntry, FExit, TracePoint};
 use aya::sys::SyscallError;
 use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
 
-use goat_edr_sensor::cgroups::{self, Change, Watch};
+use goat_edr_sensor::cgroups::{is_cgroup2, Change, Watch};
 use goat_edr_sensor::config::{Config, CONFIG_ERROR, LOAD_ERROR};
 use goat_edr_sensor::metrics::{self, Counters};
 use goat_edr_sensor::spiffe::{FileSource, SpiffeSource};
@@ -29,6 +32,31 @@ use goat_edr_sensor_common::{
 };
 
 const USAGE: &str = "usage: goat-edr-sensor run --config <file>";
+
+/// The most ring buffer records one pass of the loop writes; the rest wait
+/// for the next pass, so cgroup changes are read between them.
+const RECORDS_PER_PASS: usize = 4096;
+
+/// Set by SIGTERM or SIGINT.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// SIGTERM and SIGINT set [`STOP`]; without SA_RESTART, so `poll` returns.
+fn stop_on_signals() {
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: a zeroed sigaction with a handler that only stores an
+        // atomic is valid; sa_mask is emptied before use.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
 
 fn parse_args(args: &[String]) -> Result<PathBuf> {
     match args {
@@ -202,6 +230,17 @@ fn run(cfg: &Config) -> Result<()> {
     raise_memlock();
     let source =
         FileSource::load(&cfg.spiffe_map).map_err(|e| anyhow::anyhow!("{CONFIG_ERROR}: {e:#}"))?;
+    match is_cgroup2(&cfg.cgroup_root) {
+        Ok(true) => {}
+        Ok(false) => bail!(
+            "{CONFIG_ERROR}: cgroup_root {} is not on a cgroup v2 file system",
+            cfg.cgroup_root.display()
+        ),
+        Err(e) => bail!(
+            "{CONFIG_ERROR}: cgroup_root {}: {e}",
+            cfg.cgroup_root.display()
+        ),
+    }
     let blob = std::fs::read("/sys/kernel/btf/vmlinux")
         .map_err(|e| load_error("to read its BTF (/sys/kernel/btf/vmlinux)", e))?;
     let kbtf = btf::Btf::parse(&blob).map_err(|e| load_error("BTF parsing", e))?;
@@ -226,9 +265,9 @@ fn run(cfg: &Config) -> Result<()> {
         Array::try_from(bpf.map_mut("OFFSETS").context("no map OFFSETS")?)?;
     off_map.set(0, offs, 0)?;
 
-    let (inodes, missing) = watched::resolve(&cfg.watched_paths);
-    for m in &missing {
-        eprintln!("goat-edr-sensor: watched path {m} does not exist; not watched");
+    let (inodes, not_watched) = watched::resolve(&cfg.watched_paths);
+    for m in &not_watched {
+        eprintln!("goat-edr-sensor: watched path {m}; not watched");
     }
     let mut wmap: BpfHashMap<_, InodeKey, u8> = BpfHashMap::try_from(
         bpf.map_mut("WATCHED_INODES")
@@ -250,8 +289,10 @@ fn run(cfg: &Config) -> Result<()> {
         counters: Counters::default(),
     };
     let mut watch = Watch::new(&cfg.cgroup_root)?;
-    let tree = cgroups::scan(&cfg.cgroup_root);
-    watch.add_all(&tree);
+    let tree = watch.start();
+    for e in watch.take_errors() {
+        eprintln!("goat-edr-sensor: cgroup {e}");
+    }
     ids.reconcile(&tree);
 
     let drops: PerCpuArray<MapData, u64> =
@@ -278,8 +319,21 @@ fn run(cfg: &Config) -> Result<()> {
         cfg.output.display()
     );
 
+    stop_on_signals();
+    let write_metrics = |counters: &mut Counters, watch: &Watch| {
+        let Some(dir) = &cfg.metrics_dir else { return };
+        for a in AREAS {
+            if let Ok(v) = drops.get(&(a as u32), 0) {
+                counters.dropped[a as usize] = v.iter().sum();
+            }
+        }
+        counters.cgroup_watch = watch.stats;
+        if let Err(e) = metrics::write(dir, counters) {
+            eprintln!("goat-edr-sensor: {e:#}");
+        }
+    };
     let mut last_metrics = Instant::now() - Duration::from_secs(60);
-    loop {
+    while !STOP.load(Ordering::Relaxed) {
         let mut fds = [
             libc::pollfd {
                 fd: ring.as_raw_fd(),
@@ -300,8 +354,12 @@ fn run(cfg: &Config) -> Result<()> {
                 Change::Removed(id) => ids.remove(id),
             }
         }
+        for e in watch.take_errors() {
+            eprintln!("goat-edr-sensor: cgroup {e}");
+        }
         let offset = boot_to_unix_ns();
-        while let Some(item) = ring.next() {
+        for _ in 0..RECORDS_PER_PASS {
+            let Some(item) = ring.next() else { break };
             let Some(r) = record::from_bytes(&item) else {
                 ids.counters.unreadable += 1;
                 continue;
@@ -316,20 +374,15 @@ fn run(cfg: &Config) -> Result<()> {
             writeln!(out, "{v}")?;
         }
         out.flush()?;
-        if let Some(dir) = &cfg.metrics_dir {
-            if last_metrics.elapsed() >= Duration::from_secs(15) {
-                for a in AREAS {
-                    if let Ok(v) = drops.get(&(a as u32), 0) {
-                        ids.counters.dropped[a as usize] = v.iter().sum();
-                    }
-                }
-                if let Err(e) = metrics::write(dir, &ids.counters) {
-                    eprintln!("goat-edr-sensor: {e:#}");
-                }
-                last_metrics = Instant::now();
-            }
+        if last_metrics.elapsed() >= Duration::from_secs(15) {
+            write_metrics(&mut ids.counters, &watch);
+            last_metrics = Instant::now();
         }
     }
+    out.flush()?;
+    write_metrics(&mut ids.counters, &watch);
+    eprintln!("goat-edr-sensor: stopped by signal");
+    Ok(())
 }
 
 fn main() -> ExitCode {
