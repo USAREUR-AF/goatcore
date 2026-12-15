@@ -92,7 +92,7 @@ def _builds_own_package(lines, i):
     recv = PKG_RECEIVER.search(lines[i][:m.start()])
     if not recv:
         return True
-    moved = re.compile(r"\b%s\.Dir\s*=(?!\s*\"\.\"\s*$)" % re.escape(recv.group(1)))
+    moved = re.compile(r"\b%s\.Dir\s*=(?!\s*\"\.\"\s*(?://.*)?$)" % re.escape(recv.group(1)))
     return not any(moved.search(y) for y in lines[end + 1:end + 4])
 
 
@@ -269,9 +269,10 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
         self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)])
 
     def test_a_dir_of_the_package_itself_keeps_the_site(self):
-        d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = "."\n',
-                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
-        self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)])
+        for line in ('\tcmd.Dir = "."\n', '\tcmd.Dir = "." // the package directory\n'):
+            d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n' + line,
+                           name="x_test.go", where="ops/enrollment/cmd/ca-init")
+            self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)], line)
 
 
 if __name__ == "__main__":
