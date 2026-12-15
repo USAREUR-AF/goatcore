@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built today, and kept: the WireGuard tunnel with an optional static preshared key (`simple-bn-wg-prepare.yml`), IPsec with IKEv2 (`encryption.ipsec`), and IPsec's hybrid ML-KEM exchange (`encryption.ipsec.hybrid`, RFC 9370) on Ubuntu 26.04, negotiated in CI with ML-KEM-768 and loaded with ML-KEM-1024. Designed, not built: ML-KEM-1024 as the default for `ipsec-pq` (decision 1), the `transport` field and its selection rule (decisions 1 to 4), the refreshed post-quantum preshared key of `wireguard-pq` (decision 2), the transport check, the lease and inbound drop rule by which it closes a link, and its metric (decisions 5 and 6) |
+| Status | Proposed. Built today, and kept: the WireGuard tunnel with an optional static preshared key (`simple-bn-wg-prepare.yml`), IPsec with IKEv2 (`encryption.ipsec`), and IPsec's hybrid ML-KEM exchange (`encryption.ipsec.hybrid`, RFC 9370) on Ubuntu 26.04, negotiated in CI with ML-KEM-768 and loaded with ML-KEM-1024. Designed, not built: ML-KEM-1024 as the default for `ipsec-pq` (decision 1), the `transport` field and its selection rule (decisions 1 to 4), the refreshed post-quantum preshared key of `wireguard-pq` (decision 2), the transport check and its metric (decisions 5 and 6) |
 | Date | 2026-12-15 |
 | Deciders | operator |
 | Repo scope | goat core: `ops/ansible/roles/simple-bn/` (declaration, tunnel tasks, refusals), `ops/ansible/simple-bn-wg-prepare.yml` and `roles/goat-peering-wg` (the WireGuard tunnel), `ops/simple-bn/bn_monitor.py` (status document, health, metric), design [`simple-boundary-node.md`](../design/simple-boundary-node.md) §4, §6, §7; the private overlay records each link's transport and reason |
@@ -126,8 +126,10 @@ name, one rule and one place where it is visible.
      `swanctl --list-sas` (the key exchange and the additional one, `KE1 ML_KEM_1024`, `KE1 ML_KEM_768` or none) and `wg show` with the
      Rosenpass state. When the negotiated transport differs from the declared one, it closes the link's sending path
      (the route into the tunnel in table 4101, or the policy route) and, for an `inbound` or `both` link, its inbound
-     port (a drop rule in the link's `simple_bn_ingress` table), until the two agree.
-   - The link stays open only while the check keeps confirming it. Each check that finds the two equal renews a
+     port, until the two agree. Its drop rule sits in a table of the check's own, `inet simple_bn_transport`, which
+     the ingress role's re-render of `simple_bn_ingress` does not remove; a drop in either table drops the packet.
+   - The link stays open only while the check keeps confirming it (designed, as the rest of the check: the inbound
+     drop and this lease are not built). Each check that finds the two equal renews a
      90-second lease; a separate timer, not the check, closes the sending path and the inbound port when the lease
      lapses. A check that stops, or cannot read a tunnel, therefore closes the link as a mismatch does, and the next
      check that finds the two equal reopens it.

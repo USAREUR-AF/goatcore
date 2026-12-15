@@ -292,7 +292,10 @@ protection needs a recorded reason, and a tunnel that does not match its declara
 - **Fail closed.** `hybrid: preferred` is refused, because it lets the far end pick a classical exchange. A
   `wireguard-pq` key not refreshed within its lifetime is replaced by a random key neither end holds. A root check
   reads `swanctl --list-sas` and `wg show` every 30 seconds, writes `/run/goat-sbn/transport.json`, and closes the
-  link's route into the tunnel while the negotiated transport differs from the declared one.
+  link's route into the tunnel while the negotiated transport differs from the declared one; for an `inbound` or
+  `both` link it also drops the inbound port, in its own table `inet simple_bn_transport`, so a re-render of
+  `simple_bn_ingress` does not remove the rule. Each matching check renews a 90-second lease, and a separate timer
+  closes the route and the port when the lease lapses, so a check that stops closes the link.
 - **Visible.** The status document gains per link `transport`, `transport_negotiated`, `transport_reason` and the time
   of the last check; `/api/v1/health` answers 503 on a mismatch or a check older than 90 seconds; the monitor serves
   `GET /metrics` with `goat_sbn_link_transport{link,transport}`, `goat_sbn_link_transport_declared{link,transport}`
