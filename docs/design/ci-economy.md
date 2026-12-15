@@ -65,9 +65,9 @@ On the sample, runner-minutes per merged pull request:
 | 1. `ci.yml` jobs by their own inputs | 89.1 | 1,073 |
 | 2. `-p` on the affected crates | 1.6 | 1,071 |
 | 3. `goatbuilder`'s tests once | up to 12.6 | 1,059 |
-| 4. Push jobs that only test | 8.5 | 1,050 |
+| 4. Push jobs that only test, and `partition-harness.yml`'s push run | 53.5 | 1,005 |
 
-That is 112 fewer minutes per merged pull request, 10%, most of it change 1: the `rust` class's three jobs run on every pull request that changes code, and on 65 of their 101 pull-request minutes the change touched no Rust input. Halving them is not reachable under the rule above: the rest of the minutes are the full set in the merge queue and the heavy suites on pull requests whose inputs they read, both kept on purpose.
+That is 157 fewer minutes per merged pull request, 14%, most of it change 1: the `rust` class's three jobs run on every pull request that changes code, and on 65 of their 101 pull-request minutes the change touched no Rust input. Halving them is not reachable under the rule above: the rest of the minutes are the full set in the merge queue and the heavy suites on pull requests whose inputs they read, both kept on purpose.
 
 ## Order
 
