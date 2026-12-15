@@ -312,7 +312,8 @@ cryptroot-unlock
 # enter the passphrase you set
 ```
 
-Pi continues into Ubuntu. A `cryptsetup luksOpen` typed into the busybox shell over SSH does not continue the boot: the boot is waiting in the console's shell, not in the SSH session.
+Pi continues into Ubuntu. `cryptroot-unlock` can print `Timeout reached while waiting for PID` and exit 1 even when the unlock worked: the boot continuing, and the SSH session closing as the initramfs ends, is the success.
+A `cryptsetup luksOpen` typed into the busybox shell over SSH does not continue the boot: the boot is waiting in the console's shell, not in the SSH session.
 
 ### 6. Enroll YubiKey for tap-to-boot (optional — skip if passphrase-only)
 

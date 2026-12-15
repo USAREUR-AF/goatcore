@@ -207,6 +207,7 @@ check_component "cryptsetup"             'sbin/cryptsetup$'                    |
 # a line in the initramfs's cryptroot/crypttab (cryptdevice= is not read). The file
 # is there even when empty, so read its content, not the listing.
 UNPACK="$(mktemp -d)"
+trap 'rm -rf "$UNPACK"' EXIT   # removed even when a later step stops the script
 if unmkinitramfs "$LOADED_INITRD" "$UNPACK" >/dev/null 2>&1; then
     TAB="$(find "$UNPACK" -path '*/cryptroot/crypttab' -type f | head -1)"
     if [ -n "$TAB" ] && grep -qE '^rootfs[[:space:]]' "$TAB"; then

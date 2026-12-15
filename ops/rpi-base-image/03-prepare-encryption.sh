@@ -141,6 +141,7 @@ else
 fi
 
 step "Phase 3: Rebuild initramfs"
+info "expect 'cryptsetup: ERROR: rootfs: Source mismatch': the root is not encrypted yet; the crypttab line is still copied in"
 update-initramfs -u
 ok "initramfs rebuilt"
 

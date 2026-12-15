@@ -301,6 +301,8 @@ the Pi 5 base-image builder. Two scripts, run over SSH on the Pi:
    The initramfs asks for the passphrase only for a crypttab line it carries;
    it does not read `cryptdevice=`. With no line, `cryptroot-unlock` has nothing
    to answer and the boot drops to the initramfs shell.
+   `cryptroot-unlock` can print `Timeout reached while waiting for PID` and exit 1
+   after a good passphrase; the boot continuing is the success.
 2. **`03b-headless-dropbear-unlock.sh`** (the
    headless layer) — installs `dropbear-initramfs`, drops the operator
    pubkey into `/etc/dropbear/initramfs/authorized_keys`, writes a static
