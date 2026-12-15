@@ -630,6 +630,13 @@ LANGUAGE plpgsql AS $$
 DECLARE n integer;
 BEGIN
   SET LOCAL session_replication_role = replica;
+  -- Lock the identity before copying it. An edit in flight (Kratos updates the
+  -- identities row first in its transaction) commits before the copy and is
+  -- copied, rather than deleted with the row and replaced by an older copy. An
+  -- edit that starts after the lock waits, then finds no row to update, which
+  -- Kratos reports as not found.
+  PERFORM 1 FROM public.identities WHERE id = p_identity FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'identity % is not here', p_identity; END IF;
   CREATE TEMP TABLE r_i  ON COMMIT DROP AS SELECT * FROM public.identities WHERE id = p_identity;
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n = 0 THEN RAISE EXCEPTION 'identity % is not here', p_identity; END IF;
