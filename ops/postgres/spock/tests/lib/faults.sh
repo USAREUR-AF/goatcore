@@ -168,20 +168,23 @@ fault_oneway_chain_shown() { # fault_oneway_chain_shown <OUTPUT|INPUT>  the chai
 
 fault_oneway_off() {
   # Every copy of each chain's rule, so a repeated on is undone too. Each
-  # chain is drained on its own, judged by listing it: a failed listing or
-  # delete is an error, never reported as restored.
-  local chain rules
+  # chain is drained on its own, judged by listing it, and both chains are
+  # always tried: a failed listing or delete in one still drains the other,
+  # then off returns 1, never reporting A reaching B again.
+  local chain rules rc=0
   for chain in OUTPUT INPUT; do
     while :; do
-      rules="$(fault_oneway_chain_shown "$chain")" || return 1
+      rules="$(fault_oneway_chain_shown "$chain")" || { rc=1; break; }
       [[ -n "$rules" ]] || break
       fault_oneway_rule -D "$chain" || {
         echo "::error::fault oneway: could not delete the $chain drop in $PFX-a:" >&2
         printf '%s\n' "$rules" >&2
-        return 1
+        rc=1
+        break
       }
     done
   done
+  [[ "$rc" == 0 ]] || return 1
   echo "    fault oneway: site A reaches site B's database again"
 }
 
