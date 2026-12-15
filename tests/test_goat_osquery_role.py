@@ -52,11 +52,13 @@ class GoatOsquery(unittest.TestCase):
         self.assertIn("f.path NOT LIKE '/etc/goat-svid/%'", fim["query"])
         dq = qs["processes_binary_deleted"]["query"]
         self.assertIn("p.on_disk = 0", dq)
-        # osquery checks a process's path on the host: a container process whose
-        # binary is only in its image reads on_disk = 0, so only the host's mount
-        # namespace (pid 1's) is in scope.
+        # osquery checks a process's path on the host. That stands for the host's
+        # mount namespace (pid 1's); any other process (a sandboxed systemd unit,
+        # its children, a container) is checked in its own root, so a container
+        # binary that exists only in its image is not reported.
         self.assertIn("JOIN process_namespaces n USING (pid)", dq)
         self.assertIn("n.mnt_namespace = (SELECT mnt_namespace FROM process_namespaces WHERE pid = 1)", dq)
+        self.assertIn("OR NOT EXISTS (SELECT 1 FROM file f WHERE f.path = '/proc/' || p.pid || '/root' || p.path)", dq)
         for name in ("goat_config_files", "processes_binary_deleted"):
             self.assertTrue(qs[name]["reduced_interval"], name)
 
