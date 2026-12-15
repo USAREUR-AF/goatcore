@@ -92,7 +92,11 @@ approves the request. Then the administrator who asked mints the code and hands 
    direct mint), in the identity provider the request recorded, on a request that is approved and not
    expired, mints the code through `mintRecoveryRecorded` with the approver in the record, writes a
    row of `recovery_mint_request_uses` (request id, site) and shows the code once. A request is used once:
-   a second mint at the same site is refused.
+   a second mint at the same site is refused. The release checks the subject as it is now, since it can
+   be promoted while the request is open: the requester's tier ceiling, as for a direct mint, and the
+   §2 class again, so a request approved as routine is refused once its subject is privileged and a new
+   request goes to a rebuild approver. The use is written before the mint; if the mint then fails,
+   the request stays used, no code was shown, and the administrator asks again.
 
 All three tables are insert-only, made by every `Open` of the onboarding store and replicated with its
 other tables. Two sites cut off from each other can each approve or use the same request; the

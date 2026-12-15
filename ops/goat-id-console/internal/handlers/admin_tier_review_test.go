@@ -584,3 +584,48 @@ func TestRV7788r4_BrowserApprovalRanksManifestGroups(t *testing.T) {
 		t.Fatalf("platform admin approving a PLATFORM-ADMIN manifest: 403 %s", rec.Body.String())
 	}
 }
+
+// A routine request's subject can be promoted before the code is released:
+// the release checks the tier ceiling and classifies the subject again, so a
+// code approved for a routine re-bind is not released for an admin's login.
+func TestRV7788_ReleaseAfterPromotionIsRefused(t *testing.T) {
+	asIAM2 := r7Actor{"iam2@example.org", r7IAM2, "IAM-ADMIN"}
+	ask := func(t *testing.T, s *Server, rt *r7Kratos) string {
+		t.Helper()
+		// Not a first enrolment: created well before the recovery lifespan.
+		rt.ids[r7U]["created_at"] = time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+		rec := r7Post(t, s, r7AsIAM, "/users/"+r7U+"/recovery-link?idp=tenant", url.Values{})
+		loc := rec.Header().Get("Location")
+		if rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/recovery-requests/") || len(rt.mints) != 0 {
+			t.Fatalf("an IAM-ADMIN asking for a routine re-bind code: %d %q mints=%v", rec.Code, loc, rt.mints)
+		}
+		path := strings.SplitN(loc, "?", 2)[0]
+		if rec := r7Post(t, s, asIAM2, path+"/approve?idp=tenant", url.Values{}); rec.Code != http.StatusSeeOther {
+			t.Fatalf("a second IAM-ADMIN approving a routine request: %d %s", rec.Code, rec.Body.String())
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name, group, refusal string
+	}{
+		{"promoted above the requester", "PLATFORM-ADMIN", adminTierRefusal},
+		{"promoted to the requester's tier", "IAM-ADMIN", recoveryPromotedRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rt := r7Server(t)
+			path := ask(t, s, rt)
+			rt.ids[r7U]["metadata_public"] = map[string]interface{}{"groups": []interface{}{tc.group}}
+			rec := r7Post(t, s, r7AsIAM, path+"/mint?idp=tenant", url.Values{})
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.refusal) || len(rt.mints) != 0 {
+				t.Fatalf("release after the subject became %s: %d mints=%v, want 403 %q", tc.group, rec.Code, rt.mints, tc.refusal)
+			}
+		})
+	}
+	t.Run("not promoted", func(t *testing.T) {
+		s, rt := r7Server(t)
+		path := ask(t, s, rt)
+		if rec := r7Post(t, s, r7AsIAM, path+"/mint?idp=tenant", url.Values{}); rec.Code != http.StatusOK || len(rt.mints) != 1 {
+			t.Fatalf("release of an unchanged routine request: %d mints=%v %s", rec.Code, rt.mints, rec.Body.String())
+		}
+	})
+}

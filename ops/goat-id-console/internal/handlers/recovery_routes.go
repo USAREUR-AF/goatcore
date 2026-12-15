@@ -166,8 +166,12 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	req, err := s.Onboard.GetRecoveryRequest(r.Context(), id)
-	if err != nil {
+	if errors.Is(err, onboardstore.ErrRecoveryRequestNotFound) {
 		s.renderError(w, r, 404, err.Error())
+		return
+	}
+	if err != nil {
+		s.renderError(w, r, 500, err.Error())
 		return
 	}
 	if req.IdP != idp.Key {
@@ -192,6 +196,14 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 		s.renderError(w, r, http.StatusConflict, refusal)
 		return
 	}
+	// The subject may have been promoted since the request, which can be up to
+	// RECOVERY_LIFESPAN old: the release checks the tier ceiling again, as
+	// adminTargetGate does for a direct mint, and classifies the subject again.
+	if refusal := s.recoveryReleaseTierRefusal(r, cli, actor, target, req); refusal != "" {
+		s.emitAudit(r, actor, "release_recovery_code", target, idp.Key, nil, map[string]interface{}{"request": id}, false, "refused", refusal)
+		s.renderError(w, r, http.StatusForbidden, refusal)
+		return
+	}
 	req, err = s.Onboard.UseRecoveryRequest(r.Context(), id, []string{actor.Email, actor.IdentityID}, time.Now().Unix())
 	if err != nil {
 		s.emitAudit(r, actor, "release_recovery_code", target, idp.Key, nil, map[string]interface{}{"request": id}, false, "refused", err.Error())
@@ -213,4 +225,24 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 		RecoveryCode: rl.RecoveryCode,
 		ExpiresAt:    rl.ExpiresAt.UTC().Format(time.RFC3339),
 	})
+}
+
+// recoveryPromotedRefusal is the refusal for releasing a code whose subject
+// became privileged after a routine request was approved.
+const recoveryPromotedRefusal = "refused: this person is now privileged, so a person on goatnet_rebuild_approvers must approve their recovery code; ask for a new code"
+
+// recoveryReleaseTierRefusal is the refusal for releasing req's code to actor
+// now, or "": the tier ceiling adminTargetGate holds for a direct mint, and a
+// subject classified privileged now whose request was approved as routine.
+func (s *Server) recoveryReleaseTierRefusal(r *http.Request, cli *kratos.Client, actor Actor, target *kratos.Identity, req *onboardstore.RecoveryRequest) string {
+	if s.targetAdminBearing7788(target) {
+		self := actor.IdentityID != "" && actorIsTarget(actor, target)
+		if !self && s.targetAdminRank7788(target) > s.adminBearingRank(actor.Groups) {
+			return adminTierRefusal
+		}
+	}
+	if !req.Privileged && classifyRecoverySubject(s.readRecoverySubjectFacts(r.Context(), cli, target.ID), time.Now(), s.recoveryLifespan()).Privileged {
+		return recoveryPromotedRefusal
+	}
+	return ""
 }
