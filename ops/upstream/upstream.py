@@ -662,6 +662,11 @@ def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
                                 f"{sig.name} and report_signer from sign-report", "bump report signature"))
 
 
+# bump refuses the version already pinned, so a report is redone from the state before the bump.
+REDO_BUMP = ("take back the files bump rewrote (the manifest, the report and the files it listed; "
+             "`git restore` them, or `git revert` the bump's commit) and run bump again")
+
+
 def cmd_sign_report(root, args):
     m = load_manifest(root, args.name)
     a = dict(m.get("adoption") or {})
@@ -670,11 +675,11 @@ def cmd_sign_report(root, args):
         return 1
     rpt = root / str(a["report"])
     if sha256_file(rpt) != str(a.get("report_sha256")):
-        print(f"{rpt} changed after bump wrote it; re-run the bump rather than sign an edited report")
+        print(f"{rpt} changed after bump wrote it; rather than sign an edited report, {REDO_BUMP}")
         return 1
     why = report_subject_mismatch(m, rpt.read_text())
     if why:
-        print(f"{rpt} does not approve {args.name} {m['version']}: {why}; re-run the bump")
+        print(f"{rpt} does not approve {args.name} {m['version']}: {why}; {REDO_BUMP}")
         return 1
     sig = rpt.with_name(rpt.name + ".sig")
     # Sign a copy, so a failed signing leaves any signature already there in place.

@@ -164,7 +164,10 @@ namespace `goat-upstream-bump`), which writes `<report>.sig` and `report_signer`
 and replaces the old signature only when the new one exists. `check` refuses a manifest past its
 `PRE_GATE` version whose report is missing, edited since `bump`, unsigned, or for another subject:
 `check`, `sign-report` and `verify-report` each compare the report's dependency, To version and To
-ref with the manifest's `name`, `version` and `source_ref`.
+ref with the manifest's `name`, `version` and `source_ref`. A report that has to be redone (edited,
+or for another subject) is redone from the state before the bump: `git restore` the manifest, the
+report and the files `bump` listed as rewritten (or `git revert` the bump's commit), then run `bump`
+again, since `bump` refuses the version already pinned.
 `verify-report` checks each signature against OpenSSH `allowed_signers` lines; in CI they come from
 the repository variable `UPSTREAM_REPORT_SIGNERS`, because committed SSH public keys are refused
 (`ops/ci/check-no-identity-spillage.sh`). `ops/bootstrap/gen-allowed-signers.sh` renders the lines
