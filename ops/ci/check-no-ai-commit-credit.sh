@@ -16,7 +16,8 @@
 # cargo test" is not a credit.
 #
 # Prints each refusal and exits 1 on a hit, 0 when there is none, and 2 on a
-# usage error. It reads only commit metadata; it executes nothing from the
+# usage error or a range git cannot list (a BASE or HEAD that does not
+# resolve fails closed; an empty range passes). It reads only commit metadata; it executes nothing from the
 # range. Two dots, as in check-no-agent-references-in-commits.sh: the commits
 # HEAD holds and BASE does not.
 set -euo pipefail
@@ -38,8 +39,11 @@ allowed='^(dependabot(\[bot\])?|github-actions(\[bot\])?|([0-9]+\+)?(dependabot|
 # or "an LLM" ending the line ("assisted by AI."); or a product credit such as
 # "<name> Code". "AI" mid-sentence describes rather than credits: "a change
 # made with AI agents is committed" passes.
-generic="(an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm)[[:space:]]*[.!)]?[[:space:]]*$"
-target="((${names})([^a-z0-9]|$)|${generic})"
+# A bot is credited by a "[bot]" login anywhere, or by "a bot" ending the line.
+# Dependabot and GitHub Actions stay allowed: their logins are removed from a
+# line before it is matched.
+generic="(an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm|an? bot)[[:space:]]*[.!)]?[[:space:]]*$"
+target="((${names})([^a-z0-9]|$)|[a-z0-9_.-]+\\[bot\\]|${generic})"
 credit="(^|[^a-z0-9])(generated|written|authored|co-authored|created|drafted|produced|assisted|coded|made)( [a-z-]+)? (with|by|using|via|in)( the help of)? ${target}|(^|[^a-z0-9])(${names}) code([^a-z0-9]|$)"
 
 is_identity() {
@@ -56,7 +60,13 @@ refuse() {
   hits=$((hits + 1))
 }
 
-for sha in $(git rev-list "${base}..${head}"); do
+# A checked assignment: rev-list failing inside a for word list would skip
+# every commit and report ok.
+if ! commits=$(git rev-list "${base}..${head}"); then
+  echo "error: cannot list the commits ${base}..${head}" >&2
+  exit 2
+fi
+for sha in $commits; do
   short=$(git rev-parse --short "$sha")
   IFS=$'\t' read -r an ae cn ce < <(git log -1 --format=$'%an\t%ae\t%cn\t%ce' "$sha")
   is_identity "$an" && refuse "$short author name '$an' is an AI or bot identity"
@@ -77,8 +87,9 @@ for sha in $(git rev-list "${base}..${head}"); do
   done < <(printf '%s\n' "$msg" | grep -iE '^[[:space:]]*co-authored-by:' || true)
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    refuse "$short message credits an AI or bot: $line"
-  done < <(printf '%s\n' "$msg" | grep -viE '^[[:space:]]*co-authored-by:' | grep -iE "$credit" || true)
+    printf '%s\n' "$line" | tr '[:upper:]' '[:lower:]' | sed -E 's/(dependabot|github-actions)\[bot\]/\1/g' | grep -Eq "$credit" \
+      && refuse "$short message credits an AI or bot: $line"
+  done < <(printf '%s\n' "$msg" | grep -viE '^[[:space:]]*co-authored-by:' || true)
 done
 
 if [ "$hits" -gt 0 ]; then
