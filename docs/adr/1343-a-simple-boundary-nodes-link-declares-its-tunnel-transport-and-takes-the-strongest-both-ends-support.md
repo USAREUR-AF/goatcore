@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built today, and kept: the WireGuard tunnel with an optional static preshared key (`simple-bn-wg-prepare.yml`), IPsec with IKEv2 (`encryption.ipsec`), and IPsec's hybrid ML-KEM exchange (`encryption.ipsec.hybrid`, RFC 9370) on Ubuntu 26.04, negotiated in CI with ML-KEM-768 and loaded with ML-KEM-1024. Designed, not built: ML-KEM-1024 as the default for `ipsec-pq` (decision 1), the `transport` field and its selection rule (decisions 1 to 4), the refreshed post-quantum preshared key of `wireguard-pq` (decision 2), the transport check and its metric (decisions 5 and 6) |
+| Status | Proposed. Built today, and kept: the WireGuard tunnel with an optional static preshared key (`simple-bn-wg-prepare.yml`), IPsec with IKEv2 (`encryption.ipsec`), and IPsec's hybrid ML-KEM exchange (`encryption.ipsec.hybrid`, RFC 9370) on Ubuntu 26.04, negotiated in CI with ML-KEM-768 and loaded with ML-KEM-1024. Designed, not built: ML-KEM-1024 as the default for `ipsec-pq` (decision 1), the `transport` field and its selection rule (decisions 1 to 4), the refreshed post-quantum preshared key of `wireguard-pq` (decision 2), the transport check, the lease and inbound drop rule by which it closes a link, and its metric (decisions 5 and 6) |
 | Date | 2026-12-15 |
 | Deciders | operator |
 | Repo scope | goat core: `ops/ansible/roles/simple-bn/` (declaration, tunnel tasks, refusals), `ops/ansible/simple-bn-wg-prepare.yml` and `roles/goat-peering-wg` (the WireGuard tunnel), `ops/simple-bn/bn_monitor.py` (status document, health, metric), design [`simple-boundary-node.md`](../design/simple-boundary-node.md) §4, §6, §7; the private overlay records each link's transport and reason |
@@ -72,7 +72,9 @@ name, one rule and one place where it is visible.
 2. **`wireguard-pq`: a preshared key from a post-quantum key exchange, refreshed.** Beside the WireGuard interface each
    end runs Rosenpass, which performs a key exchange built on Classic McEliece 460896 and Kyber-512 with the other end every
    two minutes and writes the result into WireGuard as the peer's preshared key. A recorded session then needs both the
-   Curve25519 exchange and the post-quantum exchange broken, and a key that leaks exposes at most two minutes of traffic.
+   Curve25519 exchange and the post-quantum exchange broken, and a key that leaks exposes only the sessions keyed under
+   it: the handshakes of its two minutes, each session ending at most 180 seconds after its handshake (WireGuard's
+   reject-after time).
    Each end's Rosenpass key pair is made on its host and only the public keys are exchanged, as for WireGuard keys
    today. Rosenpass is not packaged for Ubuntu 24.04 or 26.04: it is built from a pinned upstream release, recorded
    under `ops/upstream/deps/` like every other upstream build. A link with a static preshared key alone is `wireguard`. Rosenpass's parameter sets are below
@@ -117,11 +119,18 @@ name, one rule and one place where it is visible.
      refused, because it lets the far end choose a weaker transport than the declaration.
    - `wireguard-pq`: when Rosenpass has not refreshed the preshared key within its lifetime, the key in WireGuard is
      replaced by a random one that neither end holds, so handshakes fail instead of continuing on an old key or on none.
-     The tunnel returns when the next exchange succeeds.
+     A session already up keeps the keys of its last handshake, made under a valid preshared key, until WireGuard
+     rejects them 180 seconds after that handshake; no data is sent on keys made without a valid preshared key. The
+     tunnel returns when the next exchange succeeds.
    - A privileged check on the boundary host reads what each tunnel actually runs, every 30 seconds:
      `swanctl --list-sas` (the key exchange and the additional one, `KE1 ML_KEM_1024`, `KE1 ML_KEM_768` or none) and `wg show` with the
      Rosenpass state. When the negotiated transport differs from the declared one, it closes the link's sending path
-     (the route into the tunnel in table 4101, or the policy route) until the two agree.
+     (the route into the tunnel in table 4101, or the policy route) and, for an `inbound` or `both` link, its inbound
+     port (a drop rule in the link's `simple_bn_ingress` table), until the two agree.
+   - The link stays open only while the check keeps confirming it. Each check that finds the two equal renews a
+     90-second lease; a separate timer, not the check, closes the sending path and the inbound port when the lease
+     lapses. A check that stops, or cannot read a tunnel, therefore closes the link as a mismatch does, and the next
+     check that finds the two equal reopens it.
 
 6. **The negotiated transport is a metric and is on the status page.** The privileged check writes
    `/run/goat-sbn/transport.json`; the boundary monitor, which runs unprivileged, reads it.
@@ -146,7 +155,7 @@ name, one rule and one place where it is visible.
 | Keep the three settings (`stage`, `hybrid`, `psk_env`) and document the combinations | The weaker combinations stay silent: no reason is recorded, and `hybrid: preferred` falls back without a decision |
 | One transport for every link, `ipsec-pq` | Partners' gateways without RFC 9370, and our own goatnets on Ubuntu 24.04 hosts, could not connect; a link that cannot run it would need an exception anyway, which is decision 4 |
 | Let IKEv2 negotiate between hybrid and classical proposals (`hybrid: preferred`) | The far end, or anyone who can make the hybrid fail, decides that the link runs classical. IKE_AUTH stops an attacker from stripping proposals in flight, but not a gateway configured without RFC 9370 |
-| `wireguard-pq` as a static preshared key exchanged once | Every recorded session depends on that one long-lived key; a key refreshed by a post-quantum exchange limits one leak to two minutes and needs no out-of-band exchange after set-up |
+| `wireguard-pq` as a static preshared key exchanged once | Every recorded session depends on that one long-lived key; a key refreshed by a post-quantum exchange limits one leak to the sessions keyed in its two minutes and needs no out-of-band exchange after set-up |
 | A post-quantum WireGuard fork with a changed handshake | It changes the protocol both ends must run; Rosenpass leaves WireGuard unchanged and uses its preshared-key slot as designed |
 | Order WireGuard before IPsec | IPsec is the only one of the two with a path to a validated module, which real data to an outside receiver requires |
 | Read the negotiated transport only at deploy time | A partner can change its gateway after deployment; the 30-second check and the metric show a change while the link runs |
@@ -162,7 +171,8 @@ name, one rule and one place where it is visible.
 
 **Negative.**
 - `wireguard-pq` adds Rosenpass, built from upstream and pinned, on both ends of a link; a partner must run it too.
-- The role owes the `transport` field and its refusals, the Rosenpass tasks, the privileged check, and the monitor's
+- The role owes the `transport` field and its refusals, the Rosenpass tasks, the privileged check with its lease timer
+  and inbound drop rule, and the monitor's
   `/metrics`; the goatnet's Prometheus owes the scrape target and the mismatch alert.
 - Existing declarations need editing before the role that builds `transport` reaches their goatnet (decision 1's
   table): every stage 1 and `hybrid: off` link adds a `transport_reason`; a `hybrid: required` link with no
