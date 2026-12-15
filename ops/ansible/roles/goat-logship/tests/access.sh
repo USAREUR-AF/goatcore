@@ -66,5 +66,29 @@ if out="$(play "${base[@]}" -e '{"logship_docker_sources_enabled": false}')"; th
     && echo "  ok   no Docker socket needed without container-stdout sources" || fail "no docker: $r"
 else fail "no docker sources: play failed"; printf '%s\n' "$out" | tail -6; fi
 
+# 5. An empty directory where the audit log goes (left by a file bind of a
+#    log that did not exist yet): removed, and the play goes on.
+nod=(-e '{"logship_docker_sources_enabled": false}')
+rm -f "$work/audit/audit.log"; mkdir "$work/audit/audit.log"; chmod 0750 "$work/audit"; chgrp "$tg" "$work/audit"
+if out="$(play "${base[@]}" "${nod[@]}" -e logship_auditd_log_group="$tgn")"; then
+  [ ! -e "$work/audit/audit.log" ] && echo "  ok   an empty directory at the audit log path is removed" || fail "empty dir: still there"
+else fail "empty dir at audit log: play failed"; printf '%s\n' "$out" | tail -6; fi
+
+# 6. The same directory with content: the play stops, naming the path.
+mkdir -p "$work/audit/audit.log"; : > "$work/audit/audit.log/kept"
+if out="$(play "${base[@]}" "${nod[@]}" -e logship_auditd_log_group="$tgn")"; then fail "dir with content: play passed"
+elif printf '%s\n' "$out" | grep -q "$work/audit/audit.log is a directory holding 1 entries"; then
+  [ -e "$work/audit/audit.log/kept" ] && echo "  ok   a directory with content stops the play and is left as it is" || fail "dir with content: content gone"
+else fail "dir with content: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+rm -rf "$work/audit/audit.log"
+
+# 7. The audit log is a symlink to a file outside its directory: the
+#    collector mounts only the directory, so the play stops.
+: > "$work/elsewhere.log"; chgrp "$tg" "$work/elsewhere.log"; chmod 0640 "$work/elsewhere.log"
+ln -s "$work/elsewhere.log" "$work/audit/audit.log"
+if out="$(play "${base[@]}" "${nod[@]}" -e '{"logship_auditd_manage_log_group": false}')"; then fail "symlink outside: play passed"
+elif printf '%s\n' "$out" | grep -q "is a symlink to $work/elsewhere.log"; then echo "  ok   a symlinked log pointing outside its directory stops the play"
+else fail "symlink outside: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+
 [ "$fails" -eq 0 ] || { echo "goat-logship: access FAILED ($fails)"; exit 1; }
 echo "goat-logship: access OK"
