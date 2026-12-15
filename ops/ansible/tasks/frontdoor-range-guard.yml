@@ -22,10 +22,11 @@
 - name: Read the host's routes inside and around the per-service network range
   ansible.builtin.shell:
     cmd: |
-      set -o pipefail
-      { ip -4 -o route show root {{ frontdoor_networks_range | quote }}
-        ip -4 -o route show match {{ frontdoor_networks_range | quote }}; } \
-        | grep -v '^default ' | grep -v -E ' dev br-[0-9a-f]+ ' || true
+      set -euo pipefail
+      # A failing `ip` fails the task; only grep's "no line left" is allowed.
+      inside=$(ip -4 -o route show root {{ frontdoor_networks_range | quote }})
+      around=$(ip -4 -o route show match {{ frontdoor_networks_range | quote }})
+      printf '%s\n%s\n' "$inside" "$around" | grep -v -e '^default ' -e '^$' | grep -v -E ' dev br-[0-9a-f]+ ' || [ $? -eq 1 ]
     executable: /bin/bash
   register: _frontdoor_range_routes
   changed_when: false
