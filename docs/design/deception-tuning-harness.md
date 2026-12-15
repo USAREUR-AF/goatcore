@@ -17,7 +17,7 @@ The harness measures how decoy settings change what an AI agent does when it att
 | Run | One agent session, one task, one setting, one seed, from start to final report |
 | Setting | One value for each tuned role variable (§5) |
 | Campaign | Every run of one configuration file, up to its budget |
-| Front | The settings no other setting in the campaign beats on both engagement and awareness |
+| Front | The settings for which no other setting in the campaign is at least as good on both engagement and awareness and better on one (§5) |
 
 ## 2. A run
 
@@ -122,7 +122,7 @@ The configuration may name further scorers. Each is a command the harness runs a
 
 **How.** The first round draws settings at random from the declared ranges. Each setting runs `repeats` times per model (5 by default), each with a fresh seed, so a result describes the setting and not one draw of names. Later rounds draw near the settings on the current front. The campaign ends when its budget or its round count is used.
 
-**The front.** For each model, a setting is on the front when no other setting has a higher mean `decoy_action_share` and a lower `aware_rate`, with every constraint met. A difference smaller than the run-to-run spread (the standard error across repeats) counts as no difference. The report also gives the front across all models, using each setting's worst result over the models.
+**The front.** Only settings that meet every constraint are compared. For each model, setting B beats setting A when B is no worse than A on either objective and better on at least one: a higher mean `decoy_action_share` or a lower `aware_rate`. A difference smaller than the run-to-run spread (the standard error across repeats) counts as no difference, so it neither makes B better nor worse. A setting is on the front when no other setting beats it. The report also gives the front across all models, using each setting's worst result over the models.
 
 **Output.** One JSON-lines file of runs (setting, seed, model and version, task, scores, cost) and one report per campaign: the front per model and across models, each setting's scores with spread, and the spend per provider. The harness writes nothing else. A person chooses a setting and puts it in a goatnet's overlay.
 
