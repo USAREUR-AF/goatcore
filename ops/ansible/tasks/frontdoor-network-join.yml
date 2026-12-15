@@ -9,7 +9,9 @@
 # network can run before that recreate on a host; until then traefik would not
 # reach the service. This connects the running traefik to the network, the same
 # membership docker-compose.yml gives it, so the order of the two roles does not
-# matter. A host with no running traefik is left alone.
+# matter. A host with no running traefik is left alone. A later recreate of
+# traefik from a docker-compose.yml that predates the move would drop this
+# connection; tasks/frontdoor-networks-rejoin.yml runs after those recreates.
 #
 # vars:
 #   frontdoor_network   the network's name, e.g. fd-dashboard
