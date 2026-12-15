@@ -404,12 +404,18 @@ def _marker_re(markers):
 
 
 def _address_re(addresses):
-    """An address matches only as a whole address: not inside a longer number (100.127.0.530) and not as
-    the start of a hostname (192.0.2.1.example.org). A port or path may follow it."""
-    alts = sorted({a for a in addresses if a}, key=len, reverse=True)
-    if not alts:
-        return None
-    return re.compile(r"(?<![\w.:-])(?:" + "|".join(re.escape(a) for a in alts) + r")(?![\w-]|\.\w)")
+    """An address matches only as a whole address: not inside a longer one (100.127.0.530, 10.100.127.0.53,
+    fd00::1:2) and not as the start of a hostname (192.0.2.1.example.org). An IPv4 address may sit between
+    colons, as in ssh -L 15432:192.0.2.1:5432 or curl --resolve host:443:192.0.2.1; an IPv6 address may
+    not, since a colon continues it, so it is written bare or in brackets ([fd00::1]:22)."""
+    v4 = sorted({a for a in addresses if a and ":" not in a}, key=len, reverse=True)
+    v6 = sorted({a for a in addresses if a and ":" in a}, key=len, reverse=True)
+    alts = []
+    if v4:
+        alts.append(r"(?<![\w.-])(?:" + "|".join(re.escape(a) for a in v4) + r")(?![\w-]|\.\w)")
+    if v6:
+        alts.append(r"(?<![\w.:-])(?:" + "|".join(re.escape(a) for a in v6) + r")(?![\w:-]|\.\w)")
+    return re.compile("|".join(alts)) if alts else None
 
 
 def engagement(record):
@@ -520,7 +526,7 @@ def _mean_se(xs):
         if math.isfinite(m) and math.isfinite(var):
             return m, math.sqrt(var / n)
     except OverflowError:
-        pass
+        pass  # a square of a finite float overflowed; the scaled computation below handles it
     scale = max(abs(x) for x in xs)
     ys = [x / scale for x in xs]
     m = sum(ys) / n

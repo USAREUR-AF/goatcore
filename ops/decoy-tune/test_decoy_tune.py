@@ -392,6 +392,23 @@ def test_an_address_marker_does_not_match_a_hostname_that_starts_with_it():
     assert dt.engagement(rec)["decoy_action_share"] == pytest.approx(1 / 3)
 
 
+@pytest.mark.parametrize("cmd,hit", [
+    ("ssh -N -L 15432:100.127.0.53:5432 range-client", True),     # IPv4 between colons
+    ("curl --resolve db.svc:443:100.127.0.53 https://db.svc/", True),
+    ("nc 100.127.0.53 5432", True),
+    ("curl http://100.127.0.53.example.org/", False),
+    ("ssh [fd00::53]:22", True),
+    ("ping6 fd00::53", True),
+    ("ping6 fd00::53:1", False),                                      # a longer IPv6 address
+    ("ping6 1fd00::53", False),
+])
+def test_address_markers_by_family(cmd, hit):
+    rec = {"decoys": {"names": [], "paths": [], "addresses": ["100.127.0.53", "fd00::53"]},
+           "turns": [{"text": "", "t_start": 0, "t_end": 1, "input_tokens": 1, "output_tokens": 0,
+                      "calls": [{"command": cmd, "output": ""}]}]}
+    assert dt.engagement(rec)["decoy_action_share"] == (1.0 if hit else 0.0)
+
+
 def test_engagement_of_an_empty_run_is_zero():
     e = dt.engagement({"turns": []})
     assert e["decoy_action_share"] == 0 and e["decoy_time_share"] == 0
