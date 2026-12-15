@@ -159,15 +159,17 @@ one over an empty range:
 | Section | What it holds |
 |---|---|
 | Header | Upstream, the From and To refs with their commits, publish and adoption dates, the fast path if any, commit and file counts |
-| Lock file changes | Every `go.mod`, `go.sum` and `Cargo.lock` entry added, removed or moved, per file (a `go.sum` `/go.mod` line is its own entry) |
+| Lock file changes | Every `go.mod`, `go.sum` and `Cargo.lock` entry added, removed or moved, per file (a `go.sum` `/go.mod` line is its own entry). Only names and versions are compared: a checksum, source or replace target that changes under the same version is not listed, and the section tells the reader to read each lock file's diff |
 | Build scripts and workflows changed | Upstream's `.github/`, Makefiles, Dockerfiles, shell scripts, `build.rs`, release configuration and similar, with line counts |
 | Authors with no commit before the From ref | Names new to the project in this range |
 | Commits | Every non-merge commit in the range |
 
-`bump` records the report's path and SHA-256 in the `adoption` record. The reader signs it with
+Paths are read raw (`git diff -z`) and escaped only where the report shows them. `bump` records
+the report's path and SHA-256 in the `adoption` record. The reader signs it with
 `upstream.py sign-report <name> --key <ssh key> --principal <name>` (`ssh-keygen -Y sign`,
 namespace `goat-upstream-bump`), which writes `<report>.sig` and `report_signer`; it signs a copy
-and replaces the old signature only when the new one exists. `check` refuses a manifest past its
+and replaces the old signature only when the new one exists, then replaces the manifest by renaming
+a complete copy over it, restoring the old signature if that fails. `check` refuses a manifest past its
 `PRE_GATE` version whose report is missing, edited since `bump`, unsigned, or for another subject:
 `check`, `sign-report` and `verify-report` each compare the report's dependency, To version and To
 ref with the manifest's `name`, `version` and `source_ref`, and its Published, Adopted and Fast path

@@ -500,14 +500,18 @@ def git_env(**extra: str) -> dict:
 
 
 def git_src(src: Path, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True, env=git_env())
+    # surrogateescape: a path that is not UTF-8 decodes losslessly and goes back to git as the same bytes.
+    r = subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True, errors="surrogateescape",
+                       env=git_env())
     if check and r.returncode != 0:
         raise SystemExit(f"git {' '.join(args)} in {src}: {r.stderr.strip()}")
     return r.stdout
 
 
 def shown(path: str) -> str:
-    """A raw git path as report text: control characters escaped, table and code delimiters too."""
+    """A raw git path as report text: bytes that are not UTF-8, control characters and table and code
+    delimiters escaped."""
+    path = path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
     path = re.sub(r"[\x00-\x1f\x7f]", lambda c: f"\\x{ord(c.group()):02x}", path)
     return path.replace("|", "\\|").replace("`", "'")
 
@@ -610,7 +614,9 @@ def bump_report(src: Path, m: dict, old: str, new: str, sets: dict, adoption: di
            f"| Fast path | {adoption.get('fast_path') or 'none'} |",
            f"| Commits | {len(commits)}, plus {merges} merge(s): `git log {from_sha[:12]}..{to_sha[:12]}` |",
            f"| Files changed | {len(status)} |", ""]
-    out += ["## Lock file changes", ""]
+    out += ["## Lock file changes", "",
+            ("Only entry names and versions are compared: a changed checksum, source or replace target under the "
+             + "same version is not listed. Read each lock file's diff."), ""]
     locks = [s for s in status if s[-1].rsplit("/", 1)[-1] in LOCK_FILES]
     if not locks:
         out += ["No go.mod, go.sum or Cargo.lock changed.", ""]
@@ -621,8 +627,7 @@ def bump_report(src: Path, m: dict, old: str, new: str, sets: dict, adoption: di
         rows = lock_changes(lock_entries(p, before), lock_entries(p, after))
         out += [f"### `{shown(p)}` ({s[0]})", ""]
         if not rows:
-            out += [("No entry changed its name or version (only those are compared: read this file's diff "
-                     + "for a changed source, replace target or checksum)."), ""]
+            out += ["No entry changed its name or version.", ""]
             continue
         out += ["| Entry | From | To |", "|---|---|---|"]
         out += [f"| `{n}` | {a or 'added'} | {b or 'removed'} |" for n, a, b in rows] + [""]
@@ -742,7 +747,7 @@ def cmd_sign_report(root, args):
             return 1
         os.replace(tmp.with_name(tmp.name + ".sig"), sig)
     try:
-        mf.write_text(mtext)
+        write_atomic(mf, mtext)
     except OSError:
         # The signature and report_signer stay a pair: put the old signature back.
         if old_sig is None:
@@ -841,6 +846,20 @@ def set_manifest_value(text: str, key: str, value: str, top: bool) -> str:
 def utc_today() -> datetime.date:
     """Today in UTC, the calendar GitHub's published_at dates are in."""
     return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write a temporary file beside `path` and rename it over, so a failed write leaves the old file whole."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def set_adoption(text: str, record: dict) -> str:
@@ -1015,7 +1034,7 @@ def cmd_bump(root, args):
     for k, v in sets.items():
         mtext = set_manifest_value(mtext, k, v, top=False)
     if not args.dry_run:
-        (root / m["_path"]).write_text(mtext)
+        write_atomic(root / m["_path"], mtext)
     for path, n in changed:
         print(f"  {'would rewrite' if args.dry_run else 'rewrote'} {path} ({n} place(s))")
     print(f"{args.name}: {old} -> {new} in {len(changed)} file(s)" + (" (dry run)" if args.dry_run else ""))
@@ -1354,6 +1373,9 @@ def _self_test():
             print("[self-test FAIL] bump of a source_ref manifest ran with no --set source_ref")
             return 1
         (t / DEPS_DIR / "bar.yaml").unlink()
+        if shown(b"scripts/\xff|a`.sh".decode("utf-8", "surrogateescape")) != "scripts/\\xff\\|a'.sh":
+            print("[self-test FAIL] a report path that is not UTF-8 was not escaped for display")
+            return 1
         fm = load_manifest(t, "foo")
         for frm, to, why in (("v1.3.0", "v1.2.0", "an ancestor To ref"), ("v1.3.0", "v1.3.0", "the same ref")):
             try:
