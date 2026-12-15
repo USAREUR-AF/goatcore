@@ -47,6 +47,13 @@ scan() {
   [ "$status" -eq 0 ]
 }
 
+@test "a message that describes AI agents without crediting one passes" {
+  commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "$(printf 'docs(adr): ADR 1334, agent changes are authored by an App\n\nRecords how a change made with AI agents is committed and reviewed, as\nADR 1334 (Proposed).')"
+  commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "docs: what is written by an LLM agent is reviewed by a person"
+  scan
+  [ "$status" -eq 0 ]
+}
+
 @test "GitHub's own committer on a web commit passes" {
   commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "docs: edit in the web interface" "GitHub" "noreply@github.com"
   scan
@@ -102,7 +109,7 @@ scan() {
 }
 
 @test "credits by other names are refused" {
-  for line in "written by Codex" "drafted with the help of Gemini" "created using Copilot" "assisted by AI" "Made with ChatGPT"; do
+  for line in "written by Codex" "drafted with the help of Gemini" "created using Copilot" "assisted by AI" "Made with ChatGPT" "Generated with an AI assistant." "written by an LLM"; do
     git -C "$T" checkout -q -B pr main
     commit "Octo Cat" "12345678+octocat@users.noreply.github.com" "$(printf 'fix: a thing\n\n%s' "$line")"
     scan

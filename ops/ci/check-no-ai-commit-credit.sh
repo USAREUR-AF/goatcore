@@ -34,9 +34,12 @@ names='claude|opus|sonnet|gemini|codex|copilot|chatgpt|openai|anthropic'
 identity="(^|[^a-z0-9])(${names})([^a-z0-9]|$)|\\[bot\\]|(^|[^a-z0-9])bot([^a-z0-9]|$)"
 # Identities that stay allowed: Dependabot and GitHub Actions.
 allowed='^(dependabot(\[bot\])?|github-actions(\[bot\])?|([0-9]+\+)?(dependabot|github-actions)\[bot\]@users\.noreply\.github\.com)$'
-# A credit: a credit verb, then with/by/using/via, then a name or "AI"; or a
-# product credit such as "<name> Code".
-target="(${names}|an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm)([^a-z0-9]|$)"
+# A credit: a credit verb, then with/by/using/via, then a model's name, or "AI"
+# or "an LLM" ending the line ("assisted by AI."); or a product credit such as
+# "<name> Code". "AI" mid-sentence describes rather than credits: "a change
+# made with AI agents is committed" passes.
+generic="(an? ai( assistant| model| agent)?|ai|a language model|an? llm|llm)[[:space:]]*[.!)]?[[:space:]]*$"
+target="((${names})([^a-z0-9]|$)|${generic})"
 credit="(^|[^a-z0-9])(generated|written|authored|co-authored|created|drafted|produced|assisted|coded|made)( [a-z-]+)? (with|by|using|via|in)( the help of)? ${target}|(^|[^a-z0-9])(${names}) code([^a-z0-9]|$)"
 
 is_identity() {
