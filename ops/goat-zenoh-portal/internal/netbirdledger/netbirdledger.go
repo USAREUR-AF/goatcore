@@ -68,10 +68,13 @@ func poolConfig(dsn string) (*pgxpool.Config, error) {
 		// pgx keeps the sslcert and sslkey loader beside the TLS settings it
 		// belongs to, inside pgconn.Config, so the whole of it is taken: the TLS
 		// settings alone would connect without a client certificate. The
-		// pool's connect timeout stays.
-		timeout := cc.ConnectTimeout
+		// pool's connect timeout stays, and so do its runtime parameters:
+		// pgxpool.ParseConfig removes the pool_* options from them and
+		// pgx.ParseConfig does not, and PostgreSQL refuses a connection that
+		// sends one.
+		timeout, params := cc.ConnectTimeout, cc.RuntimeParams
 		cc.Config = fresh.Config
-		cc.ConnectTimeout = timeout
+		cc.ConnectTimeout, cc.RuntimeParams = timeout, params
 		return nil
 	}
 	return cfg, nil
