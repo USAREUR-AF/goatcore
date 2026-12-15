@@ -9,8 +9,9 @@
 #   - the role cannot read or write a Kratos table, cannot call goat_revoke
 #     with another kind, and cannot reinstate;
 #   - goat_identity_revoke_owner, which runs the function, cannot log in;
-#   - goat_identity_reissue keeps an identity edit that commits while the
-#     re-issue waits for its lock;
+#   - goat_identity_reissue keeps an owner edit (traits, metadata_admin) in
+#     progress when it starts, and an edit started while it holds the lock
+#     updates nothing;
 #   - given its login by ory-narrow-repset's own tasks (read from per_db.yml),
 #     on the image's own postgresql.conf and pg_hba.conf as production runs
 #     them, goat_identity_revoker connects by password over the network to
@@ -179,36 +180,60 @@ if [[ -n "${GOAT_RUN_AFTER_LOGIN:-}" ]]; then
   fi
 fi
 
-echo "== goat_identity_reissue keeps an edit that commits while the re-issue waits"
-# Session A edits the identity and holds its transaction open until session B,
-# the re-issue, waits on a lock; then A commits. The re-issue must copy the row
-# after A's edit, not before it: a copy taken first would delete the edited row
-# and put the older traits back.
-q "CREATE TABLE IF NOT EXISTS identity_verifiable_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);
+echo "== goat_identity_reissue and an owner edit racing it"
+# Two sessions: one holds its transaction open, after its first statement, until
+# the other waits on a lock, then commits (hold_until_waiting). The identities
+# table here gains metadata_admin, the owner-held field, for these cases.
+q "ALTER TABLE identities ADD COLUMN IF NOT EXISTS metadata_admin jsonb;
+   CREATE TABLE IF NOT EXISTS identity_verifiable_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);
    CREATE TABLE IF NOT EXISTS identity_recovery_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);"
+hold_until_waiting() { # hold_until_waiting <tag> <first statement> <what the waiter's query holds>   (backgrounded by the caller)
+  docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -tAXq -c "
+    BEGIN;
+    $2;
+    DO \$\$ /* $1 */ BEGIN
+      FOR i IN 1..400 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%$3%');
+        PERFORM pg_sleep(0.05);
+      END LOOP;
+    END \$\$;
+    COMMIT;" >/dev/null
+}
+until_holding() { # until_holding <tag>   wait until hold_until_waiting <tag> has run its first statement
+  for _ in $(seq 1 100); do
+    [[ "$(q "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%$1%'
+               AND pid <> pg_backend_pid();")" == 1 ]] && return
+    sleep 0.1
+  done
+}
 RID=66666666-6666-4666-8666-666666666666
-q "INSERT INTO identities (id, traits) VALUES ('$RID', '{\"name\": \"before\"}');"
-docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -tAXq -c "
-  BEGIN;
-  UPDATE identities SET traits = '{\"name\": \"edited\"}' WHERE id = '$RID';
-  DO \$\$ /* unit-reissue-edit */ BEGIN
-    FOR i IN 1..400 LOOP
-      PERFORM pg_stat_clear_snapshot();
-      EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity
-                         WHERE wait_event_type = 'Lock' AND query LIKE '%goat_identity_reissue%');
-      PERFORM pg_sleep(0.05);
-    END LOOP;
-  END \$\$;
-  COMMIT;" >/dev/null &
+row() { q "SELECT (traits->>'name') || ' ' || (metadata_admin->>'note') FROM identities WHERE id = '$RID';"; }
+q "INSERT INTO identities (id, traits, metadata_admin) VALUES ('$RID', '{\"name\": \"before\"}', '{\"note\": \"before\"}');"
+
+# An owner edit in progress when the re-issue starts: the re-issue waits for it
+# and copies the edited row. A copy taken before it would delete the edited row
+# and put the older traits and metadata_admin back.
+hold_until_waiting unit-edit-first \
+  "UPDATE identities SET traits = '{\"name\": \"edited\"}', metadata_admin = '{\"note\": \"edited\"}' WHERE id = '$RID'" \
+  goat_identity_reissue &
 EDIT_PID=$!
-for _ in $(seq 1 100); do
-  [[ "$(q "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%unit-reissue-edit%'
-             AND pid <> pg_backend_pid();")" == 1 ]] && break
-  sleep 0.1
-done
-expect "re-issue during the edit" "$(q "SELECT goat_identity_reissue('$RID');")" 1
+until_holding unit-edit-first
+expect "re-issue during an edit in progress" "$(q "SELECT goat_identity_reissue('$RID');")" 1
 wait "$EDIT_PID"
-expect "the edit survives the re-issue" "$(q "SELECT traits->>'name' FROM identities WHERE id = '$RID';")" edited
+expect "the edit in progress survives the re-issue" "$(row)" "edited edited"
+
+# An owner edit that starts while the re-issue holds the lock: it waits, then
+# finds the re-issued row is a new one and updates nothing; Kratos reports an
+# update of 0 rows as not found, so the edit fails rather than being lost.
+hold_until_waiting unit-reissue-first "SELECT goat_identity_reissue('$RID')" unit-late-edit &
+REISSUE_PID=$!
+until_holding unit-reissue-first
+expect "an edit started during the re-issue updates" \
+  "$(q "WITH u AS (UPDATE identities /* unit-late-edit */ SET metadata_admin = '{\"note\": \"late\"}' WHERE id = '$RID' RETURNING 1)
+        SELECT count(*) || ' row(s)' FROM u;")" "0 row(s)"
+wait "$REISSUE_PID"
+expect "after the re-issue the row is the re-issued one" "$(row)" "edited edited"
 
 echo "== reapplying kratos.sql keeps the grants"
 docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q < "$GUARD"
