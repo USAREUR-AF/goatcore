@@ -163,6 +163,8 @@ check("a leading v is removed, as netbird-pq-mlkem-floor.yml removes it",
       not below("v0.85.0", "0.85.0") and below("v0.84.9", "0.85.0"))
 check("a non-ASCII digit makes a version unparsed, not an exception",
       fns["parse_client_version"]("\u00b2.85.0") is None and below("0.8\u00b2.0", "0.85.0"))
+check("a Unicode decimal digit is not an ASCII digit",
+      fns["parse_client_version"]("\u0660.85.0") is None and below("\u0660.85.0", "0.85.0"))
 check("a label value is escaped", fns["prom_label"]('a"b\\c') == 'a\\"b\\\\c')
 
 
@@ -233,7 +235,7 @@ with tempfile.TemporaryDirectory() as d:
     check("a malformed minimum is refused, not guessed",
           b"not MAJOR.MINOR.PATCH" in r.stderr and "client_min" not in m and r.returncode == 0)
 
-    for bad in ("v0.85.0", "\u00b2.85.0"):
+    for bad in ("v0.85.0", "\u00b2.85.0", "\u0660.85.0"):
         env["MEMBERSHIP_NETBIRD_CLIENT_MIN"] = bad
         r = subprocess.run([sys.executable, CHECK, "--metrics", prom], capture_output=True,
                            env=env, timeout=60)
