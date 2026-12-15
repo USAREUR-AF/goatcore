@@ -117,7 +117,12 @@ fn emit(kind: Kind, o: &Offsets, d: &Detail, exec_name: *const u8) {
         .and_then(|parent| read::<u32>(parent, o.task_tgid))
         .unwrap_or(0);
     let comm = bpf_get_current_comm().unwrap_or([0; 16]);
-    // SAFETY: the map is only read here; user space replaces whole values.
+    // SAFETY: the element stays this cgroup's for the whole copy below.
+    // User space never replaces an entry (it inserts with BPF_NOEXIST), and
+    // deletes one only after the cgroup's directory is removed, which the
+    // kernel allows only once no task is in it; the current task is still
+    // in its cgroup here, even in sched_process_exit (cgroup_exit runs
+    // later in do_exit). So no write can free or reuse the element mid-copy.
     let spiffe = unsafe { SPIFFE_BY_CGROUP.get(&cgroup_id) };
 
     let Some(mut entry) = EVENTS.reserve::<Record>(0) else {

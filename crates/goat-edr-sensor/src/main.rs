@@ -14,8 +14,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use aya::maps::{Array, HashMap as BpfHashMap, MapData, PerCpuArray, RingBuf};
+use aya::maps::{Array, HashMap as BpfHashMap, MapData, MapError, PerCpuArray, RingBuf};
 use aya::programs::{FEntry, FExit, TracePoint};
+use aya::sys::SyscallError;
 use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
 
 use goat_edr_sensor::cgroups::{self, Change, Watch};
@@ -81,8 +82,13 @@ impl Identities {
             self.counters.refused_full += 1;
             return;
         }
-        match self.map.insert(id, value, 0) {
+        // An entry is never replaced, only inserted and, once its cgroup is
+        // removed, deleted: the kernel half copies the value out of the
+        // element it looked up, and a replaced element goes back to the
+        // map's free list, where another write could reuse it mid-copy.
+        match self.map.insert(id, value, BPF_NOEXIST) {
             Ok(()) => self.counters.map_entries += 1,
+            Err(e) if already_present(&e) => {}
             Err(_) => self.counters.refused_full += 1,
         }
     }
@@ -106,6 +112,15 @@ impl Identities {
             self.add(*id, cg);
         }
     }
+}
+
+/// `bpf_map_update_elem`'s flag that refuses to replace an existing key.
+const BPF_NOEXIST: u64 = 1;
+
+/// The map already holds the key: `BPF_NOEXIST` refused the write with `EEXIST`.
+fn already_present(e: &MapError) -> bool {
+    matches!(e, MapError::SyscallError(SyscallError { io_error, .. })
+        if io_error.raw_os_error() == Some(libc::EEXIST))
 }
 
 fn load_error(what: &str, e: impl std::fmt::Display) -> anyhow::Error {
@@ -346,6 +361,19 @@ mod tests {
         assert_eq!(accept_program(2), Some("accept2"));
         assert_eq!(accept_program(4), Some("accept4"));
         assert_eq!(accept_program(3), None);
+    }
+
+    #[test]
+    fn only_eexist_means_the_key_is_already_present() {
+        let err = |code| {
+            MapError::SyscallError(SyscallError {
+                call: "bpf_map_update_elem",
+                io_error: std::io::Error::from_raw_os_error(code),
+            })
+        };
+        assert!(already_present(&err(libc::EEXIST)));
+        assert!(!already_present(&err(libc::E2BIG)));
+        assert!(!already_present(&err(libc::ENOMEM)));
     }
 
     #[test]
