@@ -30,7 +30,7 @@ count_over_time(goat_edr_sensor_unit_active{sensor="<sensor>"}[14d:5m])
 max_over_time((time() - node_textfile_mtime_seconds{file=~".*goat_edr_sensor_<sensor>\\.prom"})[14d:5m])
 ```
 
-The first must be 1: the unit never reported inactive. The second must be 4032 (14 days of 5-minute steps): `min_over_time` reads only the samples present, so this count is what shows a gap in the series. The third must be at most 300: node-exporter serves the last file written, so a health timer that stopped leaves the series at its old value, and a file older than five minutes is the state `EdrSensorCheckStalled` treats as unknown. A host that fails any of the three restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
+The first must be 1: the unit never reported inactive. The second must be at least 4032 (14 days of 5-minute steps; 4033 when evaluated on a 5-minute boundary, where the range includes both ends): `min_over_time` reads only the samples present, so this count is what shows a gap in the series. The third must be at most 300: node-exporter serves the last file written, so a health timer that stopped leaves the series at its old value, and a file older than five minutes is the state `EdrSensorCheckStalled` treats as unknown. A host that fails any of the three restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
 
 Measured once the counter is built, per rule, on the development goatnet's Prometheus:
 
