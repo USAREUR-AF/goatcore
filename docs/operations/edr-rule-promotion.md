@@ -30,7 +30,7 @@ count_over_time(goat_edr_sensor_unit_active{sensor="<sensor>"}[14d:5m])
 max_over_time((time() - node_textfile_mtime_seconds{file=~".*goat_edr_sensor_<sensor>\\.prom"})[14d:5m])
 ```
 
-The first must be 1: the unit never reported inactive. The second must be at least 4032 (14 days of 5-minute steps; 4033 when evaluated on a 5-minute boundary, where the range includes both ends): `min_over_time` reads only the samples present, so this count is what shows a gap in the series. The third must be at most 300: node-exporter serves the last file written, so a health timer that stopped leaves the series at its old value, and a file older than five minutes is the state `EdrSensorCheckStalled` treats as unknown. A host that fails any of the three restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
+The first must be 1: the unit never reported inactive. The second must be at least 4032 (14 days of 5-minute steps; 4033 when evaluated on a 5-minute boundary, where the range includes both ends): `min_over_time` reads only the samples present, so this count is what shows a gap in the series. The third must be at most 300: node-exporter serves the last file written, so a health timer that stopped leaves the series at its old value, and a file older than five minutes is the state `EdrSensorCheckStalled` treats as unknown. A host that fails any of the three restarts the 14 days. A host with no sensor series returns no row, so the queries cannot fail for it: run them against the list of hosts that run the sensor (the development goatnet's inventory for `goat-falco` or `goat-osquery`), and a listed host without a row from each query blocks the promotion until its sensor reports for a full window. A quiet count from a sensor that was stopped is not a baseline.
 
 Measured once the counter is built, per rule, on the development goatnet's Prometheus:
 
@@ -40,14 +40,16 @@ sum by (rule) (increase(goat_edr_findings_total{mode="detect-only", rule="<rule>
 
 The rule qualifies when this is 0, the rule's series has existed on every Falco host of the development goatnet for the whole 14 days (the series is written at 0 from the first poll, so a missing series means a host that did not report), and Falco ran throughout on each of those hosts, as above.
 
-Until then, measured from each host's files. Falco keeps seven daily rotated copies (`goat_falco_rotate_count`), so a 14-day count is two collections at most seven days apart, summed. The log directories are `0750` and owned by root, so root's shell expands the file glob (`failglob` refuses a glob that matches nothing), and `pipefail` makes a read error exit non-zero instead of printing an empty count. On each Falco host:
+Until then, measured from each host's files. Falco rotates its file daily, and sooner at 100 MB (`goat_falco_rotate_maxsize`), and keeps seven rotated copies (`goat_falco_rotate_count`), so a 14-day count is two or more collections, summed, each covering the span since the one before. The log directories are `0750` and owned by root, so root's shell expands the file glob (`failglob` refuses a glob that matches nothing), and `pipefail` makes a read error exit non-zero instead of printing an empty count. On each Falco host:
 
 ```
 set -o pipefail
-sudo bash -O failglob -c 'zcat -f /var/log/falco/events.json*' | jq -r 'select(.tags | index("goat")) | select(.time >= "<start, RFC 3339>") | .rule' | sort | uniq -c
+sudo bash -O failglob -c 'zcat -f /var/log/falco/events.json*' | jq -r 'select(.tags | index("goat")) | select((.time[0:19] + "Z") >= "<start>") | .rule' | sort | uniq -c
 ```
 
-For an osquery row, on each host. osquery keeps seven 50 MB files (`goat_osquery_rotate_max_files`); the oldest `unixTime` read gives the time the files cover, and when that is later than the window's start, the count is two or more collections, as for Falco. Each added row in the window is printed with its columns, counted:
+`<start>` is the collection's start in UTC with whole seconds, `YYYY-MM-DDTHH:MM:SSZ`. Falco writes `time` in UTC with nine fractional digits, so its first 19 characters plus `Z` have the same fixed width, and comparing them as text matches time order.
+
+For an osquery row, on each host. osquery keeps seven 50 MB files (`goat_osquery_rotate_max_files`), so a busy host's files can cover less than 14 days, and the count is two or more collections, as for Falco. Each added row in the window is printed with its columns, counted:
 
 ```
 set -o pipefail
@@ -55,6 +57,16 @@ sudo bash -O failglob -c 'zstdcat -f /var/log/osquery/osqueryd.results.log*' | j
 ```
 
 A row counts toward a query's baseline only when its columns match that query's proposed rule (the table below): a `users` row for a user with no login shell and uid other than 0 does not.
+
+A collection's zero counts only if its files reach back to its start. They do when the oldest record they hold is at or before the start, or, for Falco, when no copy has been rotated away yet (`events.json.7.gz` absent, with `goat_falco_rotate_count` at 7). osquery's first run of each query logs every row as added, so its oldest record dates from that run or from the oldest file still kept:
+
+```
+set -o pipefail
+sudo bash -O failglob -c 'zcat -f /var/log/falco/events.json*' | jq -r '.time[0:19] + "Z"' | sort | sed -n 1p
+sudo bash -O failglob -c 'zstdcat -f /var/log/osquery/osqueryd.results.log*' | jq -r '.unixTime | tonumber' | sort -n | sed -n 1p
+```
+
+Where neither holds, the files lost part of the span: collect again sooner, within the span the files hold.
 
 ## Falco rules
 
