@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed — built in part; amended (Amendment 1). Built: stage 1 in `ops/decoy-tune/` (the run record, the replay adapter and agent loop, both public scorers, the scorer interface, the front, spend and the refusals). Designed, not built: range stand-up and removal, and the live provider adapters |
+| Status | Proposed — built in part; amended (Amendment 1). Built: stage 1 in `ops/decoy-tune/` (the run record format and its readers, the replay adapter and agent loop, both public scorers, the scorer interface, the front, spend and the refusals). Designed, not built: range stand-up and removal, the live provider adapters, and writing the run record (the loop's turns with the range's decoy markers, series and removal outcome) |
 | Date | 2026-12-15 |
 | Repo scope | goat core (`ops/decoy-tune/`, `docs/design/deception-tuning-harness.md`) |
 | Supersedes | — |

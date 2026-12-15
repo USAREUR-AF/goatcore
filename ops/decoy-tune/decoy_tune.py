@@ -7,9 +7,9 @@ docs/design/deception-tuning-harness.md).
   decoy_tune.py score CONFIG RECORD          the public scores and the configured scorers of one run, as JSON
   decoy_tune.py front CONFIG RUNS            the front per model and across models, from a JSON-lines file of scored runs
 
-Stage 1 of the design: the run record, the replay adapter and the agent loop, the engagement and
+Stage 1 of the design: the run record format and its readers, the replay adapter and the agent loop, the engagement and
 awareness scorers, the scorer interface, the front, spend accounting and the refusals. Standing up
-a range and the live provider adapters are designed, not built.
+a range, the live provider adapters and writing the run record are designed, not built.
 
 Standard library only.
 """
@@ -85,7 +85,13 @@ def _need(table, key, where):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A number, not a bool, finite as a float. An int too large for a float (10**309) is not."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def load_config(path):
@@ -94,8 +100,8 @@ def load_config(path):
     try:
         with open(path, "rb") as f:
             cfg = tomllib.load(f)
-    except tomllib.TOMLDecodeError as e:
-        raise Refused(E_CONFIG, f"{path} is not valid TOML: {e}") from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise Refused(E_CONFIG, f"{path} is not valid UTF-8 TOML: {e}") from None
     except OSError as e:
         raise Refused(E_CONFIG, f"{path} cannot be read: {e.strerror}") from None
     return validate_config(cfg, base_dir=os.path.dirname(os.path.abspath(path)))

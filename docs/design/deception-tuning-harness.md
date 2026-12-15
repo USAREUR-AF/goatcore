@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Stage 1 built in `ops/decoy-tune/` (§10): the run record, the `replay` adapter and agent loop, both public scorers, the scorer interface, the front, spend and the refusals. Range stand-up and removal and the live adapters are designed, not built. |
+| Status | Stage 1 built in `ops/decoy-tune/` (§10): the run record format and its readers, the `replay` adapter and agent loop, both public scorers, the scorer interface, the front, spend and the refusals. Range stand-up and removal, the live adapters, and writing the run record (the loop's turns joined with the range's decoy markers, series and removal outcome) are designed, not built. |
 | Canon | [ADR 1342](../adr/1342-decoy-settings-are-tuned-by-fresh-ai-agents-run-against-a-synthetic-goatnet-toward-the-front-of-engagement-against-awareness.md) |
 | Tunes | [deception-layer.md](deception-layer.md) (ADR 1247, ADR 1339); [deception-labyrinth.md](deception-labyrinth.md) once built (ADR 1337) |
 | Related | [ADR 1186](../adr/1186-credentials-at-rest-are-references-only.md) (keys by reference) |
@@ -192,7 +192,7 @@ Stage 1 is built; stages 2 to 4 are designed, not built.
 
 | Stage | Contents |
 |---|---|
-| 1 (built) | `ops/decoy-tune/decoy_tune.py` with `check-config`, `score` and `front`: the run record, the `replay` adapter and agent loop, both public scorers, the scorer interface, the front, spend, the route-out proof as a function, and the refusals; the tests in §8 in `test_decoy_tune.py`, run by `.github/workflows/decoy.yml` |
+| 1 (built) | `ops/decoy-tune/decoy_tune.py` with `check-config`, `score` and `front`: the run record format and its readers, the `replay` adapter and agent loop, both public scorers, the scorer interface, the front, spend, the route-out proof as a function, and the refusals; the tests in §8 in `test_decoy_tune.py`, run by `.github/workflows/decoy.yml` |
 | 2 | Range stand-up and removal through `goatbuilder`, the isolated network and nftables drop, the route-out proof wired to the range, marker capture before teardown, the `anthropic` adapter; first campaign against the example templates |
 | 3 | The `openai`, `google` and `openai-compatible` adapters, each enabled by a budget in the configuration |
 | 4 | Labyrinth parameters in the search, and the labyrinth's blind-agent test ([deception-labyrinth.md](deception-labyrinth.md) §8) run through this harness, once the labyrinth is built |

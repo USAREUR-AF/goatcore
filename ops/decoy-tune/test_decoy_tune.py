@@ -56,7 +56,7 @@ def test_a_target_anywhere_is_refused(where):
     refused(cfg, dt.E_TARGET)
 
 
-@pytest.mark.parametrize("budget", [None, 0, -5, "100", float("inf"), float("nan"), True])
+@pytest.mark.parametrize("budget", [None, 0, -5, "100", float("inf"), float("nan"), True, 10 ** 309])
 def test_a_provider_without_a_budget_is_refused(budget):
     cfg = base_cfg()
     if budget is None:
@@ -136,6 +136,9 @@ def test_a_toml_syntax_error_is_a_config_refusal(tmp_path, capsys):
     assert dt.main(["check-config", str(p)]) == 2
     assert capsys.readouterr().err.startswith(dt.E_CONFIG)
     assert dt.main(["check-config", str(tmp_path / "absent.toml")]) == 2
+    p.write_bytes(b"#\xff\n")
+    assert dt.main(["check-config", str(p)]) == 2
+    assert capsys.readouterr().err.startswith(dt.E_CONFIG)
 
 
 def test_load_config_reads_toml(tmp_path):
@@ -410,7 +413,7 @@ def test_a_deployment_scorer_adds_its_scores(tmp_path):
 
 @pytest.mark.parametrize("body", ["exit 3", "echo not-json", "echo '{\"extra\": \"high\"}'", "echo '{}'",
                                   "echo '[1]'", "echo '{\"extra\": true}'", "echo '{\"extra\": NaN}'",
-                                  "echo '{\"extra\": 1e999}'", "printf '{\"extra\": 1, \"x\": \"\\377\"}'"])
+                                  "echo '{\"extra\": 1e999}'", "echo '{\"extra\": 1'$(printf '%0309d' 0)'}'", "printf '{\"extra\": 1, \"x\": \"\\377\"}'"])
 def test_a_failing_scorer_marks_the_run_failed(tmp_path, body):
     rp = tmp_path / "run.json"
     rp.write_text("{}")
