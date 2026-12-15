@@ -135,7 +135,8 @@ The fast path for a security fix, in order of preference:
 `bump` writes the `adoption` record on every bump. `check`, which runs in CI, refuses a
 manifest with no record, a record that names another version (a version edited by hand), or a
 recorded age under 7 days with no fast path. The four manifests at the versions they held when
-the minimum age began (`PRE_GATE` in `upstream.py`) may lack a record until their next bump.
+the minimum age began (`PRE_GATE` in `upstream.py`, and for NetBird the `source_ref` it held then,
+`PRE_GATE_REF`) may lack a record until their next bump; a `source_ref` move needs the record and its report.
 
 ### 3.2 The bump report
 
@@ -150,14 +151,15 @@ example `aws-lc-fips-sys/v0.13.11`). A manifest with a `source_ref` fact needs `
 source_ref=<the release's commit>` on every bump; `--to-ref`, if given, must equal it, and
 `--from-ref`, if given, must equal the pinned `source_ref`. `bump` resolves both refs before it
 changes any file and writes the report before the pins and the manifest, so a ref it cannot resolve
-or a report it cannot write leaves them untouched. `bump` refuses From and To refs that are the same
-commit, and refuses the version already pinned unless `source_ref` changes, so a signed report is
-never replaced by one over an empty range:
+or a report it cannot write leaves them untouched. `bump` refuses a shallow clone (its history between
+the refs may be cut short), a range with no commit (the To ref is the From ref or an ancestor of it),
+and the version already pinned unless `source_ref` changes, so a signed report is never replaced by
+one over an empty range:
 
 | Section | What it holds |
 |---|---|
 | Header | Upstream, the From and To refs with their commits, publish and adoption dates, the fast path if any, commit and file counts |
-| Lock file changes | Every `go.mod`, `go.sum` and `Cargo.lock` entry added, removed or moved, per file |
+| Lock file changes | Every `go.mod`, `go.sum` and `Cargo.lock` entry added, removed or moved, per file (a `go.sum` `/go.mod` line is its own entry) |
 | Build scripts and workflows changed | Upstream's `.github/`, Makefiles, Dockerfiles, shell scripts, `build.rs`, release configuration and similar, with line counts |
 | Authors with no commit before the From ref | Names new to the project in this range |
 | Commits | Every non-merge commit in the range |
