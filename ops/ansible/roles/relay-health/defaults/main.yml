@@ -220,9 +220,10 @@ relay_health_oauth2_proxy_allowed_groups: ""
 # client whose certificate chains to the SPIRE bundle and carries one of the
 # listed IDs; groups SecP256r1MLKEM768, P-256 and P-384 (the image's own list).
 # The gate then runs relay_health_oauth2_proxy_mtls_image. The site Traefik dials
-# 4443 when traefik_backend_mtls and this switch are both on in its play
-# (re-render traefik-acme.yml after this role). Thor mode only: needs this
-# host's SPIRE agent and server.
+# 4443 only when traefik_backend_mtls and this switch are both on in its play
+# (re-render traefik-acme.yml after this role); with traefik_backend_mtls off it
+# still routes to 4180, so relay_health_oauth2_proxy_listener_plain stays true.
+# Thor mode only: needs this host's SPIRE agent and server.
 relay_health_oauth2_proxy_listener_mtls: false
 # Paths under the trust domain of the clients admitted on 4443.
 relay_health_oauth2_proxy_listener_client_spiffe_ids:
@@ -239,6 +240,12 @@ relay_health_oauth2_proxy_listener_plain: true
 relay_health_oauth2_proxy_mtls_image: "ghcr.io/usareur-af/goat-oauth2-proxy-fips:sha-e8e44be@sha256:07e92b7195a02a1f72ac299aef3020d4a55ee2ffc12030e68629adb390b08370"
 # The image the gate runs, and the deploy ledger's rollback ref.
 _relay_health_oauth2_proxy_running_image: "{{ relay_health_oauth2_proxy_mtls_image if (relay_health_oauth2_proxy_listener_mtls | bool) else relay_health_oauth2_proxy_image }}"
+# The deploy ledger the run writes (/var/lib/goat/<name>/): one ledger per pin,
+# so each holds only its own pin's image. With the listener on, the row goes to
+# relay-health-oauth2-proxy-listener-mtls (that pin's ledger_component) and
+# names the fips build; otherwise to relay-health, which only ever names
+# relay_health_oauth2_proxy_image.
+_relay_health_ledger_component: "{{ 'relay-health-oauth2-proxy-listener-mtls' if (relay_health_oauth2_proxy_listener_mtls | bool) else 'relay-health' }}"
 relay_health_oauth2_proxy_mtls_compose_file: /opt/mgmt-host/docker-compose.relay-health-o2p-mtls.yml
 # Written by the spiffe-helper as 65532, the image's uid, so the gate reads the 0600 key.
 relay_health_oauth2_proxy_svid_dir: "{{ relay_health_dir }}/oauth2-proxy-svid"

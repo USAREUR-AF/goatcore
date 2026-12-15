@@ -1226,7 +1226,7 @@
     argv: [docker, exec, spire-server, "{{ spire_bin_dir | default('/opt/spire/bin') }}/spire-server", healthcheck]
   register: relay_health_oauth2_proxy_spire_server
   changed_when: false
-  failed_when: false
+  failed_when: false  # read by the entry task: rc 0 means there is an entry to remove
   become: true
   when: not (relay_health_oauth2_proxy_listener_mtls | bool)
 
@@ -1260,7 +1260,7 @@
     argv: [docker, rm, -f, oauth2-proxy-relay-health-spiffe-helper]
   register: relay_health_oauth2_proxy_helper_rm
   changed_when: "'oauth2-proxy-relay-health-spiffe-helper' in relay_health_oauth2_proxy_helper_rm.stdout"
-  failed_when: false
+  failed_when: false  # no such container (never on, or already removed) is the end state
   when:
     - not (relay_health_oauth2_proxy_listener_mtls | bool)
     - not (relay_health_standalone | bool)
@@ -1305,7 +1305,8 @@
     - relay_metrics_ingest_enabled | default(true) | bool
 
 # The sidecar publishes no port; the front door asks it for /ping over the
-# network they share.
+# network they share. Reported, not fatal: the summary says whether the gate
+# answered on 4180.
 - name: relay-health | wait for the front door to reach oauth2-proxy-relay-health on :4180/ping
   ansible.builtin.command:
     argv: [docker, exec, traefik, wget, -q, -T, "5", -O, /dev/null, "http://oauth2-proxy-relay-health:4180/ping"]
@@ -1331,6 +1332,24 @@
   when:
     - not (relay_health_standalone | bool)
     - relay_metrics_ingest_enabled | default(true) | bool
+
+# The 4443 listener cannot start without its SVID, so a missing one fails the
+# run here, before the ledger row is promoted.
+- name: relay-health | the gate's SVID is written (its mutual-TLS listener needs it)
+  ansible.builtin.wait_for:
+    path: "{{ relay_health_oauth2_proxy_svid_dir }}/svid.pem"
+    timeout: 60
+  when: relay_health_oauth2_proxy_listener_mtls | bool
+
+- name: relay-health | the gate is running with its mutual-TLS listener
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{' }}.State.Running{{ '}}' }}", oauth2-proxy-relay-health]
+  register: relay_health_oauth2_proxy_mtls_running
+  changed_when: false
+  retries: 10
+  delay: 3
+  until: relay_health_oauth2_proxy_mtls_running.stdout | default('') == 'true'
+  when: relay_health_oauth2_proxy_listener_mtls | bool
 
 - name: relay-health | wait for the standalone dashboard on its host port
   ansible.builtin.uri:
@@ -1452,6 +1471,8 @@
         Door:          {{ relay_health_oauth2_proxy_allowed_groups | default('', true) | ternary(relay_health_oauth2_proxy_allowed_groups, 'any authenticated identity') }}
         Full detail:   {{ relay_health_full_view_groups }} (everyone else gets the reduced document)
         Probe timer:   relay-health-probe.timer every {{ relay_health_probe_interval }} (fast, no creds)
+        Gate 4180:     {{ 'off' if not (relay_health_oauth2_proxy_listener_plain | bool) else ('answered /ping' if (relay_health_proxy_ping.rc | default(1)) == 0 else 'did NOT answer /ping (docker logs oauth2-proxy-relay-health)') }}
+        Gate 4443:     {{ ('mutual TLS, ' ~ _relay_health_oauth2_proxy_running_image) if (relay_health_oauth2_proxy_listener_mtls | bool) else 'off' }}
       Next: apply traefik-acme.yml with relay_health_enabled: true so the
       router + mesh-only cert SAN land, then verify 302→login (unauth) / 200 (admin).
   when: not (relay_health_standalone | bool)
@@ -1496,7 +1517,7 @@
     name: rollback-ledger
     tasks_from: promote
   vars:
-    rollback_component: "relay-health"
+    rollback_component: "{{ _relay_health_ledger_component }}"
     rollback_ref: "{{ _relay_health_oauth2_proxy_running_image }}"
 
 # CVE-2026-98432 (IPv4 TCP request-socket use-after-free, CVSS 9.8). The

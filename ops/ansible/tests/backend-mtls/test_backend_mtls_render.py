@@ -40,6 +40,8 @@ GATE_ENV = ANSIBLE / "roles/relay-health/templates/oauth2-proxy-relay-health.env
 GATE_OVERLAY = ANSIBLE / "roles/relay-health/templates/docker-compose.relay-health-o2p-mtls.yml.j2"
 GATE_HELPER_CONF = ANSIBLE / "roles/relay-health/files/oauth2-proxy-relay-health-spiffe-helper.conf"
 RELAY_META = ANSIBLE / "roles/relay-health/meta/main.yml"
+REPO = ANSIBLE.parents[1]
+FLEET_PINS = REPO / "ops/pins/fleet-pins.yaml"
 INGEST_OPENSSL_CNF = ANSIBLE.parent / "relay/health/relay-metrics-ingest-openssl.cnf"
 LAN_DYNAMIC = ANSIBLE / "templates/lan-traefik/lan-mgmt-dynamic.yml.j2"
 LAN_COMPOSE = ANSIBLE / "templates/lan-traefik/docker-compose.lan-tls.yml.j2"
@@ -563,6 +565,29 @@ class GateRole(unittest.TestCase):
                          defaults["relay_health_oauth2_proxy_mtls_image"])
         self.assertEqual(self.expr("_relay_health_oauth2_proxy_running_image", False),
                          self.expr("relay_health_oauth2_proxy_image", False))
+
+    def test_each_pin_has_its_own_ledger(self):
+        # The run writes the ledger of the pin whose image it runs, so the plain
+        # relay-health ledger never names the fips build.
+        pins = yaml.safe_load(FLEET_PINS.read_text())["components"]
+        self.assertEqual(self.expr("_relay_health_ledger_component", True),
+                         pins["relay-health-oauth2-proxy-listener-mtls"]["ledger_component"])
+        self.assertEqual(self.expr("_relay_health_ledger_component", False),
+                         pins["relay-health"]["ledger_component"])
+        meta = yaml.safe_load(RELAY_META.read_text())
+        dep = [d["vars"] for d in meta["dependencies"] if d.get("role") == "rollback-ledger"][0]
+        self.assertEqual(dep["rollback_component"], "{{ _relay_health_ledger_component }}")
+        self.assertIn('rollback_component: "{{ _relay_health_ledger_component }}"', RELAY_TASKS.read_text())
+        self.assertNotIn('rollback_component: "relay-health"', RELAY_TASKS.read_text())
+
+    def test_the_listener_pin_rolls_back_through_the_deploy_play(self):
+        # roles/<pin name> does not exist, so a role-path rollback has nothing to
+        # run; the play rollback sets this var to the row's prior_ref.
+        pin = yaml.safe_load(FLEET_PINS.read_text())["components"]["relay-health-oauth2-proxy-listener-mtls"]
+        self.assertEqual(pin["rollback_via"], "play")
+        self.assertEqual(pin["var"], "relay_health_oauth2_proxy_mtls_image")
+        self.assertTrue((ANSIBLE / pin["deploy_playbook"]).is_file())
+        self.assertFalse((ANSIBLE / "roles/relay-health-oauth2-proxy-listener-mtls").exists())
 
     def test_env_file_ledger_and_rollback_name_the_running_image(self):
         meta = yaml.safe_load(RELAY_META.read_text())
