@@ -32,11 +32,12 @@ on:
       - '.github/workflows/perf-relay.yml'
   workflow_dispatch:
 
-# A pull request's newer push supersedes its older run. On main a run is never
-# cancelled; while one runs, the newest waiting run is kept and an older
-# waiting one is dropped (GitHub keeps one pending run per group).
+# A pull request's newer push supersedes its older run. On main every run is
+# its own group, so none is cancelled or dropped as a superseded pending run
+# (GitHub keeps one pending run per group): every push to main is measured, and
+# the record job's fetch-append-push retry orders their rows.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -150,7 +151,18 @@ jobs:
             if git -c "http.extraheader=${auth}" fetch -q --depth=50 origin "${RESULTS_BRANCH}"; then
               git checkout -q -B "${RESULTS_BRANCH}" FETCH_HEAD
             else
-              git checkout -q --orphan "${RESULTS_BRANCH}"
+              # Start the branch only when the remote says it does not exist
+              # (ls-remote exit 2); any other failure is retried. The local
+              # orphan is named per attempt, since an earlier attempt's
+              # commit already made a branch of the plain name.
+              rc=0
+              git -c "http.extraheader=${auth}" ls-remote --exit-code -q origin "refs/heads/${RESULTS_BRANCH}" >/dev/null || rc=$?
+              if [ "$rc" -ne 2 ]; then
+                echo "fetch of ${RESULTS_BRANCH} failed (attempt ${attempt}, ls-remote exit ${rc}); retrying"
+                sleep $((attempt * 5))
+                continue
+              fi
+              git checkout -q --orphan "${RESULTS_BRANCH}-new-${attempt}"
               git rm -rqf --ignore-unmatch .
             fi
             summary="${RUNNER_TEMP}/summary.md"

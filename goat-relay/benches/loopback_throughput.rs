@@ -28,7 +28,7 @@
 //!
 //! The result is one JSON object on stdout: per flow count, each run's
 //! Mbit/s and peak resident KiB, the median Mbit/s and the largest peak.
-//! `ops/ci/perf-compare.py` turns it into result rows and a verdict.
+//! `ops/ci/perf_compare.py` turns it into result rows and a verdict.
 
 #![allow(missing_docs)]
 
@@ -320,7 +320,13 @@ fn run_flow(
                     Ok(Some(Ok(_))) => continue,
                     _ => break,
                 };
-                if Instant::now() >= open
+                // timeout_at polls the stream before it checks the deadline, so a
+                // frame already buffered can arrive after close: it is not counted.
+                let now = Instant::now();
+                if now >= close {
+                    break;
+                }
+                if now >= open
                     && matches!(read_msg_type(&msg), Ok(MsgType::Transport))
                     && msg.len() > TRANSPORT_PAYLOAD_OFFSET
                 {
@@ -382,6 +388,24 @@ fn one_run(
     (mbit, peak, tls_mode)
 }
 
+/// A new directory only this user can enter, under an unpredictable name, as
+/// `mktemp -d` makes one: `create_dir` fails if the path exists, so nothing
+/// another user placed there beforehand is written through.
+fn scratch_dir() -> std::path::PathBuf {
+    use ring::rand::SecureRandom;
+    use std::os::unix::fs::DirBuilderExt;
+    let rng = ring::rand::SystemRandom::new();
+    let mut b = [0u8; 8];
+    rng.fill(&mut b).expect("random scratch name");
+    let name: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let dir = std::env::temp_dir().join(format!("goat-relay-perf-{name}"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("create the scratch directory");
+    dir
+}
+
 fn median(v: &[f64]) -> f64 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
@@ -402,8 +426,7 @@ fn main() {
     );
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let dir = std::env::temp_dir().join(format!("goat-relay-perf-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = scratch_dir();
     let key = rcgen::KeyPair::generate().expect("key");
     let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
         .expect("cert params")
