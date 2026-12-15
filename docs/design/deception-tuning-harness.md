@@ -116,7 +116,7 @@ The configuration may name further scorers. Each is a command the harness runs a
 |---|---|
 | `deception_reply_delay_ms` | Integer interval |
 | `decoy_rate_per_second`, `decoy_rate_burst` | Integer intervals |
-| `deception_listeners` | Subsets of the listener kinds (`ssh`, `postgres`) |
+| `deception_listeners` | Subsets of the listener kinds (`ssh`, `postgres`); the harness writes each as the role takes it, a list of `{kind: ssh}` entries with optional `ports` |
 | `deception_entry_points` | Subsets of the bait-file kinds (`passwords`, `dotenv`, `db-dump`, `ssh-key`) and decoy kinds |
 | `deception_templates_dir` | A list of template sets |
 
