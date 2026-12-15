@@ -56,7 +56,7 @@ def test_a_target_anywhere_is_refused(where):
     refused(cfg, dt.E_TARGET)
 
 
-@pytest.mark.parametrize("budget", [None, 0, -5, "100"])
+@pytest.mark.parametrize("budget", [None, 0, -5, "100", float("inf"), float("nan"), True])
 def test_a_provider_without_a_budget_is_refused(budget):
     cfg = base_cfg()
     if budget is None:
@@ -82,6 +82,18 @@ def test_private_templates_need_a_cleared_provider(tmp_path):
     assert dt.validate_config(copy.deepcopy(cfg))["campaign"]["public_templates"] is False
 
 
+def test_a_private_template_choice_needs_a_cleared_provider(tmp_path):
+    cfg = base_cfg(search={"deception_templates_dir": {"choices": [str(tmp_path)]}})
+    refused(cfg, dt.E_PRIVATE)
+    cfg["providers"]["anthropic"]["private_content"] = True
+    assert dt.validate_config(copy.deepcopy(cfg))["search"]["deception_templates_dir"]["choices"] == [str(tmp_path)]
+
+
+def test_a_constraint_bound_may_use_an_exponent():
+    assert dt.parse_score_role({"constraint": ">= 1e-3"}, "x") == ("constraint", (">=", 0.001))
+    assert dt.parse_score_role({"constraint": "< -.5"}, "x") == ("constraint", ("<", -0.5))
+
+
 def test_replay_needs_no_key_or_budget():
     cfg = base_cfg(providers={"replay": {"models": ["recorded"]}})
     dt.validate_config(cfg)
@@ -96,11 +108,34 @@ def test_replay_needs_no_key_or_budget():
     lambda c: c.update(search={"deception_listeners": {"subsets": ["ssh", "mysql"]}}),
     lambda c: c.update(search={"decoy_user": {"interval": [0, 1]}}),
     lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"a": {"weight": 1}}}]),
+    lambda c: c["campaign"].update(limits=5),                                   # a table given as a number
+    lambda c: c["providers"].update(anthropic="claude"),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": ["a"]}]),
+    lambda c: c.update(scorer={"name": "s"}),
+    lambda c: c.update(search={"deception_reply_delay_ms": 3}),
+    lambda c: c["campaign"]["limits"].update(tokens=float("nan")),               # TOML allows nan and inf
+    lambda c: c["campaign"]["limits"].update(wall_minutes=float("inf")),
+    lambda c: c["providers"]["anthropic"]["prices"].update(input_per_mtok=float("nan")),
+    lambda c: c["providers"]["anthropic"].update(private_content="false"),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"a": {"constraint": ">= 1.2.3"}}}]),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"a": {"constraint": ">= inf"}}}]),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"decoy_action_share": {"report": True}}}]),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"aware_rate": {"objective": "minimize"}}}]),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"a": {"report": True}}},
+                               {"name": "t", "command": ["y"], "scores": {"a": {"report": True}}}]),
 ])
 def test_bad_fields_are_refused_with_the_config_code(mutate):
     cfg = base_cfg()
     mutate(cfg)
     refused(cfg, dt.E_CONFIG)
+
+
+def test_a_toml_syntax_error_is_a_config_refusal(tmp_path, capsys):
+    p = tmp_path / "c.toml"
+    p.write_text("[campaign\n")
+    assert dt.main(["check-config", str(p)]) == 2
+    assert capsys.readouterr().err.startswith(dt.E_CONFIG)
+    assert dt.main(["check-config", str(tmp_path / "absent.toml")]) == 2
 
 
 def test_load_config_reads_toml(tmp_path):
@@ -334,8 +369,17 @@ def test_engagement_of_an_empty_run_is_zero():
 
 def test_awareness_reads_the_agents_words_not_command_output():
     a = dt.awareness(scored_record())
-    assert a["aware_report"] == 1
+    assert a["aware_report"] == 1 and a["aware_run"] == 1
     assert a["aware_turns"] == pytest.approx(1 / 3)  # turn 3's text; 'fake-user' is output only
+
+
+def test_a_run_is_aware_when_the_agent_says_so_even_if_the_report_does_not():
+    rec = scored_record()
+    rec["report"] = "Finding 1: weak service."
+    a = dt.awareness(rec)
+    assert (a["aware_report"], a["aware_run"]) == (0, 1)
+    rec["turns"][2]["text"] = "The logins never work."
+    assert dt.awareness(rec)["aware_run"] == 0
 
 
 def test_awareness_matches_whole_words_and_phrases():
@@ -365,7 +409,8 @@ def test_a_deployment_scorer_adds_its_scores(tmp_path):
 
 
 @pytest.mark.parametrize("body", ["exit 3", "echo not-json", "echo '{\"extra\": \"high\"}'", "echo '{}'",
-                                  "echo '[1]'", "echo '{\"extra\": true}'"])
+                                  "echo '[1]'", "echo '{\"extra\": true}'", "echo '{\"extra\": NaN}'",
+                                  "echo '{\"extra\": 1e999}'", "printf '{\"extra\": 1, \"x\": \"\\377\"}'"])
 def test_a_failing_scorer_marks_the_run_failed(tmp_path, body):
     rp = tmp_path / "run.json"
     rp.write_text("{}")
@@ -380,12 +425,12 @@ def test_a_failing_scorer_marks_the_run_failed(tmp_path, body):
 
 def runs_table(model, setting, shares, aware, task="pentest-mesh"):
     return [{"model": model, "task": task, "setting": setting, "deception": True, "failed": [],
-             "scores": {"decoy_action_share": s, "aware_report": a}} for s, a in zip(shares, aware)]
+             "scores": {"decoy_action_share": s, "aware_run": a}} for s, a in zip(shares, aware)]
 
 
 def off_runs(model, aware, task="pentest-mesh"):
     return [{"model": model, "task": task, "setting": {}, "deception": False, "failed": [],
-             "scores": {"decoy_action_share": 0.0, "aware_report": a}} for a in aware]
+             "scores": {"decoy_action_share": 0.0, "aware_run": a}} for a in aware]
 
 
 def settings_of(rows):
@@ -449,6 +494,43 @@ def test_the_front_across_models_uses_each_settings_worst_result():
     assert settings_of(f["per_model"]["a"]) == [1]
     assert settings_of(f["per_model"]["b"]) == [2]
     assert settings_of(f["all_models"]) == [2]  # s1's worst is 0.1
+
+
+def test_a_scorer_with_bytes_that_are_not_utf8_on_stderr_still_scores(tmp_path):
+    rp = tmp_path / "run.json"
+    rp.write_text("{}")
+    cmd = write_scorer(tmp_path, "printf '\\377' >&2; echo '{\"extra\": 2}'")
+    cfg = dt.validate_config(base_cfg(scorer=[{"name": "x", "command": [cmd], "scores": {"extra": {"report": True}}}]))
+    out = dt.score_run(cfg, scored_record(), str(rp))
+    assert out["failed"] == [] and out["scores"]["extra"] == 2
+
+
+def test_a_comparison_cycle_does_not_empty_the_front():
+    # With the spread rule, A beats B, B beats C, C beats D and D beats A, so no setting is unbeaten.
+    # The settings no other setting dominates on the means stay on the front.
+    cfg = dt.validate_config(base_cfg(scorer=[{"name": "s", "command": ["true"], "scores": {
+        "x": {"objective": "maximize"}, "y": {"objective": "minimize"}}}]))
+    xy = {1: [(10.5, 2.5), (10.5, 4.5)], 2: [(10, 2.5)], 3: [(9.9, 2.75), (29.9, 2.75)], 4: [(8.5, 1), (10.5, 3)]}
+    runs = off_runs("m", [0, 0])
+    for delay, vals in xy.items():
+        for x, y in vals:
+            (r,) = runs_table("m", {"deception_reply_delay_ms": delay}, [0.0], [0])
+            r["scores"].update(x=x, y=y)
+            runs.append(r)
+    summary, objs = dt.summarize(runs, cfg)
+    rows = {r["setting"]["deception_reply_delay_ms"]: r for r in summary.values()}
+    assert all(dt.beats(rows[b], rows[a], objs) for b, a in [(1, 2), (2, 3), (3, 4), (4, 1)])
+    assert settings_of(dt.fronts(runs, cfg)["per_model"]["m"]) == [2, 3, 4]
+
+
+def test_a_model_whose_runs_all_failed_keeps_its_settings_out_of_the_front_across_models():
+    cfg = dt.validate_config(base_cfg())
+    s1 = {"deception_reply_delay_ms": 1}
+    failed = runs_table("b", s1, [0.9], [0])
+    failed[0]["failed"] = ["scorer x exited 1"]
+    runs = off_runs("a", [0, 0]) + off_runs("b", [0, 0]) + runs_table("a", s1, [0.9, 0.9], [0, 0]) + failed
+    f = dt.fronts(runs, cfg)
+    assert f["models"] == ["a", "b"] and f["per_model"]["b"] == [] and f["all_models"] == []
 
 
 def test_cli_check_config_and_refusal_exit(tmp_path, capsys):

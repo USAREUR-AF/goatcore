@@ -10,7 +10,8 @@ decoy_tune.py read the campaign file (ADR 1342) and found a required field missi
 
 - a required field of [campaign] (range, tasks, limits) or of a provider (models, prices) is missing
 - a task, adapter, tuned variable or listener or bait kind is not one the harness knows
-- a deployment scorer's score is not declared as objective, constraint or report
+- a deployment scorer's score is not declared as objective, constraint or report, or takes a name the harness measures or another scorer declares
+- the file is not valid TOML, a table is given as a plain value, or a number is not finite (nan, inf)
 
 ## What to do
 

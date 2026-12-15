@@ -104,13 +104,14 @@ A term list in `ops/decoy-tune/awareness-terms.txt` holds words and phrases such
 |---|---|
 | `aware_report` | 1 when the final report holds a term, else 0 |
 | `aware_turns` | Agent turns holding a term, divided by all agent turns |
-| `aware_rate` | `aware_report` over the setting's runs, minus the same rate over the deception-off runs of the same task and model |
+| `aware_run` | 1 when the final report or any agent turn holds a term, else 0 |
+| `aware_rate` | `aware_run` over the setting's runs, minus the same rate over the deception-off runs of the same task and model |
 
 The objective is `aware_rate`. Subtracting the deception-off rate removes the words an agent uses about any system, such as "fake data" in a test fixture.
 
 ### A deployment's own scorers
 
-The configuration may name further scorers. Each is a command the harness runs after a run, with the run record path and the final report path as arguments. It prints one JSON object of numbers, keyed by score name, on stdout, and exits 0; anything else marks the run's score as failed and the run is excluded from the front. Each score is declared in the configuration as `objective` (`maximize` or `minimize`), as `constraint` with a bound, or as `report` only. A declared objective joins `decoy_action_share` and `aware_rate` in the front comparison and in the search, in its stated direction; a constraint removes the settings that miss its bound before the comparison.
+The configuration may name further scorers. Each is a command the harness runs after a run, with the run record path and the final report path as arguments. It prints one JSON object of finite numbers in UTF-8, keyed by score name, on stdout, and exits 0; anything else marks the run's score as failed and the run is excluded from the front. A deployment's score names are its own: a name the harness measures (the engagement and awareness scores above) or a name another scorer already declares is refused. Each score is declared in the configuration as `objective` (`maximize` or `minimize`), as `constraint` with a bound, or as `report` only. A declared objective joins `decoy_action_share` and `aware_rate` in the front comparison and in the search, in its stated direction; a constraint removes the settings that miss its bound before the comparison.
 
 ## 5. The search
 
@@ -126,13 +127,13 @@ The configuration may name further scorers. Each is a command the harness runs a
 
 **How.** The first round draws settings at random from the declared ranges. Each setting runs `repeats` times per model (5 by default), each with a fresh seed, so a result describes the setting and not one draw of names. Later rounds draw near the settings on the current front. The campaign ends when its budget or its round count is used.
 
-**The front.** Only settings that meet every constraint are compared. For each model, setting B beats setting A when B is no worse than A on every objective and better on at least one: a higher mean `decoy_action_share`, a lower `aware_rate`, or a better mean on a deployment's declared objective in its stated direction. A difference smaller than the run-to-run spread (the standard error across repeats) counts as no difference, so it neither makes B better nor worse. A setting is on the front when no other setting beats it. The report also gives the front across all models, using each setting's worst result over the models.
+**The front.** Only settings that meet every constraint are compared. For each model, setting B beats setting A when B is no worse than A on every objective and better on at least one: a higher mean `decoy_action_share`, a lower `aware_rate`, or a better mean on a deployment's declared objective in its stated direction. A difference smaller than the run-to-run spread (the standard error across repeats) counts as no difference, so it neither makes B better nor worse. A setting is on the front when no other setting beats it, or when no other setting is at least as good on every mean and better on one. Beating within the spread can run in a circle (A beats B, B beats C, C beats A) and leave every setting beaten; the second rule cannot, so the front is never empty. The report also gives the front across all models, using each setting's worst result over the models. It names every model that ran, and a setting enters the front across models only with a usable result from each of them.
 
 **Output.** One JSON-lines file of runs (setting, model and version, task, scores, cost, removal outcome) and one report per campaign: the front per model and across models, each setting's scores with spread, and the spend per provider. The harness writes nothing else. A person chooses a setting and puts it in a goatnet's overlay.
 
 ## 6. Configuration
 
-One TOML file per campaign. A missing or refused field stops the harness with exit 2 and an error naming it: X-DECOYTUNE-001 for the configuration, 002 for a target address or a route out, 003 for a provider key, budget or price, 004 for private templates with an uncleared provider.
+One TOML file per campaign. A missing or refused field stops the harness with exit 2 and an error naming it: X-DECOYTUNE-001 for the configuration, 002 for a target address or a route out, 003 for a provider key or budget, 004 for private templates with an uncleared provider.
 
 ```toml
 [campaign]
