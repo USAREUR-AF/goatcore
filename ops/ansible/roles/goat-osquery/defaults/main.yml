@@ -5,6 +5,10 @@
 # (host-detection-capability.yml) gets the reduced pack: fewer queries, longer
 # intervals. Event tables are off on every host: osquery here reads host
 # state on a schedule, and process and file events come from Falco and auditd.
+# Two scheduled queries cover what those leave out on a no-BTF host, which has
+# no Falco: goat_config_files (file integrity of goat's and the sensors'
+# configuration, by hash) and processes_binary_deleted (a process whose
+# executable is no longer on disk).
 #
 # osqueryd writes differential results to goat_osquery_results_path, which
 # goat-edr's osquery adapter reads (crates/goat-edr/src/osquery.rs).
@@ -94,6 +98,27 @@ goat_osquery_queries:
     query: SELECT path, username, groupname, permissions FROM suid_bin;
     interval: 3600
     reduced_interval: null
+  # File integrity: every regular file under goat's configuration directories
+  # (/etc/goat and /etc/goat-*) and the sensors' own (osquery, Falco, auditd),
+  # with its mode, owner and sha256. A changed file is a removed row and an
+  # added row; a new file an added row; a deleted one a removed row. SVIDs
+  # under /etc/goat-svid rotate on their own schedule and are left out.
+  - name: goat_config_files
+    query: >-
+      SELECT f.path, f.mode, f.uid, f.gid, h.sha256
+      FROM file f JOIN hash h USING (path)
+      WHERE (f.path LIKE '/etc/goat%/%%' OR f.path LIKE '/etc/osquery/%%'
+             OR f.path LIKE '/etc/falco/%%' OR f.path LIKE '/etc/audit/%%')
+        AND f.type = 'regular' AND f.path NOT LIKE '/etc/goat-svid/%';
+    interval: 300
+    reduced_interval: 900
+  # A running process whose executable was deleted or replaced after it
+  # started: a dropped binary that removed itself, or a daemon still running
+  # the old binary after an upgrade.
+  - name: processes_binary_deleted
+    query: SELECT pid, name, path, uid, parent FROM processes WHERE on_disk = 0;
+    interval: 300
+    reduced_interval: 900
 
 # Where each sensor role names its file for goat-edr: one JSON object per
 # sensor, goat-edr's SensorConfig (crates/goat-edr/src/config.rs).
