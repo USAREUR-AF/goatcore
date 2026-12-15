@@ -975,9 +975,6 @@ jobs:
       packages: read
     uses: ./.github/workflows/go-vuln.yml
 
-  # Always runs: documentation is where a key or an equipment address is most
-  # likely to be pasted. A pull request scans the files it adds or changes;
-  # a push to main and workflow_dispatch scan the whole tree.
   zenoh-tls-link-lockfiles:
     # Finding F-614: the published zenoh-link-tls shares one TLS stream
     # between its read and write tasks; rustls >= 0.23.46 breaks links with
@@ -993,8 +990,11 @@ jobs:
       - name: one patched zenoh-link-tls copy, carrying the stream change, and every patch points at it
         run: bash ops/ci/check-vendored-zenoh-link-tls.sh
 
-  # Skipped on a push to main of a commit the merge queue built green: the
-  # queue's run of this job carries that commit's result.
+  # Documentation is where a key or an equipment address is most likely to be
+  # pasted. A pull request scans the files it adds or changes; a push to main
+  # and workflow_dispatch scan the whole tree. Skipped on a push to main of a
+  # commit the merge queue built green: the queue's run of this job carries
+  # that commit's result.
   no-identifiers:
     needs: changes
     if: needs.changes.outputs.queued != 'true'
