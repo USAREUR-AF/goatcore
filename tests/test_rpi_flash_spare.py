@@ -10,7 +10,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "ops/rpi-base-image/spare/flash-spare.sh"
-KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC2bQ5pm5mWg7b0YcmJ4Q3q5bJ0m6cJm7b2n4n1x2y3z test\n"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC2bQ5pm5mWg7b0YcmJ4Q3q5bJ0m6cJm7b2n4n1x2y3z test\n"  # opsec-allow: synthetic key text, never a real key
 
 
 def run(tmp_path, *args):
@@ -21,7 +21,7 @@ def run(tmp_path, *args):
                           cwd=tmp_path, stdin=subprocess.DEVNULL)
 
 
-BASE = ["--keys", "KEYS", "--netbird-version", "0.85.0", "--mac", "02:00:00:aa:bb:cc"]
+BASE = ["--keys", "KEYS", "--netbird-version", "0.85.0", "--mac", "02:00:00:aa:bb:cc"]  # opsec-allow: synthetic locally administered MAC
 
 
 def test_the_login_user_is_required(tmp_path):
