@@ -114,6 +114,19 @@
         - _logship_auditd_unit.rc == 0
         - _logship_auditd_pid.rc == 0
 
+    # resume reopens the log only when auditd holds none. An auditd still
+    # writing to a log that was moved or deleted keeps it after resume; a
+    # rotation (USR1) closes the file it holds and opens a new one at its
+    # configured path.
+    - name: goat-logship | a running auditd opens a new log at its path
+      ansible.builtin.command:
+        argv: [auditctl, --signal, rotate]
+      changed_when: true
+      when:
+        - _logship_auditd_recover | bool
+        - _logship_auditd_unit.rc == 0
+        - _logship_auditd_pid.rc == 0
+
     - name: goat-logship | a stopped auditd starts
       ansible.builtin.command:
         argv: [systemctl, start, auditd.service]
@@ -229,13 +242,18 @@
   register: _logship_read_stats
 
 # Vector mounts each file source's directory, so that directory is the
-# source's own: never / or /var/log.
+# source's own: never / or /var/log. A path is written in normal form (no
+# ".", ".." or "//"), since Docker normalises the mount and the check below
+# compares the path as written.
 - name: goat-logship | each file source has a directory of its own
   ansible.builtin.assert:
     that:
+      - item is match('/')
+      - item is not search('//|(^|/)\\.\\.?(/|$)')
       - (item | dirname) not in ['/', '/var/log']
     fail_msg: >-
-      goat-logship: {{ item }} sits directly in {{ item | dirname }}, which the
+      goat-logship: {{ item }} is not an absolute path in normal form (no ".",
+      ".." or "//"), or sits directly in {{ item | dirname }}, which the
       collector would mount whole. Give the log a directory of its own.
     quiet: true
   loop: "{{ ([logship_auditd_log_path] if logship_source_auditd | bool else []) + ([logship_egress_log_path] if logship_source_egress | bool else []) }}"

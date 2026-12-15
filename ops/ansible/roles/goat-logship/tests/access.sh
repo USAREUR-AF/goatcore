@@ -100,7 +100,10 @@ exit "${STUB_PGREP_RC:-0}"
 S
 cat > "$stub/auditctl" <<'S'
 #!/usr/bin/env bash
-echo "auditctl $*" >> "$STUB_CALLS"; [ -n "${STUB_NOLOG:-}" ] || : > "$STUB_LOG"
+echo "auditctl $*" >> "$STUB_CALLS"; [ -n "${STUB_NOLOG:-}" ] && exit 0
+# STUB_HELD: auditd still holds a moved log, so resume opens nothing; rotate does.
+[ -n "${STUB_HELD:-}" ] && [ "$2" = resume ] && exit 0
+: > "$STUB_LOG"
 S
 cat > "$stub/systemctl" <<'S'
 #!/usr/bin/env bash
@@ -135,6 +138,14 @@ if out="$(STUB_PGREP_RC=0 STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" P
     && echo "  ok   an absent log (directory removed by hand) also resumes auditd" || fail "absent log: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
 else fail "absent log: play failed"; printf '%s\n' "$out" | tail -6; fi
 
+# 11b. A running auditd that still holds a moved log: resume opens nothing,
+#     the rotation that follows opens a new log at its path.
+rm -rf "$work/audit/audit.log" "$calls"
+if out="$(STUB_PGREP_RC=0 STUB_HELD=1 STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" PATH="$stub:$PATH" play "${base[@]}" "${nod[@]}" "${rec[@]}")"; then
+  [ "$(tr '\n' ';' < "$calls")" = "auditctl --signal resume;auditctl --signal rotate;" ] && [ -f "$work/audit/audit.log" ] \
+    && echo "  ok   a running auditd holding a moved log is resumed, then rotated to a new log" || fail "held log: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
+else fail "held log: play failed"; printf '%s\n' "$out" | tail -6; fi
+
 # 12. A symlink inside the directory is regrouped through its target.
 rm -rf "$work/audit/audit.log"; : > "$work/audit/real.log"; chmod 0600 "$work/audit/real.log"; chgrp "$my_gid" "$work/audit/real.log"
 ln -s "$work/audit/real.log" "$work/audit/audit.log"
@@ -148,6 +159,13 @@ rm -f "$work/audit/audit.log"; mv "$work/audit/real.log" "$work/audit/audit.log"
 if out="$(play "${base[@]}" "${nod[@]}" -e '{"logship_source_egress": true, "logship_egress_log_path": "/var/log/goat-egress-x.log"}')"; then fail "log in /var/log: play passed"
 elif printf '%s\n' "$out" | grep -q "sits directly in /var/log"; then echo "  ok   a file source directly in /var/log stops the play"
 else fail "log in /var/log: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+
+# 14. A path not in normal form would hide /var/log from the check: refused.
+for p in /var/log/./goat-egress-x.log /var/log/goat/../goat-egress-x.log /var/log//goat-egress-x.log; do
+  if out="$(play "${base[@]}" "${nod[@]}" -e "{\"logship_source_egress\": true, \"logship_egress_log_path\": \"$p\"}")"; then fail "$p: play passed"
+  elif printf '%s\n' "$out" | grep -q "is not an absolute path in normal form"; then echo "  ok   $p stops the play"
+  else fail "$p: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+done
 
 [ "$fails" -eq 0 ] || { echo "goat-logship: access FAILED ($fails)"; exit 1; }
 echo "goat-logship: access OK"
