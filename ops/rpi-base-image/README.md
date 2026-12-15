@@ -422,8 +422,10 @@ NVMe. A run on an attached disk cannot reach the board's EEPROM; set
 The record goes to 1Password with `--op-vault` (item `rpi5-spare-<mac6>`: `mac`,
 `state`, `hostname`, `luks_passphrase`, the SSH and dropbear host key fingerprints,
 `luks_uuid`, the board's `serial` and `nvme_model` (read on the Pi; `UNKNOWN` from an
-attached disk), `boot_order_set`, `flashed`), or without it to `--out` as a file
-holding the passphrase. The last line printed is the label text,
+attached disk), `boot_order_set`, `flashed`), and always to `--out` as a 0600 file. The file
+is written first, with the passphrase; `op` reads the passphrase from a 0600 template, never
+its command line, and only after `op` succeeds is the passphrase taken out of the file. If
+`op` fails, the file keeps it and the script exits 3. The last line printed is the label text,
 `<MAC>  spare  <date>`.
 
 Status: built; measured in qemu-system-aarch64 on an arm64 host (a generic kernel, the board's own

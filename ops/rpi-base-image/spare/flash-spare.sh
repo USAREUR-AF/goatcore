@@ -84,6 +84,7 @@ build_on_this_machine() {
     [ "$(id -u)" -eq 0 ] || die "the build runs as root"
     [ -b "$dev" ] || die "$dev is not a block device"
     grep -q . <<< "$(lsblk -no MOUNTPOINT "$dev")" && die "$dev has mounted partitions; unmount them first"
+    # A root on /dev/mapper/* does not match here; the mounted-partitions check above refuses that case.
     [ "$(findmnt -no SOURCE / | sed 's/p\?[0-9]*$//')" = "$dev" ] && die "$dev holds the running root"
     case "$(uname -m)" in
         aarch64) ;;
@@ -198,6 +199,7 @@ build_on_this_machine() {
     grep -q '^/dev/mapper/rootfs ' "$R/etc/fstab" || die "fstab root line was not rewritten"
     local C="$R/boot/firmware/cmdline.txt" w
     sed -i -e 's|root=LABEL=writable|root=/dev/mapper/rootfs|' -e 's| splash||' -e 's| quiet||' "$C"
+    # fips=1 only asks; the raspi kernel has no CONFIG_CRYPTO_FIPS, so it does not put the kernel in FIPS mode.
     for w in "cryptdevice=${ROOT_PART_ON_PI}:rootfs" fips=1; do grep -q " $w" "$C" || sed -i "s|\$| $w|" "$C"; done
     echo "$host" > "$R/etc/hostname"
     sed -i '/^127\.0\.1\.1[[:space:]]/d' "$R/etc/hosts"; echo "127.0.1.1 $host" >> "$R/etc/hosts"
@@ -225,8 +227,10 @@ build_on_this_machine() {
             echo '      dhcp4: true'
             echo '      dhcp4-overrides: {route-metric: 600}'
             echo '      access-points:'
-            printf '        "%s":\n' "$WIFI_SSID"
-            printf '          password: "%s"\n' "$(cat "$P/wifi-psk")"
+            # YAML double-quoted scalars: a " or \ in the SSID or passphrase is escaped, never breaks the file.
+            yq() { local v="${1//\\/\\\\}"; printf '"%s"' "${v//\"/\\\"}"; }
+            printf '        %s:\n' "$(yq "$WIFI_SSID")"
+            printf '          password: %s\n' "$(yq "$(cat "$P/wifi-psk")")"
         fi
     } > "$R/etc/netplan/50-spare.yaml"
     chmod 600 "$R/etc/netplan/50-spare.yaml"
@@ -429,28 +433,51 @@ MAC="$(field mac)"; HOST="$(field hostname)"
 DATE="$(date -u +%F)"
 TITLE="$HOST"   # rpi5-spare-<mac6>, the 1Password item title
 
+# The record file is written first, with the passphrase, so a failed 1Password write never loses it:
+# the EXIT trap removes $STAGE (and the passphrase in it) whatever happens after this point.
+write_record() {   # $1 = 1: the file holds the passphrase
+    local tmp="$OUT/.$TITLE.env.tmp"
+    ( umask 077
+      {
+        echo "title=$TITLE"; echo "mac=$MAC"; echo "state=spare"; echo "hostname=$HOST"; echo "flashed=$DATE"
+        for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel serial nvme_model boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
+        echo "base_image_xz_sha256=$BASE_SHA256"
+        if [ "$1" = 1 ]; then echo "luks_passphrase=$(cat "$STAGE/words")"; fi
+      } > "$tmp" )
+    mv -f "$tmp" "$OUT/$TITLE.env"
+}
+mkdir -p "$OUT"; chmod 700 "$OUT"
+write_record 1
+OP_FAILED=0
 if [ -n "$OP_VAULT" ]; then
     say "1Password: item $TITLE in vault $OP_VAULT"
-    op item create --vault "$OP_VAULT" --category "Server" --title "$TITLE" \
+    # The passphrase goes to op in a 0600 template file, never on its command line (visible in ps).
+    grep -qx '[A-Za-z0-9]*' "$STAGE/words" || die "the passphrase holds characters outside [A-Za-z0-9]"
+    ( umask 077
+      printf '{"fields":[{"id":"luks_passphrase","label":"luks_passphrase","type":"CONCEALED","value":"%s"}]}\n' \
+          "$(cat "$STAGE/words")" > "$STAGE/op-template.json" )
+    if op item create --vault "$OP_VAULT" --category "Server" --title "$TITLE" --template "$STAGE/op-template.json" \
         "mac[text]=$MAC" "state[text]=spare" "hostname[text]=$HOST" \
-        "luks_passphrase[password]=$(cat "$STAGE/words")" \
         "ssh_host_ed25519[text]=$(field ssh_host_ed25519)" "ssh_host_ecdsa[text]=$(field ssh_host_ecdsa)" \
         "dropbear_ed25519[text]=$(field dropbear_ed25519)" "luks_uuid[text]=$(field luks_uuid)" \
         "serial[text]=$(field serial)" "nvme_model[text]=$(field nvme_model)" \
-        "boot_order_set[text]=$(field boot_order_set)" "flashed[text]=$DATE" >/dev/null
+        "boot_order_set[text]=$(field boot_order_set)" "flashed[text]=$DATE" >/dev/null; then
+        write_record 0
+    else
+        OP_FAILED=1
+    fi
+    rm -f "$STAGE/op-template.json"
 fi
-mkdir -p "$OUT"; chmod 700 "$OUT"
-{
-    echo "title=$TITLE"; echo "mac=$MAC"; echo "state=spare"; echo "hostname=$HOST"; echo "flashed=$DATE"
-    for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel serial nvme_model boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
-    echo "base_image_xz_sha256=$BASE_SHA256"
-    [ -z "$OP_VAULT" ] && echo "luks_passphrase=$(cat "$STAGE/words")"
-} > "$OUT/$TITLE.env"
-chmod 600 "$OUT/$TITLE.env"
-say "record: $OUT/$TITLE.env$([ -z "$OP_VAULT" ] && echo ' (holds the passphrase: move it to 1Password, then delete the file)')"
+if [ -z "$OP_VAULT" ] || [ "$OP_FAILED" = 1 ]; then
+    [ "$OP_FAILED" = 1 ] && say "warning: the 1Password write to vault $OP_VAULT failed; the passphrase is only in the record file"
+    say "record: $OUT/$TITLE.env (holds the passphrase: move it to 1Password, then delete the file)"
+else
+    say "record: $OUT/$TITLE.env"
+fi
 case "$(field boot_order_set)" in
     already|written) ;;
     at-next-boot-from-sd) say "next: reboot the Pi once with the SD card in; the bootloader writes BOOT_ORDER=0xf416, then boots the NVMe" ;;
     *) say "warning: the board's boot order is not set by this run; on the Pi: rpi-eeprom-config, BOOT_ORDER=0xf416 (NVMe first)" ;;
 esac
 printf '%s  spare  %s\n' "$MAC" "$DATE"
+[ "$OP_FAILED" = 0 ] || exit 3

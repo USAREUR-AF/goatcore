@@ -160,3 +160,61 @@ def test_the_ssh_target_run_records_the_board_serial_and_nvme_model():
     assert 'echo "RECORD serial ${sn:-UNKNOWN}"' in block
     assert 'echo "RECORD nvme_model ${nm:-UNKNOWN}"' in block
     assert '"serial[text]=$(field serial)"' in src
+
+
+def record_tail(tmp_path, op_exit):
+    """Run the script's record and 1Password tail (from `field()` to the end) with a stub `op`."""
+    src = SCRIPT.read_text()
+    (tmp_path / "tail.sh").write_text(src[src.index("field() {"):])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    op = bin_dir / "op"
+    op.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" > "{tmp_path}/argv"\n'
+        f'while [ $# -gt 0 ]; do [ "$1" = --template ] && cp "$2" "{tmp_path}/tpl"; shift; done\n'
+        f"exit {op_exit}\n")
+    op.chmod(0o755)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "words").write_text("Abc123XYZ\n")
+    (tmp_path / "rec").write_text(
+        "RECORD mac 02:00:00:aa:bb:cc\n"  # opsec-allow: synthetic locally administered MAC
+        "RECORD hostname rpi5-spare-aabbcc\nRECORD boot_order_set already\n")
+    driver = (
+        "set -euo pipefail\n"
+        'say() { echo "$*" >&2; }; die() { echo "DIE $*" >&2; exit 9; }\n'
+        f'REC="{tmp_path}/rec"; STAGE="{stage}"; OUT="{tmp_path}/out"; OP_VAULT=v; BASE_SHA256=x\n'
+        f"trap 'rm -rf \"{stage}\"' EXIT\n"
+        f'source "{tmp_path}/tail.sh"\n')
+    r = subprocess.run(["bash", "-c", driver], capture_output=True, text=True, timeout=30,
+                       env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
+    record = (tmp_path / "out" / "rpi5-spare-aabbcc.env")
+    return r, record
+
+
+def test_a_failed_vault_write_keeps_the_passphrase_in_the_record(tmp_path):
+    # The disk is encrypted by then: losing the passphrase loses the board.
+    r, record = record_tail(tmp_path, 1)
+    assert r.returncode == 3, r.stderr
+    assert "luks_passphrase=Abc123XYZ" in record.read_text()
+    assert oct(record.stat().st_mode & 0o777) == "0o600"
+    assert "1Password write to vault v failed" in r.stderr
+    assert "Abc123XYZ" not in (tmp_path / "argv").read_text()
+
+
+def test_a_vault_write_takes_the_passphrase_from_a_template_never_argv(tmp_path):
+    r, record = record_tail(tmp_path, 0)
+    assert r.returncode == 0, r.stderr
+    assert "luks_passphrase" not in record.read_text()
+    assert "Abc123XYZ" not in (tmp_path / "argv").read_text()
+    assert '"value":"Abc123XYZ"' in (tmp_path / "tpl").read_text()
+    assert [p.name for p in record.parent.iterdir()] == [record.name]
+
+
+def test_wifi_values_are_escaped_in_the_netplan_yaml():
+    src = SCRIPT.read_text()
+    assert 'printf \'          password: %s\\n\' "$(yq "$(cat "$P/wifi-psk")")"' in src
+    fn = src[src.index("yq() {"):].split("\n", 1)[0]
+    r = subprocess.run(["bash", "-c", fn + '\nyq \'a"b\\c\''], capture_output=True, text=True, timeout=10)
+    assert r.stdout == '"a\\"b\\\\c"'
