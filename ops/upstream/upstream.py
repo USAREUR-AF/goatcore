@@ -555,6 +555,9 @@ def bump_report(src: Path, m: dict, old: str, new: str, sets: dict, adoption: di
                                       if m["facts"].get("source_ref") else [f"v{old}", old])
     to_name, to_sha = resolve_ref(src, [to_ref] if to_ref else [sets["source_ref"]]
                                   if sets.get("source_ref") else [f"v{new}", new])
+    if from_sha == to_sha:
+        raise SystemExit(f"the From ref {from_name} and the To ref {to_name} are the same commit {from_sha}: "
+                         "a report over an empty range approves nothing")
     rng = f"{from_sha}..{to_sha}"
     commits = [ln.split("\x1f") for ln in git_src(src, "log", "--no-merges", "--format=%H\x1f%an\x1f%s", rng).splitlines()]
     merges = len(git_src(src, "rev-list", "--merges", rng).split())
@@ -589,8 +592,8 @@ def bump_report(src: Path, m: dict, old: str, new: str, sets: dict, adoption: di
         rows = lock_changes(lock_entries(p, before), lock_entries(p, after))
         out += [f"### `{p}` ({s[0]})", ""]
         if not rows:
-            out += ["No entry changed its name or version (only those are compared: read this file's diff "
-                    "for a changed source, replace target or checksum).", ""]
+            out += [("No entry changed its name or version (only those are compared: read this file's diff "
+                     + "for a changed source, replace target or checksum)."), ""]
             continue
         out += ["| Entry | From | To |", "|---|---|---|"]
         out += [f"| `{n}` | {a or 'added'} | {b or 'removed'} |" for n, a, b in rows] + [""]
@@ -637,9 +640,9 @@ def report_subject_mismatch(m: dict, text: str) -> str | None:
     # The account the reader signed is the one the age check enforces.
     a = m.get("adoption") or {}
     for label, key in (("Published", "published"), ("Adopted", "adopted"), ("Fast path", "fast_path")):
-        if key not in a:
+        if key not in a and key != "fast_path":
             continue
-        want = str(a[key]) if a[key] else "none"
+        want = str(a[key]) if a.get(key) else "none"  # no fast_path reads as the report's "none"
         row = re.search(rf"(?m)^\| {label} \| (\S+)", text)
         if not row or row.group(1) != want:
             return f"the report's {label} row says {row.group(1) if row else 'nothing'}, the adoption record {want}"
@@ -674,7 +677,8 @@ def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
 
 # bump refuses the version already pinned, so a report is redone from the state before the bump.
 REDO_BUMP = ("commit other edits to the files the bump changed (`git status` lists them: the manifest, the files "
-             "it listed as rewritten and any lock files --lockfiles regenerated), then take them back to before "
+             "it listed as rewritten, any lock files --lockfiles regenerated, and the version's earlier report and "
+             "signature when a same-version source_ref correction wrote over them), then take them back to before "
              "the bump (`git revert` the bump's commit, or, uncommitted, `git restore --staged --worktree` them) "
              "and run bump again; it writes the report again in place")
 
@@ -900,6 +904,10 @@ def cmd_bump(root, args):
         if getattr(args, "to_ref", None) and args.to_ref != sets["source_ref"]:
             print("--to-ref names another ref than --set source_ref; drop --to-ref, the report reads source_ref")
             return 1
+        if getattr(args, "from_ref", None) and args.from_ref != str(pinned_ref):
+            print("--from-ref names another ref than the pinned source_ref; drop --from-ref, the report reads "
+                  "from the pinned source_ref")
+            return 1
     if new == old and (pinned_ref is None or sets["source_ref"] == str(pinned_ref)):
         # The report for this version, and its signature, would be replaced by one over an empty range.
         print(f"{args.name} is already at {new}" + (f" and {pinned_ref}" if pinned_ref is not None else "")
@@ -929,6 +937,16 @@ def cmd_bump(root, args):
         print("the tree already disagrees with the manifest; run `check` and fix that first "
               "(or pass --force to rewrite only the places that agree)")
         return 1
+    # The report is written before the pins and the manifest, so a failed write leaves them as they were.
+    report = None
+    if src:
+        report = REPORTS_DIR / f"{args.name}-{new}.md"
+        if not args.dry_run:
+            (root / REPORTS_DIR).mkdir(parents=True, exist_ok=True)
+            (root / report).write_text(body)
+            (root / report).with_name(report.name + ".sig").unlink(missing_ok=True)
+            adoption["report"] = str(report)
+            adoption["report_sha256"] = sha256_file(root / report)
     edits: dict[str, list[tuple[int, tuple[int, int], str]]] = {}
     for h in rep.matched:
         if h.want in (old, f"={old}"):
@@ -952,15 +970,6 @@ def cmd_bump(root, args):
         if not args.dry_run:
             f.write_text("".join(ls))
         changed.append((path, len(es)))
-    report = None
-    if src:
-        report = REPORTS_DIR / f"{args.name}-{new}.md"
-        if not args.dry_run:
-            (root / REPORTS_DIR).mkdir(parents=True, exist_ok=True)
-            (root / report).write_text(body)
-            (root / report).with_name(report.name + ".sig").unlink(missing_ok=True)
-            adoption["report"] = str(report)
-            adoption["report_sha256"] = sha256_file(root / report)
     mtext = (root / m["_path"]).read_text()
     mtext = set_manifest_value(mtext, "version", new, top=True)
     mtext = set_adoption(mtext, adoption)
@@ -1293,6 +1302,12 @@ def _self_test():
             print("[self-test FAIL] verify-report refused a report signed by a listed signer")
             return 1
         signed = {q: q.read_bytes() for q in (rpt, rpt.with_name(rpt.name + ".sig"))}
+        mf = load_manifest(t, "foo")
+        mf["adoption"] = {k: v for k, v in (mf.get("adoption") or {}).items() if k != "fast_path"}
+        if report_subject_mismatch(mf, rpt.read_text()) is not None or report_subject_mismatch(
+                mf, rpt.read_text().replace("| Fast path | none |", "| Fast path | some-advisory |")) is None:
+            print("[self-test FAIL] a manifest with no fast_path did not match a report's none and refuse an advisory")
+            return 1
         bar = yaml.safe_load((t / DEPS_DIR / "foo.yaml").read_text())
         bar["name"], bar["facts"]["source_ref"] = "bar", "v1.3.0"
         (t / DEPS_DIR / "bar.yaml").write_text(yaml.safe_dump(bar))

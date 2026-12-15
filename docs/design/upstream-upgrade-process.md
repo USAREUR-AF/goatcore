@@ -147,10 +147,12 @@ that they read it. A malicious change that waits out the seven days still has to
 are the manifest's `source_ref` fact when it has one, else `v<version>` or `<version>`;
 `--from-ref` and `--to-ref` name them for an upstream that tags its releases another way (for
 example `aws-lc-fips-sys/v0.13.11`). A manifest with a `source_ref` fact needs `--set
-source_ref=<the release's commit>` on every bump, and `--to-ref`, if given, must equal it. `bump`
-writes the report before it changes any other file, so a ref it cannot resolve leaves the tree
-untouched. `bump` refuses the version already pinned unless `source_ref` changes, so a signed
-report is never replaced by one over an empty range:
+source_ref=<the release's commit>` on every bump; `--to-ref`, if given, must equal it, and
+`--from-ref`, if given, must equal the pinned `source_ref`. `bump` resolves both refs before it
+changes any file and writes the report before the pins and the manifest, so a ref it cannot resolve
+or a report it cannot write leaves them untouched. `bump` refuses From and To refs that are the same
+commit, and refuses the version already pinned unless `source_ref` changes, so a signed report is
+never replaced by one over an empty range:
 
 | Section | What it holds |
 |---|---|
@@ -167,13 +169,15 @@ and replaces the old signature only when the new one exists. `check` refuses a m
 `PRE_GATE` version whose report is missing, edited since `bump`, unsigned, or for another subject:
 `check`, `sign-report` and `verify-report` each compare the report's dependency, To version and To
 ref with the manifest's `name`, `version` and `source_ref`, and its Published, Adopted and Fast path
-rows with the `adoption` record. A report that has to be redone (edited,
+rows with the `adoption` record (a record with no `fast_path` matches only `none`). A report that has to be redone (edited,
 or for another subject) is redone from the state before the bump, since `bump` refuses the version
 already pinned. Commit any other edits to the files the bump changed (`git status` lists them: the
-manifest, the files `bump` listed as rewritten and any lock files `--lockfiles` regenerated), take
+manifest, the files `bump` listed as rewritten, any lock files `--lockfiles` regenerated, and the
+version's earlier report and signature when a same-version `source_ref` correction wrote over them), take
 those files back (`git revert` the bump's commit; before it is committed, `git restore --staged
---worktree <files>`, which restores from `HEAD`), and run `bump` again. The report needs
-no restore, tracked or not: `bump` writes it again in place and removes its old signature.
+--worktree <files>`, which restores from `HEAD`), and run `bump` again. The report of a bump to a new version
+needs no restore, tracked or not: `bump` writes it again in place and removes its old
+signature.
 `verify-report` checks each signature against OpenSSH `allowed_signers` lines; in CI they come from
 the repository variable `UPSTREAM_REPORT_SIGNERS`, because committed SSH public keys are refused
 (`ops/ci/check-no-identity-spillage.sh`). `ops/bootstrap/gen-allowed-signers.sh` renders the lines
