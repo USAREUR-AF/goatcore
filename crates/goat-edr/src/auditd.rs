@@ -489,7 +489,8 @@ fn audit_event(
         unit: detail
             .record_type
             .starts_with("SERVICE_")
-            .then(|| detail.text("unit"))
+            // As written: a unit name made of hex digits (`cafe`) is a name.
+            .then(|| detail.get("unit").map(str::to_string))
             .flatten(),
         message: (action == "app_report")
             .then(|| line.and_then(|l| message_of(l)))
@@ -850,6 +851,18 @@ mod tests {
             ev[0].process.as_ref().unwrap().args,
             Some(vec!["ls".to_string()])
         );
+    }
+
+    #[test]
+    fn a_service_unit_is_kept_as_written() {
+        let mut a = Auditd::default();
+        let mut ctx = ctx();
+        let line = "type=SERVICE_START msg=audit(1797331363.404:125): pid=1 uid=0 auid=4294967295 ses=4294967295 subj=unconfined msg='unit=cafe comm=\"systemd\" exe=\"/usr/lib/systemd/systemd\" hostname=? addr=? terminal=? res=success'";
+        assert!(a.translate_line(line, &mut ctx).is_empty());
+        let ev = a.flush(&mut ctx);
+        let audit = ev[0].audit.as_ref().unwrap();
+        assert_eq!(audit.unit.as_deref(), Some("cafe"));
+        assert_eq!(audit.result.as_deref(), Some("success"));
     }
 
     #[test]

@@ -106,6 +106,7 @@ Actions by area:
 Rules for the schema:
 
 - A field added to `v1` is optional and a reader ignores fields it does not know. Removing or redefining a field makes `v2`, and an adapter may emit both during a change.
+- An `action` value may be added to an area in `v1`. A reader that does not know an action treats the event as its area's fallback (goat-logship gives an `audit` action it does not name class 5019). A reader that validates strictly uses the schema file of the goat-edr release that wrote the event, not an earlier one.
 - The same occurrence seen by two sensors is two events with different `sensor.name`. They are never merged, because the harness compares them.
 - The schema is a JSON Schema file in `crates/goat-edr/schema/`, and every adapter's output is validated against it in that adapter's tests.
 
