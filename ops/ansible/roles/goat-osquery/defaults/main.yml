@@ -103,19 +103,21 @@ goat_osquery_queries:
   # with its mode, owner and sha256. A changed file is a removed row and an
   # added row; a new file an added row; a deleted one a removed row. SVIDs
   # under /etc/goat-svid rotate on their own schedule and are left out. A file
-  # neither its group nor others may read (a credential or key) is recorded by
-  # ctime, not sha256: a change still shows, and the event log, readable more
-  # widely than the file, carries no fingerprint that would let a guessed
-  # secret be checked.
+  # others may not read (a credential or key, 0600 or 0640) is recorded by
+  # ctime and size, not sha256: the event log carries no fingerprint that would
+  # let a guessed secret be checked. Its group's members are not known here, so
+  # only the others digit allows a hash. ctime is whole seconds: a second write
+  # of the same size within the second a run read the file shows at its next
+  # ctime change.
   - name: goat_config_files
     query: >-
       SELECT f.path, f.mode, f.uid, f.gid,
-        CASE WHEN substr(f.mode, -2, 1) IN ('4', '5', '6', '7')
-               OR substr(f.mode, -1, 1) IN ('4', '5', '6', '7')
+        CASE WHEN substr(f.mode, -1, 1) IN ('4', '5', '6', '7')
              THEN h.sha256 ELSE '' END AS sha256,
-        CASE WHEN substr(f.mode, -2, 1) IN ('4', '5', '6', '7')
-               OR substr(f.mode, -1, 1) IN ('4', '5', '6', '7')
-             THEN '' ELSE f.ctime END AS ctime
+        CASE WHEN substr(f.mode, -1, 1) IN ('4', '5', '6', '7')
+             THEN '' ELSE f.ctime END AS ctime,
+        CASE WHEN substr(f.mode, -1, 1) IN ('4', '5', '6', '7')
+             THEN '' ELSE f.size END AS size
       FROM file f JOIN hash h USING (path)
       WHERE (f.path LIKE '/etc/goat%/%%' OR f.path LIKE '/etc/osquery/%%'
              OR f.path LIKE '/etc/falco/%%' OR f.path LIKE '/etc/audit/%%')
