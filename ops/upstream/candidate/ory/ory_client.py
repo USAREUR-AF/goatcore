@@ -45,7 +45,7 @@ def wait(url):
             if call("GET", url)[0] == 200:
                 return
         except (urllib.error.URLError, ConnectionError, OSError):
-            pass
+            pass  # not listening yet while the service starts; the loop's 60 s bound decides
         time.sleep(1)
     die(f"{url} did not answer 200 in 60 s")
 

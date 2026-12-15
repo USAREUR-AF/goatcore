@@ -33,7 +33,7 @@ WORK="$(mktemp -d)"
 FAILS=0
 
 cleanup() {
-  $DOCKER rm -f "$TAG-pg" "$TAG-kratos" "$TAG-hydra" >/dev/null 2>&1 || true
+  $DOCKER rm -f --volumes "$TAG-pg" "$TAG-kratos" "$TAG-hydra" >/dev/null 2>&1 || true
   $DOCKER network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -66,12 +66,12 @@ start() {  # start <kratos|hydra> <image>
   if [ "$1" = kratos ]; then
     $DOCKER run -d --name "$TAG-kratos" --network "$NET" -e DSN="$KDSN" -v "$WORK":/etc/config/kratos:ro \
       -p "127.0.0.1:$KPUB:4433" -p "127.0.0.1:$KADM:4434" \
-      "$2" serve -c /etc/config/kratos/kratos.yml --dev --watch-courier=false >/dev/null
+      "$2" serve -c /etc/config/kratos/kratos.yml --dev --watch-courier=false >/dev/null || return 1
   else
     $DOCKER run -d --name "$TAG-hydra" --network "$NET" -e DSN="$HDSN" \
       -e URLS_SELF_ISSUER="http://127.0.0.1:$HPUB/" -e SECRETS_SYSTEM=candidate-row-system-secret-0001 \
       -e STRATEGIES_ACCESS_TOKEN=opaque \
-      -p "127.0.0.1:$HPUB:4444" -p "127.0.0.1:$HADM:4445" "$2" serve all --dev >/dev/null
+      -p "127.0.0.1:$HPUB:4444" -p "127.0.0.1:$HADM:4445" "$2" serve all --dev >/dev/null || return 1
   fi
   local port; [ "$1" = kratos ] && port="$KADM" || port="$HADM"
   python3 "$HERE/ory_client.py" wait "http://127.0.0.1:$port/health/ready" \

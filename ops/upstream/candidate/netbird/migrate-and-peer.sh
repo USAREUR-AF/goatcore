@@ -65,6 +65,7 @@ TAG="nb-cand-$$"
 NET="$TAG-net"
 SU_NAME="svc-candidate-row"
 SU_DIR="/run/goat-bootstrap"
+umask 077   # the encryption key, setup keys and token outputs are the runner's alone
 WORK="$(mktemp -d)"
 FAILS=0
 PEERS=()
@@ -139,7 +140,9 @@ cat > "$WORK/management.json" <<EOF
   "StoreConfig": {"Engine": "postgres"}
 }
 EOF
-chmod 755 "$WORK"; chmod 644 "$WORK/management.json"
+# The management image runs as a non-root user and reads this file through its own bind
+# mount, so the file is readable and $WORK stays 0700: no other local account reaches it.
+chmod 644 "$WORK/management.json"
 
 start_mgmt() {  # start_mgmt <image>: migrations on, as the one migrating node of an upgrade
   $DOCKER rm -f "$TAG-mgmt" >/dev/null 2>&1 || true
@@ -280,6 +283,10 @@ if setup_key cand; then
   start_peer late "$CNEW" cand || die "starting the third client"
   reach late old "candidate management, enrolled after the migration"
   reach old late "candidate management, enrolled after the migration"
+  # Each client that predates the migration learns of a peer that exists only on the
+  # candidate, so each has synced with it, not only kept its old tunnels.
+  reach late new "candidate management, enrolled after the migration"
+  reach new late "candidate management, enrolled after the migration"
 else
   fail "mgmt-host-bootstrap create-setup-key on the migrated schema"
 fi
