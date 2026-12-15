@@ -130,6 +130,12 @@ impl Identities {
     /// Brings a pinned map left by an earlier run in step with the tree:
     /// every entry is rewritten from the source, and entries for cgroups
     /// that are gone are removed.
+    ///
+    /// Must run before the programs attach. Then nothing reads the map, so
+    /// removing every key is safe, and rewriting them is how an identity
+    /// the source changed since the last run takes effect (`BPF_NOEXIST`
+    /// would keep the old one). After attach, entries are only added for
+    /// new cgroups and removed for deleted ones.
     fn reconcile(&mut self, tree: &HashMap<u64, String>) {
         let stale: Vec<u64> = self.map.keys().filter_map(Result::ok).collect();
         for id in stale {
@@ -293,6 +299,8 @@ fn run(cfg: &Config) -> Result<()> {
     for e in watch.take_errors() {
         eprintln!("goat-edr-sensor: cgroup {e}");
     }
+    // Before attach: reconcile rewrites every entry, safe only while no
+    // program reads the map.
     ids.reconcile(&tree);
 
     let drops: PerCpuArray<MapData, u64> =
