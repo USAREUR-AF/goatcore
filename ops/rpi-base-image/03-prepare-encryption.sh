@@ -86,6 +86,17 @@ ok "luks_hooks created"
 step "Phase 2: Detect root device + update fstab/cmdline.txt"
 
 ROOT_SOURCE=$(findmnt -n -o SOURCE /)
+# A run after encryption finds / on /dev/mapper/rootfs: detect from the partition under
+# it, or the SD branch below would point crypttab at the SD card.
+if [[ "$ROOT_SOURCE" == /dev/mapper/* ]]; then
+    BACKING=$(lsblk -nrpso NAME,TYPE "$ROOT_SOURCE" | awk '$2=="part" {print $1; exit}')
+    if [ -z "$BACKING" ]; then
+        error "/ is on ${ROOT_SOURCE} and no partition under it was found (lsblk -s)"
+        exit 1
+    fi
+    info "/ is on ${ROOT_SOURCE}, on ${BACKING} (a run after encryption)"
+    ROOT_SOURCE="$BACKING"
+fi
 if [[ "$ROOT_SOURCE" == *"nvme"* ]]; then
     ROOT_PART="/dev/nvme0n1p2"
     BOOT_PART="/dev/nvme0n1p1"
@@ -141,7 +152,7 @@ else
 fi
 
 step "Phase 3: Rebuild initramfs"
-info "expect 'cryptsetup: ERROR: rootfs: Source mismatch': the root is not encrypted yet; the crypttab line is still copied in"
+info "before encryption, expect 'cryptsetup: ERROR: rootfs: Source mismatch': the crypttab line is still copied in"
 update-initramfs -u
 ok "initramfs rebuilt"
 
