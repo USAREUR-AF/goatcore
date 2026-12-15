@@ -41,3 +41,18 @@
       {{ _frontdoor_range_routes.stdout | trim }}. Every address in that range
       must belong to a container on this host. Renumber the per-service networks in
       ops/ci/frontdoor-networks.yaml before deploying here.
+
+# A network the host already holds at another subnet than the list's: Compose
+# would recreate it on the next up and fail while the front door or a sidecar is
+# attached. files/frontdoor-networks-resubnet.sh recreates it in place first,
+# its members connected back under the same aliases, so no container stops.
+- name: Give each per-service network on this host the list's subnet
+  ansible.builtin.script:
+    cmd: >-
+      {{ (playbook_dir ~ '/files/frontdoor-networks-resubnet.sh') | quote }}
+      {% for name, n in (lookup('ansible.builtin.file', playbook_dir ~ '/../ci/frontdoor-networks.yaml') | from_yaml).networks.items() %}
+      {{ name | quote }} {{ n.subnet | quote }} {{ 'false' if (n.egress | default(false)) else 'true' }}
+      {% endfor %}
+    executable: /bin/bash
+  register: _frontdoor_resubnet
+  changed_when: "'RESUBNET' in _frontdoor_resubnet.stdout"
