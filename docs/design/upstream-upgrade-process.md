@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built:** the tool (`check`, `bump`, `patches`, `watch`, `sign-report`, `verify-report`), `check` in CI, the 7-day minimum age and the source-ref check in `bump` with the `adoption` record `check` enforces (§3.1, ADR 1324), the signed bump report (§3.2, ADR 1324 decision 9), manifests for Zenoh, NetBird and Ory, the Zenoh mixed-version candidate row. **Written, not yet run:** the private weekly watcher and the Zenoh candidate workflow. **Designed, not built:** NetBird and Ory candidate suites, manifests for the other dependencies in the inventory |
+| Status | **Built:** the tool (`check`, `bump`, `patches`, `watch`, `sign-report`, `verify-report`), `check` in CI, the 7-day minimum age and the source-ref check in `bump` with the `adoption` record `check` enforces (§3.1, ADR 1324), the signed bump report (§3.2, ADR 1324 decision 9), manifests for Zenoh, NetBird and Ory, the candidate rows for Zenoh (mixed versions), NetBird (management migrates forward, mixed-version peers connect) and Ory (Kratos and Hydra migrate forward, sign-in end to end) (§4). **Written, not yet run:** the private weekly watcher and the Zenoh candidate workflow. **Designed, not built:** the remaining §4 rows, manifests for the other dependencies in the inventory |
 | Decision | [ADR 1262](../adr/1262-one-upgrade-process-for-load-bearing-upstream-dependencies.md) |
 | Tool | [`ops/upstream/upstream.py`](../../ops/upstream/upstream.py) |
 | Manifests | [`ops/upstream/deps/`](../../ops/upstream/deps/) |
@@ -167,16 +167,16 @@ from the operator roster.
 **Plain.** Before a new version goes anywhere near a goatnet, CI starts it on throwaway hosts
 and runs the checks that our past failures with that dependency taught us.
 
-**Detail.** Common rows, then the rows each dependency adds. Status: **designed, not built.**
+**Detail.** Common rows, then the rows each dependency adds. Each row's status is in its last column; a built row is a script under [`ops/upstream/candidate/`](../../ops/upstream/candidate/).
 
-| Row | Applies to | Pass bar |
-|---|---|---|
-| Service or plugin boots from the candidate image | All | Healthy within its start timeout; plugins load (exact compiler match, F-122) |
-| Old clients against the new server, new clients against the old server | Zenoh, NetBird | Publish, subscribe, query and liveliness round-trip both ways; NetBird peers connect through management, signal and relay at mixed versions |
-| Access-control proofs | Zenoh, Ory | `ops/ansible/roles/goat-zenoh/tests/isolation-proof.sh` and `rr3p-live-proof.sh` pass; Ory permission checks return the recorded answers |
-| Schema migration forward on a copy | Ory, NetBird management, PostgreSQL | Migrations complete on a restored copy; services start on the result; replication keeps applying |
-| Finding rigs | Zenoh | F-253 accept-loop repro, F-268 and F-524 wedge rigs, M-119 slow-subscriber rig: each meets the bar recorded in its finding |
-| Advanced Pub/Sub catch-up | Zenoh | A late subscriber receives history within the configured window |
+| Row | Applies to | Pass bar | Status |
+|---|---|---|---|
+| Service or plugin boots from the candidate image | All | Healthy within its start timeout; plugins load (exact compiler match, F-122) | built for NetBird management, Kratos and Hydra (inside their rows); designed, not built for the Zenoh plugins |
+| Old clients against the new server, new clients against the old server | Zenoh, NetBird | Publish, subscribe, query and liveliness round-trip both ways; NetBird peers connect through management, signal and relay at mixed versions | built: `zenoh/mixed-version.sh`, `netbird/migrate-and-peer.sh` (stock signal and relay; designed, not built: goat signal-server and goat-relay) |
+| Access-control proofs | Zenoh, Ory | `ops/ansible/roles/goat-zenoh/tests/isolation-proof.sh` and `rr3p-live-proof.sh` pass; Ory permission checks return the recorded answers | designed, not built |
+| Schema migration forward on a copy | Ory, NetBird management, PostgreSQL | Migrations complete on a restored copy; services start on the result; replication keeps applying | built for Ory and NetBird management on one database, fresh or restored from a dump: `ory/migrate-and-sign-in.sh`, `netbird/migrate-and-peer.sh`. Designed, not built: replication across two Spock sites, PostgreSQL itself |
+| Finding rigs | Zenoh | F-253 accept-loop repro, F-268 and F-524 wedge rigs, M-119 slow-subscriber rig: each meets the bar recorded in its finding | designed, not built |
+| Advanced Pub/Sub catch-up | Zenoh | A late subscriber receives history within the configured window | built: history check in `zenoh/mixed-version.sh` |
 
 ## 5. Public and private
 
