@@ -51,7 +51,9 @@ D8 avoided is therefore already paid.
 2. **The client-token check uses `aws-lc-rs` too.** `auth.rs` takes
    `digest` and `hmac` from `aws_lc_rs`; their API matches `ring`'s. `ring`
    is no longer a direct dependency of `goat-relay`, so the relay keeps
-   D8's one crypto library.
+   D8's one crypto library. `ops/relay-auth-probe`, which signs
+   test tokens the same way and connects to the relay as a client, uses
+   `aws-lc-rs` for both as well.
 3. **The key-exchange groups are the provider's defaults.** With rustls
    0.23.48 these are X25519MLKEM768, secp384r1, X25519 and secp256r1. A
    client that offers X25519MLKEM768 negotiates it; a classical client
