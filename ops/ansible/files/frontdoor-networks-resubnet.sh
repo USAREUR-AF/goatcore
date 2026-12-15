@@ -33,6 +33,20 @@ net_id() {
     docker network inspect "$1" --format '{{.Id}}' 2>/dev/null || true
 }
 
+# True when container $1 exists, false when Docker reports it does not; any
+# other failure to read it stops the script, with the record kept.
+exists() {
+    local err
+    if err=$(docker inspect --type container "$1" 2>&1 >/dev/null); then
+        return 0
+    fi
+    if printf '%s\n' "$err" | grep -qi -e 'no such object' -e 'no such container'; then
+        return 1
+    fi
+    echo "frontdoor-networks-resubnet: cannot read container $1: $err" >&2
+    exit 1
+}
+
 # The network ID container $2 records for network $1: "none" when it has no
 # entry for it, "" when it has one without an ID yet (a stopped container
 # connected since it last ran), or the ID.
@@ -92,7 +106,7 @@ apply() {
         if [[ "$cur" != "$want" ]]; then
             for rest in "${members[@]}"; do
                 c="${rest%% *}"
-                if docker inspect "$c" >/dev/null 2>&1 && attached "$net" "$c"; then
+                if exists "$c" && attached "$net" "$c"; then
                     docker network disconnect --force "$net" "$c"
                 fi
             done
@@ -106,7 +120,7 @@ apply() {
     fi
     for rest in "${members[@]}"; do
         read -r c rest <<<"$rest"
-        docker inspect "$c" >/dev/null 2>&1 || continue
+        exists "$c" || continue   # removed since the record was written
         attached "$net" "$c" && continue
         # An entry left from the network before it was recreated: drop it first.
         [[ "$(entry_id "$net" "$c")" == none ]] || docker network disconnect --force "$net" "$c"
