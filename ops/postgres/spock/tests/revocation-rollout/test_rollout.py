@@ -71,6 +71,16 @@ def main():
     def check(database, expression, message):
         assert sql(database, "SELECT " + expression + ";") == "t", message
 
+    def wait_sleeping(database):
+        # The background session has run the statements before its pg_sleep,
+        # and holds their locks, once pg_sleep is active in another backend.
+        for _ in range(120):
+            if sql(database, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                             "AND state = 'active' AND query LIKE '%pg_sleep%' AND pid <> pg_backend_pid();") == "1":
+                return
+            time.sleep(0.25)
+        raise AssertionError("the background transaction never reached its pg_sleep")
+
     def start_container():
         result = docker(
             "run", "-d", "--rm", "--name", name, "--network", "none", "--read-only",
@@ -758,15 +768,34 @@ def main():
         assert hold(f"SELECT goat_netbird_rebuild_hold('r3', ARRAY['gear'], 'rebuild', '{RH}');") == "1"
         first = psql_background("fixture_nb_hold", """BEGIN;
             SELECT goat_netbird_hold_release('r3', 'fixture');
-            SELECT pg_sleep(3);
+            SELECT pg_sleep(5);
             COMMIT;""")
-        time.sleep(1)
+        wait_sleeping("fixture_nb_hold")
         second = hold(f"SELECT goat_netbird_rebuild_release('r3', '{RR}');")
         assert first.wait(timeout=60) == 0, first.stderr.read()
         assert first.stdout.read().split()[0] == "{gear}", "the probation release did not return its group"
         assert second == "{gear}", "a rebuild release run beside a probation release did not return the group neither now holds"
         sql("fixture_nb_hold", f"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_netbird_rebuild_release('r3', '{RR}'); COMMIT;", fail=True)
         print("PASS two releases of one peer's holds run one after the other; the second returns the group the first freed", flush=True)
+
+        # A hold of a peer waits for a release of that peer in flight: the
+        # release cancels every revoke of the subject, so a hold committed
+        # between its read and its cancels would be cancelled unreturned.
+        hold("INSERT INTO peers(id, account_id) VALUES ('r4','acct');")
+        assert hold("SELECT goat_netbird_hold('r4', ARRAY['gear'], 'prob', 'quarantine-lane');") == "1"
+        releasing = psql_background("fixture_nb_hold", """BEGIN;
+            SELECT goat_netbird_hold_release('r4', 'fixture');
+            SELECT pg_sleep(5);
+            COMMIT;""")
+        wait_sleeping("fixture_nb_hold")
+        blocked = psql("fixture_nb_hold", f"SET lock_timeout = '1s'; SELECT goat_netbird_rebuild_hold('r4', ARRAY['gear'], 'rebuild', '{RH}');")
+        assert blocked.returncode != 0 and "lock timeout" in blocked.stderr, \
+            "a rebuild hold did not wait for a release of the same peer in flight: " + blocked.stdout + blocked.stderr
+        assert releasing.wait(timeout=60) == 0, releasing.stderr.read()
+        assert hold(f"SELECT goat_netbird_rebuild_hold('r4', ARRAY['gear'], 'rebuild', '{RH}');") == "1"
+        check("fixture_nb_hold", "goat_revoked('netbird.rebuild_hold','r4/gear')", "a hold made after a release was cancelled")
+        assert hold(f"SELECT goat_netbird_rebuild_release('r4', '{RR}');") == "{gear}"
+        print("PASS a hold of a peer waits for a release of that peer in flight, and stands once made", flush=True)
 
         sql("fixture_nb_hold", (GUARDS / "netbird-rebuild-hold-remove.sql").read_text())
         check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.rebuild_hold') "

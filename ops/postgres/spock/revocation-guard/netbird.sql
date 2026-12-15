@@ -658,6 +658,7 @@ BEGIN
   IF NOT goat_revocation_kind_live('netbird.hold') THEN
     RAISE EXCEPTION 'revocation kind netbird.hold is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
   END IF;
+  PERFORM goat_netbird_peer_lock(p_peer);
   -- NetBird locks a group row FOR UPDATE before writing group_peers; take
   -- the rows of every named group first, in the same order, so recording
   -- does not deadlock with a group write in flight.
@@ -672,30 +673,32 @@ BEGIN
   PERFORM goat_revoke('netbird.hold', p_peer || '/+' || p_hold_group, p_actor);
   RETURN n;
 END $$;
--- One release of a peer's holds at a time, of either kind (netbird.hold,
+-- One hold or release of a peer at a time, of either kind (netbird.hold,
 -- netbird.rebuild_hold), until the transaction ends. Two releases of different
 -- kinds for one peer would otherwise each read the other's hold as standing:
 -- neither would return a group both kept the peer out of, and the guard drops
--- each restore while the other's hold stands. Run under READ COMMITTED, so the
--- reads after the lock see a release that committed while this one waited.
-CREATE OR REPLACE FUNCTION goat_netbird_release_lock(p_peer text) RETURNS void
+-- each restore while the other's hold stands. A hold made between a release's
+-- read and its cancel would be cancelled with it (goat_reinstate cancels every
+-- revoke of a subject), so holds take the lock too. Run under READ COMMITTED,
+-- so the reads after the lock see what committed while this one waited.
+CREATE OR REPLACE FUNCTION goat_netbird_peer_lock(p_peer text) RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
-    RAISE EXCEPTION 'release a NetBird hold in a READ COMMITTED transaction: under %, it cannot see a release that commits while it waits', current_setting('transaction_isolation');
+    RAISE EXCEPTION 'hold or release a NetBird peer in a READ COMMITTED transaction: under %, it cannot see a hold or release that commits while it waits', current_setting('transaction_isolation');
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_hold_release'), hashtext(coalesce(p_peer, '')));
+  PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_peer_lock'), hashtext(coalesce(p_peer, '')));
 END $$;
-REVOKE ALL ON FUNCTION goat_netbird_release_lock(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION goat_netbird_peer_lock(text) FROM PUBLIC;
 -- The release: cancels every hold of the peer this site holds now and
 -- returns the groups they kept it out of. It reads the peer's holds once,
--- after the peer's release lock (goat_netbird_release_lock), so it returns
--- every hold it cancels and sees a release of the other kind that ran first.
+-- after the peer's lock (goat_netbird_peer_lock), so it returns every hold
+-- it cancels and sees a hold or release of the peer that ran first.
 CREATE OR REPLACE FUNCTION goat_netbird_hold_release(p_peer text, p_actor text) RETURNS text[]
 LANGUAGE plpgsql AS $$
 DECLARE subs text[]; gs text[]; g text;
 BEGIN
-  PERFORM goat_netbird_release_lock(p_peer);
+  PERFORM goat_netbird_peer_lock(p_peer);
   subs := goat_netbird_hold_subjects(p_peer);
   SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO gs FROM unnest(subs) x WHERE left(x, 1) <> '+';
   FOREACH g IN ARRAY subs LOOP
@@ -737,6 +740,7 @@ BEGIN
   IF NOT goat_revocation_kind_live('netbird.rebuild_hold') THEN
     RAISE EXCEPTION 'revocation kind netbird.rebuild_hold is not live at this site: every peer''s guard must accept it (spock-mesh-peering reconciles it)';
   END IF;
+  PERFORM goat_netbird_peer_lock(p_peer);
   IF to_regclass('public.groups') IS NOT NULL THEN
     EXECUTE 'SELECT 1 FROM public.groups WHERE id = ANY ($1) ORDER BY id FOR KEY SHARE'
       USING coalesce(p_groups, '{}') || p_hold_group;
@@ -757,9 +761,9 @@ BEGIN
   IF p_actor IS NULL OR p_actor !~ '^phoenix-import:[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'a rebuild release names its validation record: phoenix-import:<validation record SHA-256>, got %', quote_literal(coalesce(p_actor, ''));
   END IF;
-  PERFORM goat_netbird_release_lock(p_peer);
-  -- Read once: a rebuild hold that commits after this read stands, and one
-  -- before it is both returned and cancelled.
+  PERFORM goat_netbird_peer_lock(p_peer);
+  -- Read once, under the peer's lock: no hold of the peer commits between
+  -- this read and the cancels, so every hold cancelled is returned.
   subs := goat_netbird_hold_subjects_of('netbird.rebuild_hold', p_peer);
   SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO gs
     FROM unnest(subs) x
