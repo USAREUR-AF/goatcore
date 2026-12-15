@@ -1995,9 +1995,11 @@ name = "goat-edr"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "hmac 0.12.1",
  "jsonschema",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
