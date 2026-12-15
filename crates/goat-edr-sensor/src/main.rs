@@ -6,7 +6,7 @@
 //! When it exits its programs detach; the pinned maps stay for the next
 //! start, which reconciles them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::os::fd::AsRawFd;
@@ -91,6 +91,9 @@ struct Identities {
     map: SpiffeMap,
     source: FileSource,
     counters: Counters,
+    /// Cgroups refused because the map was full: id -> path below the
+    /// root. Each removal that frees an entry inserts the next one.
+    waiting: BTreeMap<u64, String>,
 }
 
 impl Identities {
@@ -108,6 +111,7 @@ impl Identities {
         };
         if self.counters.map_entries >= u64::from(SPIFFE_MAP_ENTRIES) {
             self.counters.refused_full += 1;
+            self.waiting.insert(id, cgroup.to_string());
             return;
         }
         // An entry is never replaced, only inserted and, once its cgroup is
@@ -117,13 +121,20 @@ impl Identities {
         match self.map.insert(id, value, BPF_NOEXIST) {
             Ok(()) => self.counters.map_entries += 1,
             Err(e) if already_present(&e) => {}
-            Err(_) => self.counters.refused_full += 1,
+            Err(_) => {
+                self.counters.refused_full += 1;
+                self.waiting.insert(id, cgroup.to_string());
+            }
         }
     }
 
     fn remove(&mut self, id: u64) {
+        self.waiting.remove(&id);
         if self.map.remove(&id).is_ok() {
             self.counters.map_entries = self.counters.map_entries.saturating_sub(1);
+            if let Some((next, cgroup)) = self.waiting.pop_first() {
+                self.add(next, &cgroup);
+            }
         }
     }
 
@@ -137,6 +148,7 @@ impl Identities {
     /// would keep the old one). After attach, entries are only added for
     /// new cgroups and removed for deleted ones.
     fn reconcile(&mut self, tree: &HashMap<u64, String>) {
+        self.waiting.clear();
         let stale: Vec<u64> = self.map.keys().filter_map(Result::ok).collect();
         for id in stale {
             let _ = self.map.remove(&id);
@@ -293,6 +305,7 @@ fn run(cfg: &Config) -> Result<()> {
         map,
         source,
         counters: Counters::default(),
+        waiting: BTreeMap::new(),
     };
     let mut watch = Watch::new(&cfg.cgroup_root)?;
     let tree = watch.start();

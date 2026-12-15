@@ -138,7 +138,7 @@ impl Watch {
 
     /// Watches `dir`; true when it was not reported before (a directory
     /// whose watch the kernel refused is reported once: it exists).
-    fn add(&mut self, dir: &Path, id: u64, rel: &str) -> bool {
+    fn add(&mut self, dir: &Path, id: u64, rel: &str, changes: &mut Vec<Change>) -> bool {
         let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
             return true;
         };
@@ -160,7 +160,19 @@ impl Watch {
         }
         let was_refused = self.refused.remove(&id).is_some();
         // The kernel returns the same descriptor for an inode already watched.
-        self.by_wd.insert(wd, (id, rel.to_string())).is_none() && !was_refused
+        match self.by_wd.insert(wd, (id, rel.to_string())) {
+            None => !was_refused,
+            // The descriptor was recorded with another inode: the directory
+            // was replaced between that stat and its watch, so the watch is
+            // on this directory. The earlier cgroup is gone; this one is new.
+            Some((old, _)) if old != id => {
+                if old != 0 {
+                    changes.push(Change::Removed(old));
+                }
+                true
+            }
+            Some(_) => false,
+        }
     }
 
     /// Watches the directory `rel` and everything under it, each directory
@@ -178,7 +190,7 @@ impl Watch {
                     continue;
                 }
             };
-            let new = self.add(&dir, if rel.is_empty() { 0 } else { id }, &rel);
+            let new = self.add(&dir, if rel.is_empty() { 0 } else { id }, &rel, changes);
             if new && !rel.is_empty() {
                 changes.push(Change::Added(id, rel.clone()));
             }
@@ -438,6 +450,29 @@ mod tests {
         let mut ch = Vec::new();
         w.rescan(&mut ch);
         assert_eq!(ch, vec![Change::Removed(a)]);
+    }
+
+    #[test]
+    fn a_watch_recorded_with_a_replaced_directory_reports_the_swap() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("a")).unwrap();
+        let mut w = Watch::new(t.path()).unwrap();
+        w.start();
+        // As if "a" had been replaced between its stat and its watch: the
+        // watch's descriptor is recorded with the earlier directory's inode.
+        let stale = 999_999;
+        for v in w.by_wd.values_mut() {
+            if v.1 == "a" {
+                v.0 = stale;
+            }
+        }
+        let mut ch = Vec::new();
+        w.walk("a".into(), &mut ch);
+        let a = ino(&t.path().join("a"));
+        assert_eq!(
+            ch,
+            vec![Change::Removed(stale), Change::Added(a, "a".into())]
+        );
     }
 
     #[test]
