@@ -20,6 +20,7 @@
     argv: [docker, inspect, traefik, --format, "{{ '{{' }}json .NetworkSettings.Networks{{ '}}' }}"]
   register: _frontdoor_traefik_networks
   changed_when: false
+  check_mode: false   # a read: run it under --check too, or the connect below cannot be evaluated
   failed_when: false
 
 - name: Connect the front door to {{ frontdoor_network }}

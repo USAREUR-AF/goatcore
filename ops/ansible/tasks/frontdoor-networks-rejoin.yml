@@ -17,12 +17,14 @@
     argv: [docker, network, ls, --format, "{{ '{{' }}.Name{{ '}}' }}"]
   register: _frontdoor_rejoin_all
   changed_when: false
+  check_mode: false   # a read: run it under --check too, or the connect below cannot be evaluated
 
 - name: Read the front door's networks
   ansible.builtin.command:
     argv: [docker, inspect, traefik, --format, "{{ '{{' }}json .NetworkSettings.Networks{{ '}}' }}"]
   register: _frontdoor_rejoin_traefik
   changed_when: false
+  check_mode: false   # a read: run it under --check too, or the connect below cannot be evaluated
   failed_when: false
 
 - name: Connect the front door to each front-door network it is not on
