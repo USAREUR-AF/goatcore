@@ -50,7 +50,13 @@ class GoatOsquery(unittest.TestCase):
         self.assertIn("f.type = 'regular'", fim["query"])
         # SVIDs rotate on their own; hashing them would be a change every rotation.
         self.assertIn("f.path NOT LIKE '/etc/goat-svid/%'", fim["query"])
-        self.assertRegex(qs["processes_binary_deleted"]["query"], r"FROM processes WHERE on_disk = 0;$")
+        dq = qs["processes_binary_deleted"]["query"]
+        self.assertIn("p.on_disk = 0", dq)
+        # osquery checks a process's path on the host: a container process whose
+        # binary is only in its image reads on_disk = 0, so only the host's mount
+        # namespace (pid 1's) is in scope.
+        self.assertIn("JOIN process_namespaces n USING (pid)", dq)
+        self.assertIn("n.mnt_namespace = (SELECT mnt_namespace FROM process_namespaces WHERE pid = 1)", dq)
         for name in ("goat_config_files", "processes_binary_deleted"):
             self.assertTrue(qs[name]["reduced_interval"], name)
 
