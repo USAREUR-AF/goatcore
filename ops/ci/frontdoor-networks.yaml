@@ -24,8 +24,9 @@
 #   egress-<svc>   one service's way off the machine (not internal)
 #
 # Every subnet is a /28 inside `range`. Every address in the range belongs to a
-# container on the host: tasks/mgmt-network-subnet.yml refuses a host that
-# routes any part of it anywhere but its own Docker bridges.
+# container on the host: tasks/frontdoor-range-guard.yml refuses a host that
+# routes any part of it anywhere but its own Docker bridges, before every
+# compose up that can create one of these networks.
 
 range: 192.168.224.0/20
 
