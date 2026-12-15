@@ -26,7 +26,9 @@ on:
       - '.github/workflows/perf-relay.yml'
   pull_request:
     paths:
-      - 'goat-relay/benches/loopback_throughput.rs'
+      - 'goat-relay/benches/**'
+      - 'goat-relay/tests/bench_ready_gate.rs'
+      - 'goat-relay/Cargo.toml'
       - 'ops/ci/perf_compare.py'
       - 'ops/ci/test_perf_compare.py'
       - '.github/workflows/perf-relay.yml'

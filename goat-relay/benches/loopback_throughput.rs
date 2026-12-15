@@ -46,6 +46,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use goat_relay_protocol::messages::auth::{Auth, AuthResponse};
+use goat_relay_protocol::messages::close::HEALTH_CHECK_BYTES;
 use goat_relay_protocol::messages::payload::{Transport, TRANSPORT_PAYLOAD_OFFSET};
 use goat_relay_protocol::messages::{read_msg_type, MsgType, PeerId, PEER_ID_SIZE};
 use ring::{digest, hmac};
@@ -318,8 +319,28 @@ fn run_flow(
                 let msg = match next {
                     Ok(Some(Ok(Message::Binary(b)))) => b,
                     Ok(Some(Ok(_))) => continue,
-                    _ => break,
+                    // The window closed while waiting.
+                    Err(_) => break,
+                    // A receiver the relay dropped early would count a part
+                    // of the window as all of it.
+                    Ok(other) => {
+                        assert!(
+                            Instant::now() >= close,
+                            "flow {index}: the receiver's connection ended before the window closed: {other:?}"
+                        );
+                        break;
+                    }
                 };
+                // The relay closes a peer that does not echo its HealthCheck
+                // (goat-relay-protocol keepalive.rs); a receiver sends nothing
+                // else, so it echoes each one. The echo is not payload.
+                if matches!(read_msg_type(&msg), Ok(MsgType::HealthCheck)) {
+                    receiver
+                        .send(Message::Binary(Bytes::from_static(&HEALTH_CHECK_BYTES)))
+                        .await
+                        .expect("echo the relay's HealthCheck");
+                    continue;
+                }
                 // timeout_at polls the stream before it checks the deadline, so a
                 // frame already buffered can arrive after close: it is not counted.
                 let now = Instant::now();
@@ -347,7 +368,7 @@ fn one_run(
     tls: &Arc<rustls::ClientConfig>,
     flows: usize,
 ) -> (f64, Option<u64>, String) {
-    let relay = Relay::start(dir, secret, cfg.shards);
+    let mut relay = Relay::start(dir, secret, cfg.shards);
     let (ready, ready_rx) = channel();
     let go = Arc::new(Barrier::new(flows + 1));
     let window = Arc::new(Mutex::new(None));
@@ -381,7 +402,18 @@ fn one_run(
     for t in threads {
         t.join().expect("flow thread");
     }
+    // A relay that crashed mid-run may have delivered some payload, and an
+    // exited process has no VmHWM: the run is refused, not counted.
+    if let Some(status) = relay.child.try_wait().expect("relay status") {
+        panic!("flows={flows}: goat-relay exited during the run: {status}");
+    }
     let peak = relay.peak_rss_kib();
+    if cfg!(target_os = "linux") {
+        assert!(
+            peak.is_some(),
+            "flows={flows}: no VmHWM for the running relay in /proc"
+        );
+    }
     let tls_mode = relay.tls_mode.lock().unwrap().clone();
     drop(relay);
     let mbit = received.load(Ordering::Relaxed) as f64 * 8.0 / 1e6 / cfg.seconds as f64;
