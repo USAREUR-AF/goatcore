@@ -48,9 +48,16 @@ observability and the break-glass node reach them.
 
 The link has no automatic second path: ADR 1326 rejects one, because two paths
 double the configuration and the firewall rules. If the cable or a port fails,
-the operator replaces it, or repoints the pair at the cores' reservations by
-changing `postgres_primary_lan_ip` and `postgres_standby_lan_ip` and
-redeploying the replication role.
+the operator replaces it, or repoints the pair at the cores' reservations.
+
+A repoint keeps Core B's copy. Core A admits the reservation address in
+`pg_hba.conf`, and Core B's `primary_conninfo` names Core A's reservation; Core
+B then restarts and resumes streaming from where it stopped. Running the
+replication role on Core B is not a repoint: with the cable down Core B is not
+streaming, so the role takes its rebuild path, which empties the data
+directory before the new base backup. The role runs on Core B only once the
+repointed stream is streaming, when it finds Core B healthy and skips the
+rebuild, or when the copy is already lost.
 
 ## Failover today
 
@@ -84,5 +91,6 @@ is restored, it rides the link as the tables above show.
 None of this is in any role: the interface's static address, the firewall
 rule for it, the replication admission of the peer's `/30` address in
 `pg_hba.conf`, certificate-verified TLS (`verify-full`) on the standby's
-connection, unicast VRRP, and the acceptance checks. Today a pair at such a site replicates through
+connection, unicast VRRP, a repoint that changes Core B's `primary_conninfo`
+without the role's rebuild path, and the acceptance checks. Today a pair at such a site replicates through
 NetBird, with `postgres_primary_lan_ip` set to Core A's mesh address.
