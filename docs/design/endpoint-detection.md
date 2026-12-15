@@ -330,7 +330,7 @@ A controlled exercise checks that detection works on a real goatnet. A platform 
 
 | Step | Where | What happens |
 |---|---|---|
-| 1. Start | the starter's workstation | `goat edr exercise run --host <host>... --scenario <id>... --minutes <n>` (at most 30) writes the manifest and asks the starter's FIDO2 key to sign it with `ssh-keygen -Y sign -n goat-edr-exercise`. Nothing is written to disk |
+| 1. Start | the starter's workstation | `goat edr exercise run --host <host>... --scenario <id>...` sets the window from the scenarios and each host's osquery pack (see The window, below), drops each scenario a host cannot see, writes the manifest and asks the starter's FIDO2 key to sign it with `ssh-keygen -Y sign -n goat-edr-exercise`. Nothing is written to disk |
 | 2. Register | the site's monitoring hosts | The runner sends the signed manifest to the verifier. The verifier refuses it unless the signer is on `goatnet_edr_exercise_starters`, the window has not ended, and the run id is new. It records `OperatorActionV1` `edr.exercise.start` with the starter as actor |
 | 3. Expect | the verifier | For each host and scenario, the verifier computes the tag and publishes `goat_edr_exercise_expected{run, host, scenario, rule, tag}`, valued at the scenario's expected count for that rule, until the window ends |
 | 4. Act | each named host | The runner connects over SSH as the starter and streams the scenario's `run.sh`, with the tag as its only argument. The script does its one harmless act, puts the tag in a field the sensor records, and undoes what it did |
@@ -346,12 +346,22 @@ A controlled exercise checks that detection works on a real goatnet. A platform 
 | Section | Content |
 |---|---|
 | Run | Run id, starter, window, the manifest's signature check |
-| Expected | For each host and scenario: seen or missed at each hop the scenario names, with the time each hop was reached |
+| Expected | For each host and scenario: seen or missed at each hop the scenario names, with the time each hop was reached; or not run, with the sensor or query the host lacks |
 | Real | Every finding and every tagged event in the window that did not match, each with the reason it did not match |
 
 A missed hop is a defect against the part that dropped it.
 
-**Scenario additions.** A scenario that may run on a goatnet host adds three fields to `scenario.yaml`. `exercise: true` marks the scenario safe on a live host. `tag_in` says where the tag goes: `cmdline`, `path` or `user`. `hops` lists the hops the report checks: `sensor`, `event`, `finding`, `series`, `page`, or the layer's own counter for perimeter and deception scenarios. `run.sh` takes the tag as its only argument, makes no change that outlives the scenario, and finishes within the window.
+**Scenario additions.** A scenario that may run on a goatnet host adds five fields to `scenario.yaml`. `exercise: true` marks the scenario safe on a live host. `tag_in` says where the tag goes: `cmdline`, `path` or `user`. `hops` lists the hops the report checks: `sensor`, `event`, `finding`, `series`, `page`, or the layer's own counter for perimeter and deception scenarios. `requires` names the sensor and, for osquery, the scheduled query that must see the act: the runner reads each host's sensor entries and measured tier, and does not run the scenario on a host without them. `hold` says whether the act lasts a fixed time or until the query's next run. `run.sh` takes the tag as its only argument, makes no change that outlives the scenario, and finishes within the window.
+
+**The window.** Falco and auditd record an act as it happens, so their scenarios need minutes. osquery runs each query on its interval and reports only rows added or removed since the last run, so an osquery scenario keeps its change until the next run (the added row) and reverts it, which shows at the run after (the removed row). The scenario expects both rows, and the window must cover two intervals of its query on that host's pack, plus five minutes for the hops after the sensor. A removed row that arrived after the window would not verify and would page as real. With the intervals in `ops/ansible/roles/goat-osquery/defaults/main.yml`:
+
+| Query | Full pack | Reduced pack (`no-btf` tier) |
+|---|---|---|
+| `listening_ports` | 300 s: window 15 min | 900 s: window 35 min |
+| `goat_config_files` | 300 s: window 15 min | 900 s: window 35 min |
+| `suid_bin` | 3600 s: window 125 min | not in the pack: not run |
+
+The runner refuses a window over two hours, so the setuid scenario runs on its own.
 
 **The first exercise set**, one scenario per rule and per sensor:
 
@@ -362,8 +372,9 @@ A missed hop is a defect against the part that dropped it.
 | Falco | Unexpected outbound connection | A TCP connect to an address in 192.0.2.0/24 (TEST-NET-1), which reaches nobody |
 | auditd | Write to a watched file | Create and remove a file named with the tag in a directory goat-auditd watches |
 | auditd | Privilege change | A process carrying the tag changes its user id with `setpriv` and exits |
-| osquery | New listening port | Listen on a high port from a process carrying the tag until osquery's next scan, then close |
-| osquery | New setuid binary | Copy `/bin/true` to a path named with the tag, set its setuid bit until osquery's next scan, then delete it |
+| osquery | New listening port | Listen on a high port from a process carrying the tag until `listening_ports`' next run, then close |
+| osquery | Change to goat's configuration | Create a file named with the tag directly under `/etc/goat-edr/`, which no service reads file by file, keep it until `goat_config_files`' next run, then delete it. Both packs run this query, so it is the osquery exercise for a `no-btf` host |
+| osquery | New setuid binary | Copy `/bin/true` to a path named with the tag, set its setuid bit until `suid_bin`'s next run, then delete it. Full pack only: the reduced pack has no `suid_bin` query |
 | Perimeter | Rejected relay handshake | A connection to the site's relay with a client certificate the relay must reject, its subject carrying the tag |
 | Deception | Decoy login | A login to a decoy SSH or Postgres listener with the tag as user name |
 | Deception | Bait-file read | A read of a bait file from a process carrying the tag |
@@ -445,7 +456,7 @@ The work is ordered so that each stage is useful when it lands and is proven bef
 | 2. The goat layer | `goat-edr` with the three adapters, the resolver and user-space enrichment, the rule engine, and the first rule pack with recorded-event tests; the correlation rules | Replay tests for every rule; on the development goatnet, a triggered rule produces a finding that carries the SPIFFE ID and peer; a drill that uses a decoy from a host produces one page naming the workload and peer | Stage 3: findings worth responding to. Stage 4: a rule engine for scenarios to exercise |
 | 3. Ladder rollout | The response interface: the record, the `goat edr respond` commands, the audit record; rules moved from `detect-only` to `active` one reviewed change at a time; the review runbook. Built ahead of the commands: the [containment runbook](../operations/edr-containment-runbook.md), with each rung on the built commands. The ladder goes up one rung per release-ladder step: page, then isolate and release, then revoke | The stage 2 drill, with the site's WAN link down: the operator isolates the peer from the site alone, the peer loses fabric reach, and `release` restores its groups exactly | Containment a site executes alone. Alert review as an operating duty |
 | 4. Scenario library | `tests/edr-scenarios/` with the first library, the live harness, and one disposable VM image per supported kernel | Every scenario detected by the existing sensors on every supported kernel, three runs each; results committed under `docs/measurements/` | Stage 5 and 6: an oracle to compare against. A regression suite for the pack |
-| 4a. Controlled exercises | `goat edr exercise run`, the verifier and report, the exercise route, `goatnet_edr_exercise_starters`, the first exercise set and the sent-and-seen panel, under [Controlled exercises](#controlled-exercises) | On the development goatnet: every scenario in the first set seen at every hop it names, and a finding with a wrong tag in the window paging on the normal route | A quiet dashboard that is shown to be quiet; the same checks on each goatnet the ladder reaches |
+| 4a. Controlled exercises | `goat edr exercise run`, the verifier and report, the exercise route, `goatnet_edr_exercise_starters`, the first exercise set and the sent-and-seen panel, under [Controlled exercises](#controlled-exercises) | On the development goatnet: every scenario in the first set seen at every hop it names on each host it can run on, and a finding with a wrong tag in the window paging on the normal route | A quiet dashboard that is shown to be quiet; the same checks on each goatnet the ladder reaches |
 | 5. SPIFFE tagging | `crates/goat-edr-sensor/`: the user-space half, the Aya programs for process, network and file, and its adapter, running beside Falco | Harness run with both sensor sets: `identity_source: kernel` on the Rust sensor's events; share of events with an identity compared with the resolver's; drops and cost recorded on each kernel | Stage 6: a Rust sensor that emits real events to measure |
 | 6. Replace process execution | The area switched to the Rust sensor by the five steps under [Replacement](#replacement-one-area-at-a-time) | Parity for the `process` area, committed | Falco and auditd no longer carry process execution |
 | 7. Replace file integrity, then network, then the rest | One area per change, in that order; a sensor uninstalled when no area reads it; Tetragon enforcement taken up under its own ADR | Parity for each area, committed before its switch | The end state: one Rust codebase and one detection plane |
