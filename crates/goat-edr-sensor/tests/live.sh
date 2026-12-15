@@ -115,7 +115,7 @@ checks = [
     ("exit in A carries A's id",
      find(lambda r: r["kind"] == "exit" and r.get("spiffe_id") == id_a)),
 ]
-cat = find(lambda r: r["kind"] == "exec" and r.get("exe", "").endswith("/cat"))
+cat = find(lambda r: r["kind"] == "exec" and r.get("exe", "").endswith("/cat") and r.get("spiffe_id") == id_a)
 checks.append(("the exit of cat carries the exec_id of its exec",
     cat and cat.get("exec_id") and find(lambda r: r["kind"] == "exit" and r["pid"] == cat["pid"]
                                         and r.get("exec_id") == cat["exec_id"])))

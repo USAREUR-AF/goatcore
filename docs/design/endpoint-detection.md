@@ -257,7 +257,7 @@ The first clean-room Rust code in the kernel path is a small sensor that emits p
 
 | Area | Attachment | Event |
 |---|---|---|
-| process | tracepoints `sched_process_exec` and `sched_process_exit` | `exec`; `exit` when the process's last thread exits (`signal_struct.live` reaches 0), even if the thread group leader exited first |
+| process | tracepoints `sched_process_exec` and `sched_process_exit` | `exec`; `exit` when the process's last thread exits (`signal_struct.live` reaches 0), even if the thread group leader exited first. When BTF lacks the `task_struct.signal` or `signal_struct.live` member, or the read fails, the leader's exit stands for the process, so a leader that exits before a worker thread is reported then |
 | network | `fexit` on `tcp_connect` and `inet_csk_accept` | `connect`, `accept` |
 | file | `fentry` on `security_file_open`, filtered in the kernel by a second map of watched inodes that user space fills from the rule pack's paths | `open` |
 
@@ -270,7 +270,7 @@ The first clean-room Rust code in the kernel path is a small sensor that emits p
 | The event's cgroup has no map entry (a process outside every workload, or a cgroup created in the last moments) | The event is emitted with an empty identity; the adapter asks the resolver and marks it `resolver` or `none` |
 | The ring buffer is full | The kernel half increments a per-CPU drop counter; user space exports `goat_edr_sensor_dropped_total{area}`. A drop is never silent |
 | The user-space half exits | The programs detach with it; the pinned map stays and the next start reconciles it. A deploy role's health timer, as each other sensor role has, would page `EdrSensorStopped` for `goat-sensor`: designed, not built, with the role. Falco, auditd and osquery are unaffected |
-| inotify refuses a watch (`max_user_watches`), its queue overflows, or a cgroup directory cannot be read | Counted in `goat_edr_sensor_cgroup_watch_errors_total{reason}` and named on standard error. A refused watch hides the cgroups created inside that directory; an overflow rescans the tree, adding what is new and removing what is gone |
+| inotify refuses a watch (`max_user_watches`), its queue overflows, or a cgroup directory cannot be read | Counted in `goat_edr_sensor_cgroup_watch_errors_total{reason}` and named on standard error. A refused watch hides the cgroups created inside that directory; the cgroup itself is still mapped. An overflow is also named on standard error and rescans the tree, adding what is new and removing each mapped cgroup, watched or not, whose directory is missing or is another directory; a directory that cannot be read keeps its entry |
 | The kernel refuses a program at load | The component exits with `X-EDR-003`, naming the program and the kernel release; the host keeps its other sensors |
 | The SPIRE agent is unreachable | New cgroups stay unmapped and are counted; existing entries stay valid. With the built file source, a cgroup the file does not name stays unmapped and its events carry `identity_source: none` |
 

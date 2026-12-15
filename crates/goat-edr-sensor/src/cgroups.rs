@@ -8,6 +8,9 @@
 //! either in the listing or reported by the watch: none is missed between
 //! the two. A full inotify queue (`IN_Q_OVERFLOW`) loses events, so the
 //! tree is walked again and compared with what is watched.
+//!
+//! A root given as a symlink is resolved once; symlinks below it are not
+//! followed.
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -16,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 
 /// `CGROUP2_SUPER_MAGIC`, the `f_type` `statfs` reports for a cgroup v2 mount.
 pub const CGROUP2_SUPER_MAGIC: u64 = 0x6367_7270;
@@ -62,6 +65,9 @@ pub struct Watch {
     root: PathBuf,
     /// Watch descriptor -> (cgroup id, path below the root).
     by_wd: HashMap<i32, (u64, String)>,
+    /// Cgroups reported whose watch the kernel refused: id -> path below
+    /// the root. A rescan retires them when their directory is gone.
+    refused: HashMap<u64, String>,
     /// What failed since the last [`Watch::take_errors`], for the log.
     errors: Vec<String>,
     pub stats: WatchStats,
@@ -75,6 +81,8 @@ pub const READS_PER_CALL: usize = 64;
 
 impl Watch {
     pub fn new(root: &Path) -> Result<Watch> {
+        let root = std::fs::canonicalize(root)
+            .map_err(|e| anyhow!("cgroup_root {}: {e}", root.display()))?;
         // SAFETY: inotify_init1 takes flags only.
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
@@ -82,8 +90,9 @@ impl Watch {
         }
         Ok(Watch {
             fd,
-            root: root.to_path_buf(),
+            root,
             by_wd: HashMap::new(),
+            refused: HashMap::new(),
             errors: Vec::new(),
             stats: WatchStats::default(),
         })
@@ -127,8 +136,8 @@ impl Watch {
             .push(format!("{what} {}: {e}; not watched", dir.display()));
     }
 
-    /// Watches `dir`; true when it was not watched before (a directory
-    /// whose watch the kernel refused counts as new: it exists).
+    /// Watches `dir`; true when it was not reported before (a directory
+    /// whose watch the kernel refused is reported once: it exists).
     fn add(&mut self, dir: &Path, id: u64, rel: &str) -> bool {
         let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
             return true;
@@ -144,10 +153,14 @@ impl Watch {
                     dir.display()
                 ));
             }
-            return e.kind() != ErrorKind::NotFound;
+            if e.kind() == ErrorKind::NotFound {
+                return false;
+            }
+            return self.refused.insert(id, rel.to_string()).is_none();
         }
+        let was_refused = self.refused.remove(&id).is_some();
         // The kernel returns the same descriptor for an inode already watched.
-        self.by_wd.insert(wd, (id, rel.to_string())).is_none()
+        self.by_wd.insert(wd, (id, rel.to_string())).is_none() && !was_refused
     }
 
     /// Watches the directory `rel` and everything under it, each directory
@@ -195,23 +208,48 @@ impl Watch {
         }
     }
 
-    /// After lost events: every watched cgroup whose directory is gone, or
-    /// is now another directory, is removed; then the tree is walked again.
+    /// After lost events: every reported cgroup, watched or refused, whose
+    /// directory is gone or is now another directory is removed; one that
+    /// cannot be read is kept and named. Then the tree is walked again.
     fn rescan(&mut self, changes: &mut Vec<Change>) {
-        let gone: Vec<i32> = self
+        let known: Vec<(Option<i32>, u64, String)> = self
             .by_wd
             .iter()
-            .filter(|(_, (id, rel))| {
-                !rel.is_empty()
-                    && !std::fs::symlink_metadata(self.path_of(rel)).is_ok_and(|m| m.ino() == *id)
-            })
-            .map(|(wd, _)| *wd)
+            .map(|(wd, (id, rel))| (Some(*wd), *id, rel.clone()))
+            .chain(
+                self.refused
+                    .iter()
+                    .map(|(id, rel)| (None, *id, rel.clone())),
+            )
+            .filter(|(_, _, rel)| !rel.is_empty())
             .collect();
-        for wd in gone {
-            if let Some((id, _)) = self.by_wd.remove(&wd) {
-                // SAFETY: fd is our inotify descriptor; a stale wd only errs.
-                unsafe { libc::inotify_rm_watch(self.fd, wd) };
-                changes.push(Change::Removed(id));
+        for (wd, id, rel) in known {
+            let dir = self.path_of(&rel);
+            let stat = std::fs::symlink_metadata(&dir).map(|m| m.ino());
+            match seen(&stat, id) {
+                Seen::Present => {}
+                Seen::Unknown => {
+                    if let Err(e) = &stat {
+                        self.stats.unreadable += 1;
+                        self.errors.push(format!(
+                            "stat {}: {e}; its map entry is kept",
+                            dir.display()
+                        ));
+                    }
+                }
+                Seen::Removed => {
+                    match wd {
+                        Some(wd) => {
+                            self.by_wd.remove(&wd);
+                            // SAFETY: fd is our inotify descriptor; a stale wd only errs.
+                            unsafe { libc::inotify_rm_watch(self.fd, wd) };
+                        }
+                        None => {
+                            self.refused.remove(&id);
+                        }
+                    }
+                    changes.push(Change::Removed(id));
+                }
             }
         }
         self.walk(String::new(), changes);
@@ -245,6 +283,10 @@ impl Watch {
                 at += head + ev.len as usize;
                 if ev.mask & libc::IN_Q_OVERFLOW != 0 {
                     self.stats.overflows += 1;
+                    self.errors.push(
+                        "inotify queue overflowed, events were lost; rescanning the cgroup tree"
+                            .to_string(),
+                    );
                     self.rescan(&mut changes);
                     continue;
                 }
@@ -270,6 +312,25 @@ impl Watch {
             }
         }
         changes
+    }
+}
+
+/// What a stat of a reported cgroup's directory says about the cgroup.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Present,
+    Removed,
+    Unknown,
+}
+
+/// Only a missing directory, or another directory at its path, is a
+/// removal; any other error says nothing about the cgroup.
+fn seen(stat: &std::io::Result<u64>, id: u64) -> Seen {
+    match stat {
+        Ok(ino) if *ino == id => Seen::Present,
+        Ok(_) => Seen::Removed,
+        Err(e) if e.kind() == ErrorKind::NotFound => Seen::Removed,
+        Err(_) => Seen::Unknown,
     }
 }
 
@@ -359,6 +420,7 @@ mod tests {
             fd: -1,
             root: t.path().to_path_buf(),
             by_wd: HashMap::new(),
+            refused: HashMap::new(),
             errors: Vec::new(),
             stats: WatchStats::default(),
         };
@@ -367,6 +429,44 @@ mod tests {
         assert_eq!(tree.len(), 1, "an unwatched cgroup is still mapped");
         assert_eq!(w.stats.add_failed, 2);
         assert_eq!(w.take_errors().len(), 2);
+        // A rescan reports it once, and retires it when its directory is gone.
+        let a = ino(&t.path().join("a"));
+        let mut ch = Vec::new();
+        w.rescan(&mut ch);
+        assert!(ch.is_empty(), "{ch:?}");
+        std::fs::remove_dir(t.path().join("a")).unwrap();
+        let mut ch = Vec::new();
+        w.rescan(&mut ch);
+        assert_eq!(ch, vec![Change::Removed(a)]);
+    }
+
+    #[test]
+    fn only_a_missing_or_replaced_directory_is_a_removal() {
+        use std::io::Error;
+        assert_eq!(seen(&Ok(7), 7), Seen::Present);
+        assert_eq!(seen(&Ok(8), 7), Seen::Removed);
+        assert_eq!(
+            seen(&Err(Error::from(ErrorKind::NotFound)), 7),
+            Seen::Removed
+        );
+        assert_eq!(
+            seen(&Err(Error::from(ErrorKind::PermissionDenied)), 7),
+            Seen::Unknown
+        );
+    }
+
+    #[test]
+    fn a_root_given_as_a_symlink_is_followed_and_links_below_it_are_not() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("tree/a")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("tree"), t.path().join("root")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("tree/a"), t.path().join("tree/link")).unwrap();
+        let mut w = Watch::new(&t.path().join("root")).unwrap();
+        let tree = w.start();
+        assert_eq!(
+            tree.into_values().collect::<Vec<_>>(),
+            vec!["a".to_string()]
+        );
     }
 
     #[test]
