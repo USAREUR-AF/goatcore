@@ -60,8 +60,9 @@
         msg: >-
           goat-logship: {{ logship_auditd_log_path }} is a directory holding
           {{ _logship_auditd_path_contents.matched }} entries, where auditd
-          writes its log. Move its contents elsewhere, remove the directory,
-          and run the play again.
+          writes its log. Move its contents elsewhere and leave the directory
+          empty, then run the play again: it removes the directory and brings
+          auditd back to writing its log.
       when:
         - _logship_auditd_path.stat.isdir | default(false)
         - _logship_auditd_path_contents.matched > 0
@@ -73,16 +74,89 @@
       register: _logship_auditd_dir_removed
       when: _logship_auditd_path.stat.isdir | default(false)
 
-    # USR1 makes auditd rotate, which opens a new log at its configured path.
-    - name: goat-logship | auditd opens its log again
+    # auditd that lost its log is either not running (it could not open the
+    # log at start) or running with logging suspended, which only SIGUSR2
+    # (auditctl --signal resume) clears; a rotation (USR1) does neither. So:
+    # resume a running auditd, start a stopped one, then check it writes.
+    # Also when the log is simply absent, so a directory an operator removed
+    # by hand is recovered the same way.
+    - name: goat-logship | auditd needs its log back
+      ansible.builtin.set_fact:
+        _logship_auditd_recover: >-
+          {{ (logship_auditd_reload | bool)
+             and ((_logship_auditd_dir_removed is changed)
+                  or not (_logship_auditd_path.stat.exists | default(false))) }}
+
+    - name: goat-logship | is auditd installed and running
       ansible.builtin.command:
-        argv: [pkill, -USR1, -x, auditd]
-      register: _logship_auditd_usr1
-      changed_when: _logship_auditd_usr1.rc == 0
-      failed_when: _logship_auditd_usr1.rc > 1
+        argv: [systemctl, cat, auditd.service]
+      register: _logship_auditd_unit
+      changed_when: false
+      failed_when: false
+      when: _logship_auditd_recover | bool
+
+    - name: goat-logship | is auditd running
+      ansible.builtin.command:
+        argv: [pgrep, -x, auditd]
+      register: _logship_auditd_pid
+      changed_when: false
+      failed_when: _logship_auditd_pid.rc > 1
       when:
-        - _logship_auditd_dir_removed is changed
-        - logship_auditd_reload | bool
+        - _logship_auditd_recover | bool
+        - _logship_auditd_unit.rc == 0
+
+    - name: goat-logship | a running auditd resumes logging
+      ansible.builtin.command:
+        argv: [auditctl, --signal, resume]
+      changed_when: true
+      when:
+        - _logship_auditd_recover | bool
+        - _logship_auditd_unit.rc == 0
+        - _logship_auditd_pid.rc == 0
+
+    - name: goat-logship | a stopped auditd starts
+      ansible.builtin.command:
+        argv: [systemctl, start, auditd.service]
+      changed_when: true
+      when:
+        - _logship_auditd_recover | bool
+        - _logship_auditd_unit.rc == 0
+        - _logship_auditd_pid.rc == 1
+
+    - name: goat-logship | auditd writes its log again
+      when:
+        - _logship_auditd_recover | bool
+        - _logship_auditd_unit.rc == 0
+      block:
+        - name: goat-logship | wait for the audit log
+          ansible.builtin.wait_for:
+            path: "{{ logship_auditd_log_path }}"
+            timeout: "{{ logship_auditd_recover_timeout }}"
+          failed_when: false
+
+        - name: goat-logship | probe auditd and its log
+          ansible.builtin.command:
+            argv: [systemctl, is-active, auditd.service]
+          register: _logship_auditd_active
+          changed_when: false
+          failed_when: false
+
+        - name: goat-logship | stat the audit log after recovery
+          ansible.builtin.stat:
+            path: "{{ logship_auditd_log_path }}"
+          register: _logship_auditd_after
+
+        - name: goat-logship | auditd is active and its log is a file
+          ansible.builtin.assert:
+            that:
+              - _logship_auditd_active.stdout | trim == 'active'
+              - _logship_auditd_after.stat.isreg | default(false)
+            fail_msg: >-
+              goat-logship: auditd did not come back to writing
+              {{ logship_auditd_log_path }} (unit
+              {{ _logship_auditd_active.stdout | trim | default('unknown', true) }},
+              log {{ 'a file' if (_logship_auditd_after.stat.isreg | default(false))
+              else 'missing or not a file' }}). Check journalctl -u auditd.
 
 - name: goat-logship | auditd log readable by its group
   when:
@@ -114,9 +188,11 @@
         - _logship_auditd_group_conf is changed
         - logship_auditd_reload | bool
 
+    # follow: a symlink inside the directory is regrouped through its target.
     - name: goat-logship | probe the audit log
       ansible.builtin.stat:
         path: "{{ logship_auditd_log_path }}"
+        follow: true
       register: _logship_auditd_log
 
     - name: goat-logship | audit log directory readable by its group
@@ -151,6 +227,18 @@
     get_checksum: false
   loop: "{{ _logship_read_paths }}"
   register: _logship_read_stats
+
+# Vector mounts each file source's directory, so that directory is the
+# source's own: never / or /var/log.
+- name: goat-logship | each file source has a directory of its own
+  ansible.builtin.assert:
+    that:
+      - (item | dirname) not in ['/', '/var/log']
+    fail_msg: >-
+      goat-logship: {{ item }} sits directly in {{ item | dirname }}, which the
+      collector would mount whole. Give the log a directory of its own.
+    quiet: true
+  loop: "{{ ([logship_auditd_log_path] if logship_source_auditd | bool else []) + ([logship_egress_log_path] if logship_source_egress | bool else []) }}"
 
 # Vector sees each file source through its directory's mount, so a log path
 # that is a symlink must point inside that directory.

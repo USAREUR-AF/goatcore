@@ -90,5 +90,64 @@ if out="$(play "${base[@]}" "${nod[@]}" -e '{"logship_auditd_manage_log_group": 
 elif printf '%s\n' "$out" | grep -q "is a symlink to $work/elsewhere.log"; then echo "  ok   a symlinked log pointing outside its directory stops the play"
 else fail "symlink outside: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
 
+# 8-11. auditd recovery after the path is repaired. Stub pgrep, auditctl and
+#    systemctl on PATH stand in for auditd (never the host's): they log each
+#    call, and "resume" or "start" writes the log as auditd would.
+stub="$work/bin"; mkdir -p "$stub"; calls="$work/calls"
+cat > "$stub/pgrep" <<'S'
+#!/usr/bin/env bash
+exit "${STUB_PGREP_RC:-0}"
+S
+cat > "$stub/auditctl" <<'S'
+#!/usr/bin/env bash
+echo "auditctl $*" >> "$STUB_CALLS"; [ -n "${STUB_NOLOG:-}" ] || : > "$STUB_LOG"
+S
+cat > "$stub/systemctl" <<'S'
+#!/usr/bin/env bash
+case "$1" in
+  cat) exit 0 ;;
+  start) echo "systemctl $*" >> "$STUB_CALLS"; [ -n "${STUB_NOLOG:-}" ] || : > "$STUB_LOG" ;;
+  is-active) echo active ;;
+esac
+S
+chmod +x "$stub"/*
+rec=(-e '{"logship_auditd_reload": true, "logship_auditd_recover_timeout": 2}' -e logship_auditd_log_group="$tgn")
+recover() {  # recover <pgrep rc> [nolog]: an empty directory at the log path, then the play
+  rm -rf "$work/audit/audit.log" "$calls"; mkdir "$work/audit/audit.log"
+  STUB_PGREP_RC=$1 STUB_NOLOG=${2:-} STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" PATH="$stub:$PATH" \
+    play "${base[@]}" "${nod[@]}" "${rec[@]}"
+}
+if out="$(recover 0)"; then
+  grep -qx "auditctl --signal resume" "$calls" && ! grep -q "systemctl start" "$calls" && [ -f "$work/audit/audit.log" ] \
+    && echo "  ok   a running auditd is resumed (SIGUSR2) and its log is a file" || fail "running auditd: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
+else fail "running auditd: play failed"; printf '%s\n' "$out" | tail -6; fi
+if out="$(recover 1)"; then
+  grep -qx "systemctl start auditd.service" "$calls" && ! grep -q "auditctl" "$calls" && [ -f "$work/audit/audit.log" ] \
+    && echo "  ok   a stopped auditd is started and its log is a file" || fail "stopped auditd: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
+else fail "stopped auditd: play failed"; printf '%s\n' "$out" | tail -6; fi
+if out="$(recover 0 1)"; then fail "auditd writes no log: play passed"
+elif printf '%s\n' "$out" | grep -q "auditd did not come back to writing"; then echo "  ok   an auditd that does not write its log again stops the play"
+else fail "auditd writes no log: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+# 11. The operator removed the directory: the log is absent, auditd is resumed.
+rm -rf "$work/audit/audit.log" "$calls"
+if out="$(STUB_PGREP_RC=0 STUB_CALLS="$calls" STUB_LOG="$work/audit/audit.log" PATH="$stub:$PATH" play "${base[@]}" "${nod[@]}" "${rec[@]}")"; then
+  grep -qx "auditctl --signal resume" "$calls" && [ -f "$work/audit/audit.log" ] \
+    && echo "  ok   an absent log (directory removed by hand) also resumes auditd" || fail "absent log: calls $(tr '\n' ';' < "$calls" 2>/dev/null)"
+else fail "absent log: play failed"; printf '%s\n' "$out" | tail -6; fi
+
+# 12. A symlink inside the directory is regrouped through its target.
+rm -rf "$work/audit/audit.log"; : > "$work/audit/real.log"; chmod 0600 "$work/audit/real.log"; chgrp "$my_gid" "$work/audit/real.log"
+ln -s "$work/audit/real.log" "$work/audit/audit.log"
+if out="$(play "${base[@]}" "${nod[@]}" -e logship_auditd_log_group="$tgn")"; then
+  [ "$(stat -c '%g %a' "$work/audit/real.log")" = "$tg 640" ] && echo "  ok   a symlinked log inside its directory is regrouped through its target" \
+    || fail "symlink inside: target $(stat -c '%g %a' "$work/audit/real.log")"
+else fail "symlink inside: play failed"; printf '%s\n' "$out" | tail -6; fi
+rm -f "$work/audit/audit.log"; mv "$work/audit/real.log" "$work/audit/audit.log"
+
+# 13. A file source directly in /var/log would mount all of it: refused.
+if out="$(play "${base[@]}" "${nod[@]}" -e '{"logship_source_egress": true, "logship_egress_log_path": "/var/log/goat-egress-x.log"}')"; then fail "log in /var/log: play passed"
+elif printf '%s\n' "$out" | grep -q "sits directly in /var/log"; then echo "  ok   a file source directly in /var/log stops the play"
+else fail "log in /var/log: failed for another reason"; printf '%s\n' "$out" | tail -6; fi
+
 [ "$fails" -eq 0 ] || { echo "goat-logship: access FAILED ($fails)"; exit 1; }
 echo "goat-logship: access OK"

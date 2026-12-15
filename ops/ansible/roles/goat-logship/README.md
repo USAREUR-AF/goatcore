@@ -54,9 +54,10 @@ design `cyber-logging-and-conmon-export.md`.
   Each file source mounts its log's directory read-only, never the file: a
   bind of a file that does not exist yet makes Docker create a directory in
   its place.
-  An empty directory left at the audit log path that way is removed and
-  auditd is told to rotate; one with content stops the play. A log path that
-  is a symlink must point inside its directory.
+  An empty directory left at the audit log path that way is removed, auditd
+  is resumed (SIGUSR2) or started, and the play checks it writes its log
+  again; one with content stops the play. A log path that is a symlink must
+  point inside its directory, and a log needs a directory of its own.
 - **No Docker socket.** The admit-audit, Traefik and oauth2-proxy sources
   read container stdout through `goat-logship-docker-proxy`, an nginx
   container (the repo's pinned `nginx:1.27-alpine`) that alone mounts the
