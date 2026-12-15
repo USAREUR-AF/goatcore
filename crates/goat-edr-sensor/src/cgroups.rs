@@ -346,6 +346,13 @@ fn seen(stat: &std::io::Result<u64>, id: u64) -> Seen {
     }
 }
 
+/// Whether the cgroup `id`, last seen at `rel` below `root`, may still be
+/// there: false only when its directory is missing or is another directory.
+pub fn still_there(root: &Path, rel: &str, id: u64) -> bool {
+    let stat = std::fs::symlink_metadata(root.join(rel)).map(|m| m.ino());
+    seen(&stat, id) != Seen::Removed
+}
+
 impl Drop for Watch {
     fn drop(&mut self) {
         // SAFETY: we own the descriptor.
@@ -473,6 +480,16 @@ mod tests {
             ch,
             vec![Change::Removed(stale), Change::Added(a, "a".into())]
         );
+    }
+
+    #[test]
+    fn a_cgroup_is_still_there_until_its_directory_is_gone_or_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("a")).unwrap();
+        let a = ino(&t.path().join("a"));
+        assert!(still_there(t.path(), "a", a));
+        assert!(!still_there(t.path(), "a", a + 1));
+        assert!(!still_there(t.path(), "b", a));
     }
 
     #[test]

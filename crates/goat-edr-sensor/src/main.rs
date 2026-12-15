@@ -22,7 +22,7 @@ use aya::programs::{FEntry, FExit, TracePoint};
 use aya::sys::SyscallError;
 use aya::{Btf as AyaBtf, Ebpf, EbpfLoader};
 
-use goat_edr_sensor::cgroups::{is_cgroup2, Change, Watch};
+use goat_edr_sensor::cgroups::{is_cgroup2, still_there, Change, Watch};
 use goat_edr_sensor::config::{Config, CONFIG_ERROR, LOAD_ERROR};
 use goat_edr_sensor::metrics::{self, Counters};
 use goat_edr_sensor::spiffe::{FileSource, SpiffeSource};
@@ -91,39 +91,57 @@ struct Identities {
     map: SpiffeMap,
     source: FileSource,
     counters: Counters,
+    /// The cgroup v2 root, to check that a waiting cgroup still exists.
+    cgroup_root: PathBuf,
     /// Cgroups refused because the map was full: id -> path below the
-    /// root. Each removal that frees an entry inserts the next one.
+    /// root. Each removal that frees an entry inserts the next one that
+    /// still exists and is not already mapped.
     waiting: BTreeMap<u64, String>,
 }
 
+/// What [`Identities::add`] did with a cgroup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admitted {
+    Inserted,
+    AlreadyPresent,
+    /// No identity to write: unmapped, too long or invalid.
+    NotWritten,
+    /// Refused by a full map (or another insert error); now waiting.
+    Waiting,
+}
+
 impl Identities {
-    fn add(&mut self, id: u64, cgroup: &str) {
+    fn add(&mut self, id: u64, cgroup: &str) -> Admitted {
         let Some(spiffe) = self.source.spiffe_id(cgroup) else {
             self.counters.unmapped += 1;
-            return;
+            return Admitted::NotWritten;
         };
         if spiffe.len() > SPIFFE_ID_MAX {
             self.counters.refused_too_long += 1;
-            return;
+            return Admitted::NotWritten;
         }
         let Some(value) = SpiffeId::new(&spiffe) else {
-            return;
+            return Admitted::NotWritten;
         };
         if self.counters.map_entries >= u64::from(SPIFFE_MAP_ENTRIES) {
             self.counters.refused_full += 1;
             self.waiting.insert(id, cgroup.to_string());
-            return;
+            return Admitted::Waiting;
         }
         // An entry is never replaced, only inserted and, once its cgroup is
         // removed, deleted: the kernel half copies the value out of the
         // element it looked up, and a replaced element goes back to the
         // map's free list, where another write could reuse it mid-copy.
         match self.map.insert(id, value, BPF_NOEXIST) {
-            Ok(()) => self.counters.map_entries += 1,
-            Err(e) if already_present(&e) => {}
+            Ok(()) => {
+                self.counters.map_entries += 1;
+                Admitted::Inserted
+            }
+            Err(e) if already_present(&e) => Admitted::AlreadyPresent,
             Err(_) => {
                 self.counters.refused_full += 1;
                 self.waiting.insert(id, cgroup.to_string());
+                Admitted::Waiting
             }
         }
     }
@@ -132,8 +150,22 @@ impl Identities {
         self.waiting.remove(&id);
         if self.map.remove(&id).is_ok() {
             self.counters.map_entries = self.counters.map_entries.saturating_sub(1);
-            if let Some((next, cgroup)) = self.waiting.pop_first() {
-                self.add(next, &cgroup);
+            self.admit_next_waiting();
+        }
+    }
+
+    /// Gives a freed entry to the first waiting cgroup that still exists
+    /// and is not already mapped. Stops at the first insert, or at a
+    /// refusal (which puts that cgroup back to wait), so it never loops
+    /// on one cgroup.
+    fn admit_next_waiting(&mut self) {
+        while let Some((id, cgroup)) = self.waiting.pop_first() {
+            if !still_there(&self.cgroup_root, &cgroup, id) {
+                continue;
+            }
+            match self.add(id, &cgroup) {
+                Admitted::AlreadyPresent | Admitted::NotWritten => continue,
+                Admitted::Inserted | Admitted::Waiting => break,
             }
         }
     }
@@ -305,6 +337,7 @@ fn run(cfg: &Config) -> Result<()> {
         map,
         source,
         counters: Counters::default(),
+        cgroup_root: cfg.cgroup_root.clone(),
         waiting: BTreeMap::new(),
     };
     let mut watch = Watch::new(&cfg.cgroup_root)?;
@@ -371,7 +404,9 @@ fn run(cfg: &Config) -> Result<()> {
         unsafe { libc::poll(fds.as_mut_ptr(), 2, 1000) };
         for c in watch.read() {
             match c {
-                Change::Added(id, cg) => ids.add(id, &cg),
+                Change::Added(id, cg) => {
+                    ids.add(id, &cg);
+                }
                 Change::Removed(id) => ids.remove(id),
             }
         }
