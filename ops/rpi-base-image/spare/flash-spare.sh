@@ -404,6 +404,7 @@ if [ "$REMOTE" -eq 1 ]; then
     [ -n "$TS_TAGS" ] && args+=(--tailscale-tags "$TS_TAGS")
     q() { printf '%q ' "$@"; }
     {
+        # shellcheck disable=SC2016  # $D is expanded by the remote shell
         echo 'set -euo pipefail; D="$(mktemp -d /run/flash-spare.XXXXXX)"; chmod 700 "$D"; trap "rm -rf \"$D\"" EXIT'
         echo "base64 -d <<'PAYLOAD' | tar -xz -C \"\$D\""
         files=(keys words); [ -f "$STAGE/wifi-psk" ] && files+=(wifi-psk); [ -f "$STAGE/ts-key" ] && files+=(ts-key)
@@ -416,9 +417,11 @@ if [ "$REMOTE" -eq 1 ]; then
     } | ssh -T "$TARGET" sudo bash -s | tee "$REC" | sed 's/^/  /' >&2
 else
     build_on_this_machine "$TARGET" "$STAGE" "$MAC" | tee "$REC" | sed 's/^/  /' >&2
-    echo "RECORD mac $MAC" >> "$REC"
-    printf 'RECORD %s UNKNOWN\n' serial nvme_model >> "$REC"
-    echo "RECORD boot_order_set not-on-this-machine" >> "$REC"
+    {
+        echo "RECORD mac $MAC"
+        printf 'RECORD %s UNKNOWN\n' serial nvme_model
+        echo "RECORD boot_order_set not-on-this-machine"
+    } >> "$REC"
 fi
 field() { awk -v f="$1" '$1=="RECORD" && $2==f {print $3}' "$REC" | tail -1; }
 MAC="$(field mac)"; HOST="$(field hostname)"
