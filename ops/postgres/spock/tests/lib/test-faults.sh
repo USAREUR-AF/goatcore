@@ -133,7 +133,7 @@ else
   t="$(arrives a 5 20)"
   if [[ "$t" == late ]]; then ok "oneway: B's row does not reach A in 20 s"; else fail "oneway: B's row 5 reached A (${t}s) through the drop"; fi
   fault_oneway_off
-  if [[ -z "$(fault_oneway_shown)" ]]; then ok "oneway removed: no rule left"; else fail "oneway: rule left after fault_oneway_off"; fi
+  if left="$(fault_oneway_shown)" && [[ -z "$left" ]]; then ok "oneway removed: no rule left"; else fail "oneway: rule left after fault_oneway_off, or the listing failed: $left"; fi
   t="$(arrives a 5 300)"
   if [[ "$t" != late ]]; then ok "oneway: B's row reaches A after the drop is removed (${t}s)"; else fail "oneway: B's row 5 never reached A after the drop was removed"; fi
 fi

@@ -148,28 +148,43 @@ fault_oneway_rule() { # fault_oneway_rule <-A|-D|-C> <OUTPUT|INPUT>  adds, delet
 }
 
 fault_oneway_on() {
-  fault_oneway_rule -A OUTPUT && fault_oneway_rule -A INPUT
-  echo "    fault oneway: site A's connections to site B's database dropped"
+  if fault_oneway_rule -A OUTPUT && fault_oneway_rule -A INPUT; then
+    echo "    fault oneway: site A's connections to site B's database dropped"
+    return 0
+  fi
+  echo "::error::fault oneway: could not install the drop in $PFX-a; removing what was installed" >&2
+  fault_oneway_off >/dev/null || true
+  return 1
+}
+
+fault_oneway_chain_shown() { # fault_oneway_chain_shown <OUTPUT|INPUT>  the chain's port-5432 rules; fails when the listing fails
+  local rules
+  rules="$(fault_ns "$PFX-a" iptables -w -S "$1")" || {
+    echo "::error::fault oneway: could not list $1 in $PFX-a" >&2
+    return 1
+  }
+  grep -E -- '--(d|s)port 5432' <<<"$rules" || true
 }
 
 fault_oneway_off() {
   # Every copy of each chain's rule, so a repeated on is undone too. Each
-  # chain is drained on its own; a rule still shown afterwards is an error,
-  # never reported as restored.
-  local chain
+  # chain is drained on its own, judged by listing it: a failed listing or
+  # delete is an error, never reported as restored.
+  local chain rules
   for chain in OUTPUT INPUT; do
-    while fault_oneway_rule -C "$chain" 2>/dev/null; do
-      fault_oneway_rule -D "$chain" || break
+    while :; do
+      rules="$(fault_oneway_chain_shown "$chain")" || return 1
+      [[ -n "$rules" ]] || break
+      fault_oneway_rule -D "$chain" || {
+        echo "::error::fault oneway: could not delete the $chain drop in $PFX-a:" >&2
+        printf '%s\n' "$rules" >&2
+        return 1
+      }
     done
   done
-  if [[ -n "$(fault_oneway_shown)" ]]; then
-    echo "::error::fault oneway: drop rules left in $PFX-a after removal:" >&2
-    fault_oneway_shown >&2
-    return 1
-  fi
   echo "    fault oneway: site A reaches site B's database again"
 }
 
-fault_oneway_shown() { # prints the drop rules in A's namespace, or nothing
-  { fault_ns "$PFX-a" iptables -w -S OUTPUT; fault_ns "$PFX-a" iptables -w -S INPUT; } | grep -E -- '--(d|s)port 5432' || true
+fault_oneway_shown() { # prints the drop rules in A's namespace, or nothing; fails when a listing fails
+  fault_oneway_chain_shown OUTPUT && fault_oneway_chain_shown INPUT
 }
