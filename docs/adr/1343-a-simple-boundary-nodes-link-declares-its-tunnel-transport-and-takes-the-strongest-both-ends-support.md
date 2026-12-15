@@ -49,9 +49,20 @@ name, one rule and one place where it is visible.
 
    `wireguard` and `wireguard-pq` take ADR 1263's stage 1 settings; `ipsec` and `ipsec-pq` take its stage 2 settings
    (`encryption.ipsec`: mode, initiator or responder, identity, authentication, fail-closed routing). Stage 0 stays as
-   ADR 1263 decides: plain, synthetic data only, never inbound (ADR 1327). The role maps a declaration that has no
-   `transport` from its present keys: stage 1 to `wireguard`, stage 2 with `hybrid: off` to `ipsec`, stage 2 with
-   `hybrid: required` to `ipsec-pq`. It refuses `hybrid: preferred` once `transport` is built (decision 5).
+   ADR 1263 decides: plain, synthetic data only, never inbound (ADR 1327).
+
+   `encryption.far_end_supports` is required whenever `transport` is declared; the role refuses a declaration without
+   it and names the key. A declaration written before `transport` exists has neither key. The role maps it from its
+   present keys and takes the far end to support the mapped transport alone. No mapped link changes its tunnel
+   silently: each shape either runs as before or is refused with the key it needs.
+
+   | Declaration today | Maps to | What it needs before the role that builds `transport` runs on it |
+   |---|---|---|
+   | stage 1 | `wireguard` | `transport_reason` (decision 4); refused without it |
+   | stage 2, `hybrid: off` | `ipsec` | `transport_reason` (decision 4); refused without it |
+   | stage 2, `hybrid: required`, `hybrid_kem: mlkem1024` | `ipsec-pq` | nothing |
+   | stage 2, `hybrid: required`, `hybrid_kem` unset | `ipsec-pq` with `mlkem768`, the KEM it runs today, not the new default | `hybrid_kem: mlkem1024` once the partner's gateway is confirmed to run it, or `transport_reason` for ML-KEM-768; refused with neither |
+   | stage 2, `hybrid: preferred` | none | `transport: ipsec-pq`, or `transport: ipsec` with a reason; refused (decision 5) |
 
    `ipsec-pq` uses ML-KEM-1024 after ECDH P-384: the CNSA 2.0 parameter set that [ADR 1341](1341-every-mutual-tls-hop-negotiates-ml-kem-1024-on-every-goatnet.md)
    makes the rule for mutual-TLS hops, so a goatnet has one post-quantum strength on its tunnels and its TLS hops.
@@ -153,8 +164,10 @@ name, one rule and one place where it is visible.
 - `wireguard-pq` adds Rosenpass, built from upstream and pinned, on both ends of a link; a partner must run it too.
 - The role owes the `transport` field and its refusals, the Rosenpass tasks, the privileged check, and the monitor's
   `/metrics`; the goatnet's Prometheus owes the scrape target and the mismatch alert.
-- Existing `hybrid: preferred` declarations must move to `ipsec-pq` or to `ipsec` with a reason before the role refuses
-  them.
+- Existing declarations need editing before the role that builds `transport` reaches their goatnet (decision 1's
+  table): every stage 1 and `hybrid: off` link adds a `transport_reason`; a `hybrid: required` link with no
+  `hybrid_kem` sets `mlkem1024` or adds a reason for ML-KEM-768; a `hybrid: preferred` link names its transport. A link
+  left unedited is refused and carries nothing until it is edited.
 - Real data to an outside receiver stays on classical IPsec until a validated provider with ML-KEM is measured on the
   boundary host.
 

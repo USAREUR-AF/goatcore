@@ -297,9 +297,14 @@ protection needs a recorded reason, and a tunnel that does not match its declara
   of the last check; `/api/v1/health` answers 503 on a mismatch or a check older than 90 seconds; the monitor serves
   `GET /metrics` with `goat_sbn_link_transport{link,transport}`, `goat_sbn_link_transport_declared{link,transport}`
   and `goat_sbn_link_transport_mismatch{link}`.
-- **Existing declarations** map without change: stage 1 to `wireguard`, stage 2 with `hybrid: off` to `ipsec`, stage 2
-  with `hybrid: required` to `ipsec-pq`. A declaration with `hybrid: preferred` moves to `ipsec-pq`, or to `ipsec` with a
-  reason, before the role refuses it.
+- **Far end.** `far_end_supports` is required with `transport`; without it the role refuses and names the key.
+- **Existing declarations** are mapped, and the far end is taken to support the mapped transport alone. None changes
+  its tunnel silently; each runs as before or is refused, naming the key it needs, until it is edited:
+  stage 1 maps to `wireguard` and stage 2 with `hybrid: off` to `ipsec`, and both need a `transport_reason`;
+  `hybrid: required` with `hybrid_kem: mlkem1024` maps to `ipsec-pq` and needs nothing; `hybrid: required` with
+  `hybrid_kem` unset maps to `ipsec-pq` on ML-KEM-768, the KEM it runs today, and needs `hybrid_kem: mlkem1024` once the
+  partner runs it or a reason for ML-KEM-768; `hybrid: preferred` maps to nothing and must name `ipsec-pq`, or `ipsec`
+  with a reason.
 
 **Detail, stage 1.**
 
@@ -752,7 +757,7 @@ With [ADR 1343](../adr/1343-a-simple-boundary-nodes-link-declares-its-tunnel-tra
 ```yaml
   encryption:
     transport: ipsec                                  # ipsec-pq | wireguard-pq | ipsec | wireguard
-    far_end_supports: [ipsec]                         # from the interconnection agreement
+    far_end_supports: [ipsec]                         # required with transport; from the interconnection agreement
     transport_reason: <one line>                      # required for ipsec, wireguard, mlkem768, or below the strongest both support
     ipsec: {...}                                    # as above, without hybrid
 ```
