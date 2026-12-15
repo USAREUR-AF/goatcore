@@ -163,7 +163,7 @@ def test_the_ssh_target_run_records_the_board_serial_and_nvme_model():
     assert '"serial[text]=$(field serial)"' in src
 
 
-def record_tail(tmp_path, op_exit, out=None):
+def record_tail(tmp_path, op_exit, out=None, words="Abc123XYZ\n"):
     """Run the script's record and 1Password tail (from `field()` to the end) with a stub `op`."""
     src = SCRIPT.read_text()
     (tmp_path / "tail.sh").write_text(src[src.index("field() {"):])
@@ -178,7 +178,7 @@ def record_tail(tmp_path, op_exit, out=None):
     op.chmod(0o755)
     stage = tmp_path / "stage"
     stage.mkdir()
-    (stage / "words").write_text("Abc123XYZ\n")
+    (stage / "words").write_text(words)
     (tmp_path / "rec").write_text(
         "RECORD mac 02:00:00:aa:bb:cc\n"  # opsec-allow: synthetic locally administered MAC
         "RECORD hostname rpi5-spare-aabbcc\nRECORD boot_order_set already\n")
@@ -272,3 +272,29 @@ def test_the_boot_partition_is_mounted_by_its_partuuid_never_the_shared_label():
     src = SCRIPT.read_text()
     assert 'blkid -p -s PART_ENTRY_UUID -o value "$p1"' in src
     assert "s|^LABEL=system-boot[[:space:]]\\+/boot/firmware[[:space:]]|PARTUUID=$boot_uuid /boot/firmware |" in src
+
+
+def test_a_bad_key_line_is_refused_even_beside_a_good_one(tmp_path):
+    mixed = tmp_path / "mixed.pub"
+    mixed.write_text("ssh-ed25519 not-a-key test\n" + KEY)
+    args = [a if a != "KEYS" else str(mixed) for a in BASE]
+    r = run(tmp_path, "--user", "spare_admin", *args, "/dev/loop-none")
+    assert r.returncode != 0
+    assert "is not a public key ssh-keygen can read" in r.stderr
+
+
+def test_an_unsupported_key_type_line_is_refused(tmp_path):
+    f = tmp_path / "cert.pub"
+    f.write_text(KEY + "ssh-ed25519-cert-v01@openssh.com AAAA test\n")
+    args = [a if a != "KEYS" else str(f) for a in BASE]
+    r = run(tmp_path, "--user", "spare_admin", *args, "/dev/loop-none")
+    assert r.returncode != 0
+    assert "is not a supported public key type" in r.stderr
+
+
+def test_an_unreadable_passphrase_is_never_recorded_empty(tmp_path):
+    r, record = record_tail(tmp_path, 0, words="")
+    assert r.returncode != 0
+    assert "the passphrase is kept in" in r.stderr
+    assert not record.exists()
+    assert (tmp_path / "stage").is_dir()

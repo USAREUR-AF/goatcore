@@ -380,9 +380,19 @@ fi
 [ -n "$LOGIN_USER" ] || die "--user NAME is required"
 echo "$LOGIN_USER" | grep -qE '^[a-z_][a-z0-9_-]{0,31}$' || die "--user '$LOGIN_USER' is not a login name"
 [ -n "$KEYS" ] && [ -s "$KEYS" ] || die "--keys FILE is required"
-grep -qE '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) ' "$KEYS" || die "$KEYS holds no SSH public key line"
 grep -q 'PRIVATE KEY' "$KEYS" && die "$KEYS holds a private key"
-ssh-keygen -l -f "$KEYS" >/dev/null 2>&1 || die "$KEYS holds no public key ssh-keygen can read"
+# Every key line must be a supported type and parse as a public key, on the same line:
+# a whole-file ssh-keygen check skips a bad line when another line parses.
+nkeys=0
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    printf '%s\n' "$line" | grep -qE '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) ' \
+        || die "$KEYS line '${line:0:40}' is not a supported public key type"
+    ssh-keygen -l -f <(printf '%s\n' "$line") >/dev/null 2>&1 \
+        || die "$KEYS line '${line:0:40}' is not a public key ssh-keygen can read"
+    nkeys=$((nkeys + 1))
+done < "$KEYS"
+[ "$nkeys" -gt 0 ] || die "$KEYS holds no SSH public key line"
 [ -n "$NB_VERSION" ] || die "--netbird-version is required"
 if [ -n "$WIFI_SSID$WIFI_PSK_FILE" ]; then
     [ -n "$WIFI_SSID" ] && [ -s "$WIFI_PSK_FILE" ] || die "--wifi-ssid and --wifi-psk-file go together"
@@ -404,16 +414,16 @@ if [ -n "$MAC" ]; then
     echo "$MAC" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || die "--mac '$MAC' is not a MAC address"
 fi
 
-if [ "$YES" -ne 1 ]; then
-    where="$TARGET"; [ "$REMOTE" -eq 1 ] && where="$REMOTE_DEV on $TARGET"
-    printf 'Erase %s and write a spare Pi there? Type yes: ' "$where" >&2
-    read -r answer; [ "$answer" = yes ] || die "not confirmed"
-fi
-
 # The record directory is made and tested before anything is erased: the record is the
 # passphrase's first home.
 if ! { mkdir -p "$OUT" && chmod 700 "$OUT" && : > "$OUT/.write-test" && rm -f "$OUT/.write-test"; }; then
     die "cannot write the record directory $OUT (--out)"
+fi
+
+if [ "$YES" -ne 1 ]; then
+    where="$TARGET"; [ "$REMOTE" -eq 1 ] && where="$REMOTE_DEV on $TARGET"
+    printf 'Erase %s and write a spare Pi there? Type yes: ' "$where" >&2
+    read -r answer; [ "$answer" = yes ] || die "not confirmed"
 fi
 
 STAGE="$(mktemp -d)"; chmod 700 "$STAGE"
@@ -468,7 +478,10 @@ write_record() {   # $1 = 1: the file holds the passphrase
         echo "title=$TITLE"; echo "mac=$MAC"; echo "state=spare"; echo "hostname=$HOST"; echo "flashed=$DATE"
         for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel serial nvme_model boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
         echo "base_image_xz_sha256=$BASE_SHA256"
-        if [ "$1" = 1 ]; then echo "luks_passphrase=$(cat "$STAGE/words")"; fi
+        if [ "$1" = 1 ]; then
+            pw="$(cat "$STAGE/words")" && [ -n "$pw" ] || exit 1
+            echo "luks_passphrase=$pw"
+        fi
       } > "$tmp" ) || return 1
     mv -f "$tmp" "$OUT/$TITLE.env" || return 1
 }
