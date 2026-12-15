@@ -57,14 +57,14 @@ site, the hub included, may write for any identity (ADR 1205 D6), under **kinds 
 | Element | Held by (designed) | Released by (designed) | Built today, which the hold copies |
 |---|---|---|---|
 | Person | built: a `revoke` of kind `kratos.identity.rebuild_hold`, subject the identity id, by `goat_rebuild_hold_identity(identity, 'phoenix-import-hold:<extract SHA-256>')`: the identity is set `inactive` at every site and its sessions end, as for `kratos.identity`, and the state change is not recorded as a `kratos.identity` revoke | built: `goat_rebuild_release_identity(identity, 'phoenix-import:<validation record SHA-256>')`, a `reinstate` of that kind whose `cancels` names the holds this site holds; it returns whether no kind holds the identity any more, and the import then sets it active through the Kratos admin API | `goat_revoke_identity`, `goat_reinstate_identity` (`ops/postgres/spock/revocation-guard/kratos.sql:707`, `:632`) |
-| Mesh peer | built: by `goat_netbird_rebuild_hold(peer, groups, hold group, 'phoenix-import-hold:<extract SHA-256>')`, a `revoke` of kind `netbird.rebuild_hold`, subject `<peer>/<group>` per group and `<peer>/+<hold group>`: the peer is taken out of every group into the import's own hold group | built: `goat_netbird_rebuild_release(peer, 'phoenix-import:<validation record SHA-256>')`, a `reinstate` of that kind naming only its own events; it returns the groups no standing `netbird.hold` keeps the peer out of, and the peer goes back only into those | `goat_netbird_hold`, `goat_netbird_hold_release` (`ops/postgres/spock/revocation-guard/netbird.sql:621`, `:661`) |
+| Mesh peer | built: by `goat_netbird_rebuild_hold(peer, groups, hold group, 'phoenix-import-hold:<extract SHA-256>')`, a `revoke` of kind `netbird.rebuild_hold`, subject `<peer>/<group>` per group and `<peer>/+<hold group>`: the peer is taken out of every group into the import's own hold group | built: `goat_netbird_rebuild_release(peer, 'phoenix-import:<validation record SHA-256>')`, a `reinstate` of that kind naming only its own events; it returns the groups no standing `netbird.hold` keeps the peer out of, and the peer goes back only into those. It and `goat_netbird_hold_release` take one lock per peer (`goat_netbird_release_lock`) and read the peer's holds once after it, so of two releases of one peer at once the second sees the first and returns a group neither kind holds any more | `goat_netbird_hold`, `goat_netbird_hold_release` (`ops/postgres/spock/revocation-guard/netbird.sql:637`, `:694`) |
 | Portal slot | the slot's generation is advanced and no leaf is minted, so the router stops admitting the CN of every leaf issued before (zenoh matches a leaf only by its CN, `<anchor>.g<N>`). A registry step that advances the generation without minting is designed here, not built | a new leaf at the new generation, by `mintSlotLeaf` | `ops/goat-zenoh-portal/internal/registry/leaves.go:19-25`; `mintSlotLeaf`, `ops/goat-zenoh-portal/internal/api/slot_leaf.go:30` |
 | Process | nothing to hold: every declared process is created again by the deploy (slice 1 §2.3). An undeclared one is listed and never created | — | — |
 
 **Why kinds of its own.** The built functions act on every event of their kind for the subject.
 `goat_reinstate` cancels every standing revoke of the kind and subject visible at the site
 (`revocation-guard/kratos.sql:223-231`), and `goat_netbird_hold_release` reinstates every hold of the peer,
-the ADR 1089 probation hold included (`netbird.sql:659-668`). `goat_revoke_identity` writes no row for an
+the ADR 1089 probation hold included (`netbird.sql:694-705`). `goat_revoke_identity` writes no row for an
 identity whose `kratos.identity` revoke already stands (`kratos.sql:715-717`). Had the import held people
 with `kratos.identity`, an offboard made while a person was held would leave no row of its own, and the
 release would undo it. With the import's own kinds:
@@ -91,7 +91,7 @@ list is dropped by the guard, and the release returns the groups as they were wh
 Every hold row's `actor` is `phoenix-import-hold:<extract SHA-256>`, and every release row's is
 `phoenix-import:<validation record SHA-256>` (§8). The two kinds are added expand-only, staged until every
 peer's copy of the ledger accepts them, by the rollout the ledger already uses for a new kind
-(`goat_revocation_kinds_reconcile`, `netbird.sql:93-98`).
+(`goat_revocation_kinds_reconcile`, `netbird.sql:104-110`).
 
 The order, for one site:
 
@@ -160,7 +160,7 @@ privileged element that passes them still waits for its approval (§7).
 |---|---|---|
 | Declared or sponsored | a person's sponsor is a person who is present and not held, or the person is named in the goatnet's configuration (the bootstrap admin, a cohort manifest); a machine's `slots.enrolled_by` or `peers.user_id` names such a person | slice 1 §2.1 and §2.2 fields; the goatnet's configuration |
 | Still enrolled at the hub | the hub's copy holds the element with the same id and, for a machine, the same mesh public key and fabric certificate serial as the extract | Kratos `identities`, NetBird `peers.key`, `slot_leaves` |
-| Not revoked | no standing revoke or hold of the element in the ledger of any kind other than the import's own (`kratos.identity.rebuild_hold`, `netbird.rebuild_hold`), whatever its actor; an offboard or probation hold made during the hold window counts | `goat_revoked(kind, subject)` (`revocation-guard/kratos.sql:191`, `netbird.sql:273`) |
+| Not revoked | no standing revoke or hold of the element in the ledger of any kind other than the import's own (`kratos.identity.rebuild_hold`, `netbird.rebuild_hold`), whatever its actor; an offboard or probation hold made during the hold window counts | `goat_revoked(kind, subject)` (`revocation-guard/kratos.sql:191`, `netbird.sql:286`) |
 | Credentials unexpired | a machine's current fabric certificate's `not_after` is in the future | `slot_leaves.not_after` |
 | Seen within the dormancy threshold | last active (person) or last seen (machine) within the goatnet's ADR 1089 threshold, default 14 days | slice 2 §4 (`goat_identity_seen`); `peers.peer_status_last_seen` |
 | Within the class's ceiling | a person's tier is no higher than their sponsor's cap; a machine's mesh groups are within its class's ceiling | the tier ranks of §4 and `vendors.sponsor_max_tier`. No table on main lists the groups a machine class may hold (§10) |

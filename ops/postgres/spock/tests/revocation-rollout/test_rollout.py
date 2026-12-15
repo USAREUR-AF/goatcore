@@ -749,6 +749,25 @@ def main():
               "a release does not name its validation record")
         print("PASS the rebuild release cancels only rebuild holds, names its record, and leaves a probation hold standing", flush=True)
 
+        # Two releases of different kinds for one peer and group, at once: the
+        # second waits for the first and returns the group, so one of them puts
+        # the peer back. Without the release lock each reads the other's hold
+        # as standing and neither returns it.
+        hold("INSERT INTO peers(id, account_id) VALUES ('r3','acct');")
+        assert hold("SELECT goat_netbird_hold('r3', ARRAY['gear'], 'prob', 'quarantine-lane');") == "1"
+        assert hold(f"SELECT goat_netbird_rebuild_hold('r3', ARRAY['gear'], 'rebuild', '{RH}');") == "1"
+        first = psql_background("fixture_nb_hold", """BEGIN;
+            SELECT goat_netbird_hold_release('r3', 'fixture');
+            SELECT pg_sleep(3);
+            COMMIT;""")
+        time.sleep(1)
+        second = hold(f"SELECT goat_netbird_rebuild_release('r3', '{RR}');")
+        assert first.wait(timeout=60) == 0, first.stderr.read()
+        assert first.stdout.read().split()[0] == "{gear}", "the probation release did not return its group"
+        assert second == "{gear}", "a rebuild release run beside a probation release did not return the group neither now holds"
+        sql("fixture_nb_hold", f"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_netbird_rebuild_release('r3', '{RR}'); COMMIT;", fail=True)
+        print("PASS two releases of one peer's holds run one after the other; the second returns the group the first freed", flush=True)
+
         sql("fixture_nb_hold", (GUARDS / "netbird-rebuild-hold-remove.sql").read_text())
         check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.rebuild_hold') "
                                  "AND to_regprocedure('goat_netbird_rebuild_hold(text,text[],text,text)') IS NULL",

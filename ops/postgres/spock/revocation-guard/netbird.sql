@@ -672,13 +672,33 @@ BEGIN
   PERFORM goat_revoke('netbird.hold', p_peer || '/+' || p_hold_group, p_actor);
   RETURN n;
 END $$;
+-- One release of a peer's holds at a time, of either kind (netbird.hold,
+-- netbird.rebuild_hold), until the transaction ends. Two releases of different
+-- kinds for one peer would otherwise each read the other's hold as standing:
+-- neither would return a group both kept the peer out of, and the guard drops
+-- each restore while the other's hold stands. Run under READ COMMITTED, so the
+-- reads after the lock see a release that committed while this one waited.
+CREATE OR REPLACE FUNCTION goat_netbird_release_lock(p_peer text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'release a NetBird hold in a READ COMMITTED transaction: under %, it cannot see a release that commits while it waits', current_setting('transaction_isolation');
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_hold_release'), hashtext(coalesce(p_peer, '')));
+END $$;
+REVOKE ALL ON FUNCTION goat_netbird_release_lock(text) FROM PUBLIC;
 -- The release: cancels every hold of the peer this site holds now and
--- returns the groups they kept it out of.
+-- returns the groups they kept it out of. It reads the peer's holds once,
+-- after the peer's release lock (goat_netbird_release_lock), so it returns
+-- every hold it cancels and sees a release of the other kind that ran first.
 CREATE OR REPLACE FUNCTION goat_netbird_hold_release(p_peer text, p_actor text) RETURNS text[]
 LANGUAGE plpgsql AS $$
-DECLARE gs text[] := goat_netbird_holds(p_peer); g text;
+DECLARE subs text[]; gs text[]; g text;
 BEGIN
-  FOREACH g IN ARRAY goat_netbird_hold_subjects(p_peer) LOOP
+  PERFORM goat_netbird_release_lock(p_peer);
+  subs := goat_netbird_hold_subjects(p_peer);
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO gs FROM unnest(subs) x WHERE left(x, 1) <> '+';
+  FOREACH g IN ARRAY subs LOOP
     PERFORM goat_reinstate('netbird.hold', p_peer || '/' || g, p_actor);
   END LOOP;
   RETURN gs;
@@ -732,15 +752,19 @@ REVOKE ALL ON FUNCTION goat_netbird_rebuild_hold(text, text[], text, text) FROM 
 
 CREATE OR REPLACE FUNCTION goat_netbird_rebuild_release(p_peer text, p_actor text) RETURNS text[]
 LANGUAGE plpgsql AS $$
-DECLARE gs text[]; g text;
+DECLARE subs text[]; gs text[]; g text;
 BEGIN
   IF p_actor IS NULL OR p_actor !~ '^phoenix-import:[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'a rebuild release names its validation record: phoenix-import:<validation record SHA-256>, got %', quote_literal(coalesce(p_actor, ''));
   END IF;
+  PERFORM goat_netbird_release_lock(p_peer);
+  -- Read once: a rebuild hold that commits after this read stands, and one
+  -- before it is both returned and cancelled.
+  subs := goat_netbird_hold_subjects_of('netbird.rebuild_hold', p_peer);
   SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO gs
-    FROM unnest(goat_netbird_hold_subjects_of('netbird.rebuild_hold', p_peer)) x
+    FROM unnest(subs) x
    WHERE left(x, 1) <> '+' AND NOT goat_revoked('netbird.hold', p_peer || '/' || x);
-  FOREACH g IN ARRAY goat_netbird_hold_subjects_of('netbird.rebuild_hold', p_peer) LOOP
+  FOREACH g IN ARRAY subs LOOP
     PERFORM goat_reinstate('netbird.rebuild_hold', p_peer || '/' || g, p_actor);
   END LOOP;
   RETURN gs;
