@@ -176,6 +176,7 @@ pub async fn run(ctx: &super::Ctx, op: TopicCmd) -> anyhow::Result<()> {
                 } => {
                     create(
                         &portal,
+                        &ctx.profile,
                         &key,
                         &format,
                         description.as_deref(),
@@ -447,6 +448,7 @@ async fn show(
 #[allow(clippy::too_many_arguments)]
 async fn create(
     portal: &PortalClient,
+    profile: &crate::profile::Profile,
     key: &str,
     format: &str,
     description: Option<&str>,
@@ -468,7 +470,7 @@ async fn create(
     let id = portal
         .create_topic(vendor, req)
         .await
-        .map_err(|error| map_topic_create_err(error, key))?;
+        .map_err(|error| map_topic_create_err(error, key, profile))?;
     println!("created topic `{key}` (id={id}, org={vendor})");
     if narrator.is_enabled() {
         narrator.emit(Consequence::PortalConfirmed {
@@ -494,7 +496,14 @@ pub(crate) struct TopicCreateError {
     pub(crate) diagnostics: String,
 }
 
-fn map_topic_create_err(error: PortalError, key: &str) -> anyhow::Error {
+/// `error` as the CLI reports it. A conflict's suggested `topic show` names
+/// the profile directory and context this command used, so it asks the
+/// portal that answered, whatever the default context is.
+fn map_topic_create_err(
+    error: PortalError,
+    key: &str,
+    profile: &crate::profile::Profile,
+) -> anyhow::Error {
     let status = error.http_status().map(|status| status.as_u16());
     let code = error.error_code();
     let details = error.details();
@@ -532,8 +541,14 @@ fn map_topic_create_err(error: PortalError, key: &str) -> anyhow::Error {
             );
             let mut hint = format!("{next}{server}");
             if action == Some("inspect_existing_topic") {
-                let quoted_key = key.replace('\'', "'\\''");
-                let _ = write!(hint, "\n  command: goat topic show -- '{quoted_key}'");
+                let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                let _ = write!(
+                    hint,
+                    "\n  command: goat --profile-dir {} --context {} topic show -- {}",
+                    sq(&profile.dir.to_string_lossy()),
+                    sq(&profile.context),
+                    sq(key)
+                );
             }
             GoatError::TopicConflict {
                 topic: key.to_string(),

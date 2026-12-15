@@ -178,6 +178,123 @@ struct TopicCreateFixture {
     request_id: Option<String>,
 }
 
+/// The words of a command line as a POSIX shell splits it: `'...'` quoting
+/// and a backslash outside quotes (so `'\''` is an apostrophe), nothing else.
+fn shell_words(line: &str) -> Vec<String> {
+    let (mut words, mut word) = (Vec::new(), None::<String>);
+    let (mut quoted, mut escaped) = (false, false);
+    for c in line.chars() {
+        if escaped {
+            word.get_or_insert_with(String::new).push(c);
+            escaped = false;
+        } else if c == '\'' {
+            quoted = !quoted;
+            word.get_or_insert_with(String::new);
+        } else if c == '\\' && !quoted {
+            escaped = true;
+        } else if c == ' ' && !quoted {
+            words.extend(word.take());
+        } else {
+            word.get_or_insert_with(String::new).push(c);
+        }
+    }
+    words.extend(word);
+    words
+}
+
+#[tokio::test]
+async fn a_conflicts_show_command_asks_the_portal_that_answered_it() {
+    const KEY: &str = "zagros/weather/observations";
+    let answered = MockServer::start().await;
+    let other = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/orgs/zagros/topics"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": "topic exists", "code": "exists",
+            "recovery": {"action": "inspect_existing_topic", "message": "Review the existing topic or choose a different key."}
+        })))
+        .expect(1)
+        .mount(&answered)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/orgs"))
+        .respond_with(ResponseTemplate::new(200))
+        .with_priority(1)
+        .mount(&answered)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&answered)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(0)
+        .mount(&other)
+        .await;
+    // The default context points at the other portal; the create names its own.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, uri) in [("fixture", answered.uri()), ("default-one", other.uri())] {
+        let context = dir.path().join("contexts").join(name);
+        std::fs::create_dir_all(&context).unwrap();
+        std::fs::write(
+            context.join("profile.toml"),
+            format!("portal_endpoint = \"{uri}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(context.join("portal.token"), "synthetic-topic-key").unwrap();
+    }
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "current_context = \"default-one\"\n",
+    )
+    .unwrap();
+    let run = |args: Vec<String>| {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_goat"))
+                .env_clear()
+                .env("RUST_LOG", "off")
+                .args(args)
+                .output(),
+        )
+    };
+    let create = [
+        "--profile-dir",
+        dir.path().to_str().unwrap(),
+        "--context",
+        "fixture",
+        "topic",
+        "create",
+        "--format",
+        "json",
+        "--description",
+        "d",
+        KEY,
+    ]
+    .map(String::from)
+    .to_vec();
+    let out = run(create).await.unwrap().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stderr
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("command: "))
+        .unwrap_or_else(|| panic!("no command line: {stderr}"));
+    let words = shell_words(line);
+    assert_eq!(words[0], "goat", "{line}");
+    assert_eq!(
+        &words[words.len() - 4..],
+        ["topic", "show", "--", KEY],
+        "{line}"
+    );
+    let before = answered.received_requests().await.unwrap().len();
+    run(words[1..].to_vec()).await.unwrap().unwrap();
+    assert!(
+        answered.received_requests().await.unwrap().len() > before,
+        "the printed command did not ask the portal that answered: {line}"
+    );
+    other.verify().await;
+}
+
 #[tokio::test]
 async fn topic_create_renders_shared_error_fixtures() {
     const KEY: &str = "zagros/weather/observations";
@@ -283,7 +400,7 @@ async fn topic_create_renders_shared_error_fixtures() {
                     "{stderr}"
                 );
                 assert_eq!(
-                    stderr.contains(&format!("goat topic show -- '{KEY}'")),
+                    stderr.contains(&format!("--context 'fixture' topic show -- '{KEY}'")),
                     action == "inspect_existing_topic",
                     "{stderr}"
                 );

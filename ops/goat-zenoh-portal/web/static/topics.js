@@ -42,6 +42,8 @@ async function initTopics() {
     const isXMLBound = formatSel.value === "xml:";
     document.getElementById("t-format-msg-row").classList.toggle("hidden", !isProto);
     document.getElementById("t-format-el-row").classList.toggle("hidden", !isXMLBound);
+    // A field error for the format no longer applies once the format changes.
+    clearTopicFieldErrors(formatSel.form, FORMAT_CONTROLS);
   });
 
   // Bulk export/import wiring.
@@ -161,8 +163,13 @@ async function refreshTopics() {
   }
 }
 
-function clearTopicFieldErrors(form) {
+// The controls a "format" field error can be shown on.
+const FORMAT_CONTROLS = ["t-format", "t-format-msgname", "t-format-elname"];
+
+// Remove the field errors shown on the form, or only those on `controls`.
+function clearTopicFieldErrors(form, controls) {
   for (const message of form.querySelectorAll(".topic-field-error")) {
+    if (controls && !controls.includes(message.dataset.control)) continue;
     const input = document.getElementById(message.dataset.control);
     input.removeAttribute("aria-invalid");
     input.removeAttribute("aria-describedby");
@@ -170,7 +177,10 @@ function clearTopicFieldErrors(form) {
   }
 }
 
-function showTopicCreateError(form, out, error, key, format) {
+// `chosen` is the format selected when the form was submitted: a "format"
+// error is not shown when another format is selected by the time it arrives.
+function showTopicCreateError(form, out, error, key, format, chosen) {
+  const formatChanged = document.getElementById("t-format").value !== chosen;
   const fields = new Map([
     ["key_pattern", "t-key"],
     ["format", format.startsWith("protobuf:") ? "t-format-msgname"
@@ -206,6 +216,7 @@ function showTopicCreateError(form, out, error, key, format) {
   }
   let firstInvalid;
   for (const violation of error.fieldErrors || []) {
+    if (violation.field === "format" && formatChanged) continue;
     const controlId = fields.get(violation.field);
     const input = controlId && document.getElementById(controlId);
     if (!input || input.form !== form) {
@@ -256,6 +267,7 @@ async function createTopic(e) {
   // here lands the topic in the F-162 state where panoscope/the viewer
   // can't decode anything.
   let format = document.getElementById("t-format").value;
+  const chosen = format;
   if (format.startsWith("protobuf:")) {
     const msg = document.getElementById("t-format-msgname").value.trim();
     if (!msg || msg === "MyMessage") {
@@ -295,7 +307,7 @@ async function createTopic(e) {
     out.textContent = JSON.stringify(resp, null, 2);
     await refreshTopics();
   } catch (err) {
-    showTopicCreateError(form, out, err, key, format);
+    showTopicCreateError(form, out, err, key, format, chosen);
   } finally {
     submit.disabled = false;
   }

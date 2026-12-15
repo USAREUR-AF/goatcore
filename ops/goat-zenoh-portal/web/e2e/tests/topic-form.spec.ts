@@ -202,3 +202,71 @@ for (const fixture of failures) {
     }
   });
 }
+
+test.describe("a format field error follows the selected format", () => {
+  const xmlFailure = failures.find((f) => f.name === "XML name too long")!;
+  const xmlMessage = xmlFailure.body.field_errors![0].message;
+
+  test("changing the format after the answer removes its error", async ({ page }) => {
+    await mockPortalApi(page, xmlFailure);
+    await openForm(page);
+    const form = page.locator("#create-topic-form");
+    const xmlName = form.locator("#t-format-elname");
+    await form.locator("#t-key").fill(KEY);
+    await form.locator("#t-format").selectOption("xml:");
+    await xmlName.fill("a".repeat(29));
+    await form.getByRole("button", { name: "Register topic" }).click();
+    await expect(xmlName).toHaveAttribute("aria-invalid", "true");
+    await expect(form.getByText(xmlMessage)).toBeVisible();
+    await form.locator("#t-format").selectOption("json");
+    await expect(form.locator(".topic-field-error")).toHaveCount(0);
+    await expect(xmlName).not.toHaveAttribute("aria-invalid");
+    await expect(xmlName).not.toHaveAttribute("aria-describedby");
+  });
+
+  test("an answer that arrives after the format changed keeps only the errors that still apply", async ({ page }) => {
+    await page.route("**/api/orgs", (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ vendors: [{ prefix: "zagros", approved: true }] }),
+      }),
+    );
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    const keyMessage = "The key must start with the org prefix.";
+    await page.route("**/api/orgs/*/topics", async (route: Route, req: Request) => {
+      if (req.method() !== "POST") {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ topics: [] }) });
+      }
+      await answered;
+      return route.fulfill({
+        status: 400,
+        headers: xmlFailure.headers,
+        body: JSON.stringify({
+          ...xmlFailure.body,
+          field_errors: [
+            { field: "key_pattern", code: "invalid", message: keyMessage },
+            ...xmlFailure.body.field_errors!,
+          ],
+        }),
+      });
+    });
+    await openForm(page);
+    const form = page.locator("#create-topic-form");
+    const xmlName = form.locator("#t-format-elname");
+    const keyInput = form.locator("#t-key");
+    await keyInput.fill(KEY);
+    await form.locator("#t-format").selectOption("xml:");
+    await xmlName.fill("a".repeat(29));
+    await form.getByRole("button", { name: "Register topic" }).click();
+    await expect(page.locator("#topic-create-result")).toContainText("Registering...");
+    await form.locator("#t-format").selectOption("json");
+    answer();
+    await expect(page.locator("#topic-create-result")).toContainText("API code: validate");
+    await expect(keyInput).toHaveAttribute("aria-invalid", "true");
+    await expect(keyInput).toHaveAccessibleDescription(keyMessage);
+    await expect(form.getByText(xmlMessage)).toHaveCount(0);
+    await expect(xmlName).not.toHaveAttribute("aria-invalid");
+  });
+});
