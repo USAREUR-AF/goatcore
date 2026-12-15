@@ -1075,7 +1075,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SK: &str = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIExample0000000000000000000000000000000AAAABHNzaDo=";
@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(code(plan(t.path(), &o)), "GB-241");
     }
 
-    fn head() -> Head<'static> {
+    pub(crate) fn head() -> Head<'static> {
         Head {
             goatnet: "zagros",
             site: "zagros-b",
@@ -1428,7 +1428,7 @@ mod tests {
         assert!(canonical(&d).unwrap().contains(r#""mode":"eviction""#));
     }
 
-    fn rows() -> Rows {
+    pub(crate) fn rows() -> Rows {
         Rows {
             kratos: json!([
                 {"id": "b2", "email": "Bo@example.org", "name": {"last": "B", "first": "Bo"}, "groups": ["users"], "public_groups": null, "aff": "x", "org": "o", "owner_site": "zagros_b", "created_site": "zagros_c", "created_at": "2026-01-01T00:00:00Z", "credential_changed_at": "2026-02-01T00:00:00Z", "passkeys": [{"id": "k1", "public_key": "pk1", "is_passwordless": true}]},

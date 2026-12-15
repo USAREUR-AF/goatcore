@@ -75,7 +75,8 @@ pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// The machines the extract names, as `<kind>:<id>`.
+/// The machines the extract names, as `<kind>:<id>`: an extract entry keeps
+/// its kind under `fields` (crate::extract::document), as the import reads it.
 fn machines(extract: &Value) -> Vec<String> {
     extract["machines"]
         .as_array()
@@ -84,7 +85,7 @@ fn machines(extract: &Value) -> Vec<String> {
                 .map(|m| {
                     format!(
                         "{}:{}",
-                        m["kind"].as_str().unwrap_or(""),
+                        m["fields"]["kind"].as_str().unwrap_or(""),
                         m["id"].as_str().unwrap_or("")
                     )
                 })
@@ -171,7 +172,20 @@ pub fn verdicts(repo: &Path, o: &Options, since: DateTime<Utc>) -> Result<Vec<Ve
     let extract_sha = sha256_hex(&bytes);
     let machines = machines(&doc);
     let media = known_good_media(repo).map_err(|e| goat_errors::coded(REFUSED, e))?;
-    let approvers = extract::approvers(repo, "all")?;
+    // The approvers of the extract's site, as the import reads them:
+    // group_vars/<site>_hosts, else group_vars/all.
+    let site = doc["site"].as_str().unwrap_or("").trim();
+    if site.is_empty() {
+        return Err(goat_errors::coded(
+            "GB-242",
+            format!(
+                "--extract {} names no site: give the extract goatbuilder extract wrote",
+                o.extract.display()
+            ),
+        )
+        .into());
+    }
+    let approvers = extract::approvers(repo, &format!("{}_hosts", site.replace('-', "_")))?;
     let bound = Bound {
         env: o.env,
         scope: o.scope,
@@ -321,8 +335,9 @@ mod tests {
         f
     }
 
-    /// A checkout with ana as the approver and one known-good image, and an
-    /// extract naming two machines.
+    /// A checkout with ana as the approver and one known-good image, and the
+    /// extract `goatbuilder extract` writes for the zagros-b fixture rows:
+    /// slot f00 and mesh peer pb1.
     fn tree(ana_pub: &str, media: &str) -> (tempfile::TempDir, PathBuf, String) {
         let t = tempfile::tempdir().unwrap();
         let w = |p: &str, s: &str| {
@@ -336,10 +351,11 @@ mod tests {
                 "goatnet_rebuild_approvers:\n- handle: ana\n  ssh_key: \"{ana_pub}\"\n{media}"
             ),
         );
-        let extract = br#"{"machines":[{"kind":"slot","id":"zagros-laptop-1"},{"kind":"mesh_peer","id":"pb1"}],"schema":"goat-site-extract/v1"}"#;
-        let x = t.path().join("zagros.extract.json");
-        std::fs::write(&x, extract).unwrap();
-        let sha = sha256_hex(extract);
+        let doc = extract::document(&extract::tests::head(), &extract::tests::rows()).unwrap();
+        let extract = extract::canonical(&doc).unwrap().into_bytes();
+        let x = t.path().join("zagros-b.extract.json");
+        std::fs::write(&x, &extract).unwrap();
+        let sha = sha256_hex(&extract);
         (t, x, sha)
     }
 
@@ -388,37 +404,37 @@ mod tests {
             signed(
                 d.path(),
                 "ok.json",
-                &record(&sha, "zagros-laptop-1", "fresh_install", MEDIA),
+                &record(&sha, "f00", "fresh_install", MEDIA),
                 &ana,
             ),
             signed(
                 d.path(),
                 "media.json",
-                &record(&sha, "zagros-laptop-1", "fresh_install", &other),
+                &record(&sha, "f00", "fresh_install", &other),
                 &ana,
             ),
             signed(
                 d.path(),
                 "extract.json",
-                &record(&other, "zagros-laptop-1", "fresh_install", MEDIA),
+                &record(&other, "f00", "fresh_install", MEDIA),
                 &ana,
             ),
             signed(
                 d.path(),
                 "stranger.json",
-                &record(&sha, "zagros-laptop-9", "fresh_install", MEDIA),
+                &record(&sha, "f09", "fresh_install", MEDIA),
                 &ana,
             ),
             signed(
                 d.path(),
                 "tpm.json",
-                &record(&sha, "zagros-laptop-1", "tpm_quote", ""),
+                &record(&sha, "f00", "tpm_quote", ""),
                 &ana,
             ),
             signed(
                 d.path(),
                 "kind.json",
-                &record(&sha, "zagros-laptop-1", "said_so", MEDIA),
+                &record(&sha, "f00", "said_so", MEDIA),
                 &ana,
             ),
         ];
@@ -443,7 +459,7 @@ mod tests {
                 "{i}: want {want}: {got:?}"
             );
         }
-        assert_eq!(vs[0].element, "slot:zagros-laptop-1");
+        assert_eq!(vs[0].element, "slot:f00");
         let e = refusal(&vs).unwrap();
         assert_eq!(
             e.downcast_ref::<goat_errors::Coded>().unwrap().code,
@@ -462,13 +478,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (ana, ana_pub) = keygen(d.path(), "ana");
         let (t, x, sha) = tree(&ana_pub, &media_list());
-        let mut body = record(&sha, "zagros-laptop-1", "fresh_install", MEDIA);
+        let mut body = record(&sha, "f00", "fresh_install", MEDIA);
         body["scope"] = json!(["zagros", "other"]);
         let scoped = signed(d.path(), "scope.json", &body, &ana);
         let unsigned = d.path().join("unsigned.json");
         std::fs::write(
             &unsigned,
-            serde_json::to_vec(&record(&sha, "zagros-laptop-1", "fresh_install", MEDIA)).unwrap(),
+            serde_json::to_vec(&record(&sha, "f00", "fresh_install", MEDIA)).unwrap(),
         )
         .unwrap();
         let files = [scoped, unsigned];
@@ -476,6 +492,40 @@ mod tests {
         assert!(vs[0].reason.contains("not this eviction's"), "{vs:?}");
         assert!(vs[1].reason.contains("no signature beside it"), "{vs:?}");
         assert!(vs.iter().all(|v| !v.accepted && v.element.is_empty()));
+    }
+
+    /// A mesh peer of the extract is a machine too, and the approvers are
+    /// read from the extract's site group before group_vars/all.
+    #[test]
+    fn a_mesh_peer_counts_and_the_sites_approvers_are_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, sha) = tree(&ana_pub, &media_list());
+        let (bo, bo_pub) = keygen(d.path(), "bo");
+        std::fs::create_dir_all(t.path().join("ops/ansible/group_vars/zagros_b_hosts")).unwrap();
+        std::fs::write(
+            t.path()
+                .join("ops/ansible/group_vars/zagros_b_hosts/vars.yml"),
+            format!("goatnet_rebuild_approvers:\n- handle: ana\n  ssh_key: \"{bo_pub}\"\n"),
+        )
+        .unwrap();
+        let mut peer = record(&sha, "pb1", "fresh_install", MEDIA);
+        peer["element"]["kind"] = json!("mesh_peer");
+        let files = [
+            signed(d.path(), "peer.json", &peer, &bo),
+            signed(
+                d.path(),
+                "all.json",
+                &record(&sha, "f00", "fresh_install", MEDIA),
+                &ana,
+            ),
+        ];
+        let vs = verdicts(t.path(), &opts(&files, &x), since()).unwrap();
+        assert!(vs[0].accepted && vs[0].element == "mesh_peer:pb1", "{vs:?}");
+        assert!(
+            !vs[1].accepted && vs[1].element.is_empty(),
+            "group_vars/all's key was used over the site's: {vs:?}"
+        );
     }
 
     /// No known-good media means no fresh install can be accepted; a
@@ -488,7 +538,7 @@ mod tests {
         let files = [signed(
             d.path(),
             "ok.json",
-            &record(&sha, "zagros-laptop-1", "fresh_install", MEDIA),
+            &record(&sha, "f00", "fresh_install", MEDIA),
             &ana,
         )];
         let vs = verdicts(t.path(), &opts(&files, &x), since()).unwrap();
