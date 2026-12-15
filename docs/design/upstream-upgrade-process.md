@@ -143,7 +143,11 @@ the minimum age began (`PRE_GATE` in `upstream.py`) may lack a record until thei
 that they read it. A malicious change that waits out the seven days still has to pass a reader.
 
 **Detail.** `bump --src DIR` reads an upstream checkout that holds both versions' tags (or the
-`source_ref` commits) and writes `ops/upstream/reports/<name>-<version>.md`:
+`source_ref` commits) and writes `ops/upstream/reports/<name>-<version>.md`. The From and To refs
+are the manifest's `source_ref` fact when it has one, else `v<version>` or `<version>`;
+`--from-ref` and `--to-ref` name them for an upstream that tags its releases another way (for
+example `aws-lc-fips-sys/v0.13.11`). `bump` writes the report before it changes any other file, so
+a ref it cannot resolve leaves the tree untouched:
 
 | Section | What it holds |
 |---|---|
@@ -155,8 +159,11 @@ that they read it. A malicious change that waits out the seven days still has to
 
 `bump` records the report's path and SHA-256 in the `adoption` record. The reader signs it with
 `upstream.py sign-report <name> --key <ssh key> --principal <name>` (`ssh-keygen -Y sign`,
-namespace `goat-upstream-bump`), which writes `<report>.sig` and `report_signer`. `check` refuses a
-manifest past its `PRE_GATE` version whose report is missing, edited since `bump`, or unsigned.
+namespace `goat-upstream-bump`), which writes `<report>.sig` and `report_signer`; it signs a copy
+and replaces the old signature only when the new one exists. `check` refuses a manifest past its
+`PRE_GATE` version whose report is missing, edited since `bump`, unsigned, or for another subject:
+`check`, `sign-report` and `verify-report` each compare the report's dependency, To version and To
+ref with the manifest's `name`, `version` and `source_ref`.
 `verify-report` checks each signature against OpenSSH `allowed_signers` lines; in CI they come from
 the repository variable `UPSTREAM_REPORT_SIGNERS`, because committed SSH public keys are refused
 (`ops/ci/check-no-identity-spillage.sh`). `ops/bootstrap/gen-allowed-signers.sh` renders the lines
