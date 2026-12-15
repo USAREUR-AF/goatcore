@@ -554,6 +554,7 @@ dependencies = [
 name = "goat-relay"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "core_affinity",
  "criterion",
@@ -563,7 +564,6 @@ dependencies = [
  "libc",
  "quinn",
  "rcgen",
- "ring",
  "rustls",
  "rustls-pemfile",
  "socket2 0.5.10",
@@ -1063,6 +1063,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.2",
  "lru-slab",
@@ -1236,7 +1237,6 @@ checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
