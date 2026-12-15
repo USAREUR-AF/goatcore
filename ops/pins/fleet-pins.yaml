@@ -81,7 +81,7 @@ components:
     # converged only when, read live, its postgres-a is in recovery and streaming
     # from a host of its group whose own row names this pin (GB-373).
     replicated_standby: true
-    fleet: hub-authority@sha256:37ded2540ecc44c282c89cef0e45c04a8480471fcd0ced3b9c8b39c0db8f2c39
+    fleet: hub-authority@sha256:1db06d7deb9ae25d0111021551728e56937c8b73b0307b53133737b206259542
   # The WAL retention governor (roles/pgbackrest, files/wal-retention-governor.sh),
   # installed alone by wal-retention-governor-deploy.yml, which records each run
   # in its own ledger. The pin is the sha256 of that script; the play installs

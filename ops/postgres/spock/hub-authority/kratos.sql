@@ -1182,6 +1182,51 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION goat_owner_reassert(uuid) FROM PUBLIC;
 
+-- ADR 1205 D6 for a deactivation another site made through the ledger
+-- (goat_revoke, goat_revoke_identity, a rebuild hold). The revoking site
+-- sets its own identities row inactive in Spock repair mode
+-- (goat_revocations_on_insert, revocation-guard/kratos.sql), so only the
+-- ledger row reaches the other sites. That correction is a local write
+-- there: an edit the owner made while the sites were cut off reaches the
+-- revoking site as an update_update conflict, and last update wins on
+-- commit time keeps the revoking site's row, older traits and all, when the
+-- owner's clock is behind. No identities row from the revoking site reaches
+-- the owner, so goat_owner_receive never sees that copy. When such a revoke
+-- arrives from a site that is not the owner, the owner queues the identity;
+-- its re-issue carries the owner's row to every site, and the guard keeps it
+-- inactive there.
+DO $$
+BEGIN
+  IF to_regclass('public.goat_revocations') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.identities'::regclass
+                      AND attname = 'metadata_admin' AND NOT attisdropped) THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_owner_receive_revoke() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  DECLARE
+    md jsonb;
+  BEGIN
+    IF NOT pg_replication_origin_session_is_setup()
+       OR NEW.action <> 'revoke'
+       OR NEW.kind NOT IN ('kratos.identity', 'kratos.identity.rebuild_hold')
+       OR NEW.subject_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       OR goat_sending_node() IS NULL OR goat_local_node() IS NULL THEN
+      RETURN NULL;
+    END IF;
+    SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = NEW.subject_id::uuid;
+    IF NOT FOUND OR goat_row_from_owner(goat_sending_node(), md, md) THEN
+      RETURN NULL;
+    END IF;
+    PERFORM goat_owner_reassert_consider(NEW.subject_id::uuid, 'fields', md, NULL);
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_receive_revoke ON public.goat_revocations;
+  CREATE TRIGGER goat_owner_receive_revoke AFTER INSERT ON public.goat_revocations
+    FOR EACH ROW EXECUTE FUNCTION goat_owner_receive_revoke();
+  ALTER TABLE public.goat_revocations ENABLE ALWAYS TRIGGER goat_owner_receive_revoke;
+END $$;
+
 DO $$
 BEGIN
   IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.identities'::regclass AND NOT attisdropped
