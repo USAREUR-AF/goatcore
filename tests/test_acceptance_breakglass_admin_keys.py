@@ -15,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 import yaml
 
@@ -57,7 +57,7 @@ class TheValuesCarryTheDeclaredRoster(unittest.TestCase):
         inv.parent.mkdir(parents=True)
         bg = "[zagros_breakglass_hosts]\nbreakglass-zagros ansible_host=100.127.0.30\n" if machine else ""
         inv.write_text("[zagros_hosts]\nmgmt-zagros-01 ansible_host=100.127.0.10\n" + bg)
-        with mock.patch.dict(os.environ, {"PLATFORM_ADMIN_SSH_PUBKEYS": roster}):
+        with unittest.mock.patch.dict(os.environ, {"PLATFORM_ADMIN_SSH_PUBKEYS": roster}):
             return gv.generate("zagros", gv_dir=g, inv_path=inv)
 
     def test_every_key_body_in_order(self):
