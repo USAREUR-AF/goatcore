@@ -123,7 +123,7 @@ default-features = false
 version = "0.9"
 
 [dev-dependencies.base64]
-version = "0.22"
+version = "0.23"
 
 [dev-dependencies.bencher]
 version = "0.1.5"
