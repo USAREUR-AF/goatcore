@@ -150,3 +150,13 @@ def test_the_boot_order_runs_after_the_build_on_the_ssh_target_only():
     block = block[:block.index("\nfi\n")]
     assert block.index("build_on_this_machine") < block.index("set_boot_order_nvme_first")
     assert "RECORD boot_order_set not-on-this-machine" in src
+
+
+def test_the_ssh_target_run_records_the_board_serial_and_nvme_model():
+    src = SCRIPT.read_text()
+    block = src[src.index('if [ -n "$PAYLOAD_DIR" ]; then'):]
+    block = block[:block.index("\nfi\n")]
+    assert "/proc/device-tree/serial-number" in block
+    assert 'echo "RECORD serial ${sn:-UNKNOWN}"' in block
+    assert 'echo "RECORD nvme_model ${nm:-UNKNOWN}"' in block
+    assert '"serial[text]=$(field serial)"' in src

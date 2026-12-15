@@ -342,6 +342,11 @@ set_boot_order_nvme_first() {
 if [ -n "$PAYLOAD_DIR" ]; then
     m="$(cat /sys/class/net/eth0/address)"
     echo "RECORD mac $m"
+    # The board's serial (the firmware's) and the NVMe's model, for the spare roster.
+    sn="$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)"
+    nm="$(tr -s ' ' '_' < "/sys/block/${TARGET#/dev/}/device/model" 2>/dev/null | sed 's/^_//; s/_$//' || true)"
+    echo "RECORD serial ${sn:-UNKNOWN}"
+    echo "RECORD nvme_model ${nm:-UNKNOWN}"
     build_on_this_machine "$TARGET" "$PAYLOAD_DIR" "$m"
     set_boot_order_nvme_first
     exit 0
@@ -412,6 +417,7 @@ if [ "$REMOTE" -eq 1 ]; then
 else
     build_on_this_machine "$TARGET" "$STAGE" "$MAC" | tee "$REC" | sed 's/^/  /' >&2
     echo "RECORD mac $MAC" >> "$REC"
+    printf 'RECORD %s UNKNOWN\n' serial nvme_model >> "$REC"
     echo "RECORD boot_order_set not-on-this-machine" >> "$REC"
 fi
 field() { awk -v f="$1" '$1=="RECORD" && $2==f {print $3}' "$REC" | tail -1; }
@@ -427,12 +433,13 @@ if [ -n "$OP_VAULT" ]; then
         "luks_passphrase[password]=$(cat "$STAGE/words")" \
         "ssh_host_ed25519[text]=$(field ssh_host_ed25519)" "ssh_host_ecdsa[text]=$(field ssh_host_ecdsa)" \
         "dropbear_ed25519[text]=$(field dropbear_ed25519)" "luks_uuid[text]=$(field luks_uuid)" \
+        "serial[text]=$(field serial)" "nvme_model[text]=$(field nvme_model)" \
         "boot_order_set[text]=$(field boot_order_set)" "flashed[text]=$DATE" >/dev/null
 fi
 mkdir -p "$OUT"; chmod 700 "$OUT"
 {
     echo "title=$TITLE"; echo "mac=$MAC"; echo "state=spare"; echo "hostname=$HOST"; echo "flashed=$DATE"
-    for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
+    for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel serial nvme_model boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
     echo "base_image_xz_sha256=$BASE_SHA256"
     [ -z "$OP_VAULT" ] && echo "luks_passphrase=$(cat "$STAGE/words")"
 } > "$OUT/$TITLE.env"
