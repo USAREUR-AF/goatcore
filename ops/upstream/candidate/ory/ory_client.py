@@ -5,13 +5,14 @@
   ory_client.py wait URL                              until URL answers 200 (60 s)
   ory_client.py seed-identity KRATOS_ADMIN EMAIL PASSWORD
   ory_client.py sign-in KRATOS_PUBLIC EMAIL PASSWORD  API login flow, then whoami
-  ory_client.py seed-client HYDRA_ADMIN               prints "<client_id> <client_secret>"
+  ory_client.py seed-client HYDRA_ADMIN               with CANDIDATE_CLIENT_SECRET set: prints "<client_id>"
   ory_client.py token HYDRA_PUBLIC HYDRA_ADMIN CLIENT_ID CLIENT_SECRET
                                                       client_credentials, then introspection
 Exit 0 when the step works; otherwise 1 with the reason on stderr.
 """
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -72,12 +73,14 @@ def sign_in(public, email, password):
 
 
 def seed_client(admin):
+    # The caller makes the secret and passes it in the environment, so it is never printed.
     st, r = call("POST", f"{admin}/admin/clients", body={
         "client_name": "candidate-row", "grant_types": ["client_credentials"],
-        "token_endpoint_auth_method": "client_secret_post"})
+        "token_endpoint_auth_method": "client_secret_post",
+        "client_secret": os.environ["CANDIDATE_CLIENT_SECRET"]})
     if st != 201:
         die(f"create client: HTTP {st} {r}")
-    print(r["client_id"], r["client_secret"])
+    print(r["client_id"])
 
 
 def token(public, admin, cid, secret):

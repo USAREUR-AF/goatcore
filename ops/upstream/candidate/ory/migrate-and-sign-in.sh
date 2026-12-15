@@ -44,7 +44,7 @@ fail() { echo "  FAIL $*"; FAILS=$((FAILS + 1)); }
 
 $DOCKER network create "$NET" >/dev/null
 $DOCKER run -d --name "$TAG-pg" --network "$NET" -e POSTGRES_PASSWORD=cand -e POSTGRES_USER=cand \
-  postgres:16-alpine >/dev/null
+  postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf >/dev/null
 # The image's first server, during init, listens on its socket only and then
 # restarts; ready over TCP means the server that stays.
 for _ in $(seq 1 60); do $DOCKER exec "$TAG-pg" pg_isready -h 127.0.0.1 -U cand >/dev/null 2>&1 && break; sleep 1; done
@@ -104,8 +104,9 @@ start hydra "$HNOW" || { echo "[ERROR] $HNOW does not start"; exit 1; }
 if [ -z "$DUMP" ]; then
   IDENT="candidate@example.invalid"; PASS="cand-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
   python3 "$HERE/ory_client.py" seed-identity "http://127.0.0.1:$KADM" "$IDENT" "$PASS" || { echo "[ERROR] seeding the identity"; exit 1; }
-  read -r CID CSECRET < <(python3 "$HERE/ory_client.py" seed-client "http://127.0.0.1:$HADM") \
-    || { echo "[ERROR] seeding the client"; exit 1; }
+  CSECRET="cand-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+  CID="$(CANDIDATE_CLIENT_SECRET="$CSECRET" python3 "$HERE/ory_client.py" seed-client "http://127.0.0.1:$HADM")" \
+    && [ -n "$CID" ] || { echo "[ERROR] seeding the client"; exit 1; }
 fi
 checks "current images"
 [ "$FAILS" -eq 0 ] || { echo "[ERROR] the current images fail the checks; the row proves nothing about the candidate"; exit 1; }
