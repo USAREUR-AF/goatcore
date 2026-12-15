@@ -63,7 +63,7 @@ One JSON object per event, identified as `goat.edr.event/v1`. Every sensor's out
 | `severity` | string | no | The sensor's own rating of the record: `info`, `low`, `medium`, `high` or `critical`. A finding's severity comes from its rule, not from this field |
 | `sensor.name` | string | yes | `falco`, `auditd`, `osquery` or `goat-sensor` |
 | `sensor.version` | string | yes | The sensor's version |
-| `sensor.adapter` | string | yes | The adapter's version |
+| `sensor.adapter` | string | yes | The adapter's version, raised when a mapping changes what an adapter emits for the same record and with every action added to the schema: `1` before goat-edr 0.1.2, `2` from 0.1.2 (the `audit` actions `bpf_load` to `app_report`, and `audit.result`) |
 | `host.id` | string | yes | The host's name in the deployment's configuration |
 | `host.site` | string | yes | The site's name |
 | `host.peer` | string | yes | The host's mesh peer name |
@@ -106,7 +106,7 @@ Actions by area:
 Rules for the schema:
 
 - A field added to `v1` is optional and a reader ignores fields it does not know. Removing or redefining a field makes `v2`, and an adapter may emit both during a change.
-- An `action` value may be added to an area in `v1`. A reader that does not know an action treats the event as its area's fallback (goat-logship gives an `audit` action it does not name class 5019). A reader that validates strictly uses the schema file of the goat-edr release that wrote the event, not an earlier one.
+- An `action` value may be added to an area in `v1`. A reader that does not know an action treats the event as its area's fallback (goat-logship gives an `audit` action it does not name class 5019). Adding an action raises `sensor.adapter`, so a reader that validates strictly chooses the schema file by the event's `sensor.adapter`: the file from the first goat-edr release that wrote that adapter version, or a later one.
 - The same occurrence seen by two sensors is two events with different `sensor.name`. They are never merged, because the harness compares them.
 - The schema is a JSON Schema file in `crates/goat-edr/schema/`, and every adapter's output is validated against it in that adapter's tests.
 

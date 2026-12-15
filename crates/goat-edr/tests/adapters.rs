@@ -107,7 +107,7 @@ fn falco_lines_become_events() {
     assert_eq!(exec["severity"], "low");
     assert_eq!(exec["sensor"]["name"], "falco");
     assert_eq!(exec["sensor"]["version"], "9.9.9");
-    assert_eq!(exec["sensor"]["adapter"], "1");
+    assert_eq!(exec["sensor"]["adapter"], "2");
     assert_eq!(exec["process"]["exe"], "/usr/bin/curl");
     assert_eq!(
         exec["process"]["args"],
