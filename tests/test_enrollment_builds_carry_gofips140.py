@@ -44,7 +44,8 @@ TARGET = re.compile(
     r"(?:\./|(?<![\w/$}{.-])(?:\./)?ops/enrollment/)cmd/(?:%s)(?![\w-])(?!/)"
     % "|".join(re.escape(b) for b in BINARIES)
 )
-# ./cmd/$name or ./cmd/${name}: a site only on a line that also names ops/enrollment.
+# ./cmd/$name, ./cmd/${name}, ./cmd/{{ name }} or ./cmd/{name}: a site only on a line that also
+# names ops/enrollment, or with a working directory set to ops/enrollment within NEAR lines.
 TARGET_GLOB = re.compile(r"\bin\s+cmd/\*/")
 ENTERS_IN_FILE = re.compile(r"^\s*working-directory:\s*[\"']?ops/enrollment[\"']?\s*$", re.M)
 STEP = re.compile(r"^\s*-\s+name:")
@@ -52,7 +53,12 @@ PKG_DIR = re.compile(r"^ops/enrollment/cmd/(?:%s)/[^/]+\.go$" % "|".join(re.esca
 PKG_BUILD = re.compile(r'"go",\s*"build"\s*,')
 PKG_RECEIVER = re.compile(r"(\w+)\s*:?=\s*[\w.]+\(")
 CALL_LINES = 6
-TARGET_VAR = re.compile(r"(?<![\w/])\./cmd/\$\{?[A-Za-z_]\w*\}?(?![\w/-])")
+TARGET_VAR = re.compile(r"(?<![\w/])\./cmd/(?:\$\{?[A-Za-z_]\w*\}?|\{\{\s*[A-Za-z_]\w*\s*\}\}|\{[A-Za-z_]\w*\})(?![\w/-])")
+# A working directory set to ops/enrollment beside the command: an Ansible `chdir:`, a Python
+# `cwd=` naming the path, or `cwd=<NAME>` where the file assigns NAME a path ending in ops/enrollment.
+CHDIR_NEAR = re.compile(r"(?:\bchdir:|\bcwd=)[^\n]*ops/enrollment")
+CWD_NAME = re.compile(r"\bcwd=([A-Za-z_]\w*)")
+NEAR = 3
 ASSIGNS = re.compile(r"\bGOFIPS140\s*[=:]")
 SETTING = re.compile(r"\bGOFIPS140\s*[=:]\s*[\"']?v1\.0\.0-c2097c7c\b")
 COMMENT = re.compile(r"^\s*(?:#|//)")
@@ -83,11 +89,18 @@ def _call_args(lines, i, start):
     depth, quote, args, cur, end = 0, None, [], "", i
     text = lines[i][start:]
     while True:
-        for ch in text:
+        k = 0
+        while k < len(text):
+            ch = text[k]
+            k += 1
             if quote:
                 cur += ch
-                if ch == quote:
+                if ch == "\\" and quote == '"' and k < len(text):
+                    cur, k = cur + text[k], k + 1
+                elif ch == quote:
                     quote = None
+            elif ch == "/" and text[k:k + 1] == "/":
+                break
             elif ch in "\"`":
                 quote, cur = ch, cur + ch
             elif ch == "(":
@@ -124,7 +137,7 @@ def _builds_own_package(lines, i):
 
 def sites(root=ROOT):
     """Yield (path, line number, stripped text, carries GOFIPS140) for each site."""
-    files = subprocess.run(["git", "-C", str(root), "grep", "-lIE", r"cmd/(%s|\$|\*/)" % "|".join(BINARIES)],
+    files = subprocess.run(["git", "-C", str(root), "grep", "-lIE", r"cmd/(%s|\$|\*/|\{)" % "|".join(BINARIES)],
                            capture_output=True, text=True).stdout.split("\n")
     files += subprocess.run(["git", "-C", str(root), "grep", "-lIE", r'"go",\s*"build"', "--", "ops/enrollment/cmd/"],
                             capture_output=True, text=True).stdout.split("\n")
@@ -137,9 +150,17 @@ def sites(root=ROOT):
             continue
         lines = text.splitlines()
         enters = bool(ENTERS_IN_FILE.search(text))
+        enroll_names = {n for n in set(CWD_NAME.findall(text))
+                        if re.search(r"^\s*%s\s*=.*ops/enrollment[\"']?\s*$" % re.escape(n), text, re.M)}
+
+        def chdir_near(i):
+            near = lines[max(0, i - NEAR):i + NEAR + 1]
+            return any(CHDIR_NEAR.search(y) or any(n in enroll_names for n in CWD_NAME.findall(y)) for y in near)
+
         named = [bool(TARGET.search(x) or ((TARGET_VAR.search(x) or TARGET_GLOB.search(x))
-                                            and ("ops/enrollment" in x or (TARGET_GLOB.search(x) and enters))))
-                 and not COMMENT.match(x) for x in lines]
+                                            and ("ops/enrollment" in x or (TARGET_GLOB.search(x) and enters)
+                                                 or (TARGET_VAR.search(x) and chdir_near(i)))))
+                 and not COMMENT.match(x) for i, x in enumerate(lines)]
         if PKG_DIR.match(rel):
             for i, x in enumerate(lines):
                 if not COMMENT.match(x) and _builds_own_package(lines, i):
@@ -206,6 +227,9 @@ class EnrollmentBuildsCarryGofips140(unittest.TestCase):
             ("ops/scripts/mint-site-certs.sh", "./cmd/$name"),
             ("ops/ansible/roles/snitch-bundle/tasks/bundle-extract.yml", "./cmd/bundle-extract"),
             ("ops/enrollment/cmd/ca-init/identity_test.go", 'command(t, "go", "build", "-o", bin, ".")'),
+            ("ops/ansible/operator-onboard.yml", "./cmd/{{ item }}"),
+            ("ops/scripts/goatlite-render.py", 'f"./cmd/{name}"'),
+            ("tests/test_mint_ca_postquantum.py", 'f"./cmd/{tool}"'),
         ):
             self.assertTrue(any(r == rel and fragment in t for r, t in carried), "%s: no site found carrying GOFIPS140" % rel)
 
@@ -293,6 +317,23 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", filepath.Join(work, "ca-init"), ".")\n',
                        name="x_test.go", where="ops/enrollment/cmd/ca-init")
         self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(1, False)])
+
+    def test_an_escaped_quote_or_a_comment_in_the_arguments_keeps_the_site(self):
+        for call in ('\tcmd := exec.Command("go", "build", "-o", "a\\"b", ".")\n',
+                     '\tcmd := exec.Command("go", "build", "-o", bin, // output\n\t\t".",\n\t)\n',
+                     '\tcmd := exec.Command("go", "build", "-o", "x//y", ".")\n'):
+            d = self._tree(call, name="x_test.go", where="ops/enrollment/cmd/ca-init")
+            self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(1, False)], call)
+
+    def test_a_templated_target_with_the_working_directory_beside_it_is_a_site(self):
+        d = self._tree('- name: build\n  ansible.builtin.command:\n    cmd: "go build -o /tmp/{{ item }} ./cmd/{{ item }}"\n'
+                       '    chdir: "{{ repo_root }}/ops/enrollment"\n', name="t.yml")
+        self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(3, False)])
+        d = self._tree('ENROLL = ROOT / "ops/enrollment"\n\n\n\n'
+                       'subprocess.run(["go", "build", "-o", out, f"./cmd/{tool}"], cwd=ENROLL)\n', name="t.py")
+        self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(5, False)])
+        d = self._tree('subprocess.run(["go", "build", "-o", out, f"./cmd/{tool}"], cwd=OTHER)\n', name="u.py")
+        self.assertEqual(list(sites(d)), [])
 
     def test_another_variables_dir_keeps_the_site(self):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tother.Dir = work\n',
