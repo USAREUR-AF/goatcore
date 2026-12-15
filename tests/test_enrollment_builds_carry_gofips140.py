@@ -5,6 +5,9 @@ v1.0.0 (docs/design/validated-encryption-every-hop.md row 8): each is built with
 GOFIPS140=v1.0.0-c2097c7c. A build or `go run` of one of them is a site, and so
 is a build of `./cmd/$name` or a loop over `cmd/*/` that enters ops/enrollment
 (on the same line, or in a file that sets `working-directory: ops/enrollment`).
+In a Go file under ops/enrollment/cmd/<binary>/, a `"go", "build"` of `"."` builds
+that binary and is a site, unless a `.Dir =` within the next three lines moves
+the build to another directory (a stand-in under testdata/).
 A site carries GOFIPS140 when a line within 25 lines of it sets GOFIPS140 to
 v1.0.0-c2097c7c (the step's env, the task's environment, or the command line
 itself); in a YAML file the lines stop at the step or task that holds the site
@@ -42,6 +45,9 @@ TARGET = re.compile(
 TARGET_GLOB = re.compile(r"\bin\s+cmd/\*/")
 ENTERS_IN_FILE = re.compile(r"^\s*working-directory:\s*[\"']?ops/enrollment[\"']?\s*$", re.M)
 STEP = re.compile(r"^\s*-\s+name:")
+PKG_DIR = re.compile(r"^ops/enrollment/cmd/(?:%s)/[^/]+\.go$" % "|".join(re.escape(b) for b in BINARIES))
+PKG_BUILD = re.compile(r'"go",\s*"build",.*"\."\s*\)')
+MOVES_DIR = re.compile(r"\.Dir\s*=")
 TARGET_VAR = re.compile(r"(?<![\w/])\./cmd/\$\{?[A-Za-z_]\w*\}?(?![\w/-])")
 ASSIGNS = re.compile(r"\bGOFIPS140\s*[=:]")
 SETTING = re.compile(r"\bGOFIPS140\s*[=:]\s*[\"']?v1\.0\.0-c2097c7c\b")
@@ -73,7 +79,9 @@ def sites(root=ROOT):
     """Yield (path, line number, stripped text, carries GOFIPS140) for each site."""
     files = subprocess.run(["git", "-C", str(root), "grep", "-lIE", r"cmd/(%s|\$|\*/)" % "|".join(BINARIES)],
                            capture_output=True, text=True).stdout.split("\n")
-    for rel in files:
+    files += subprocess.run(["git", "-C", str(root), "grep", "-lIE", r'"go",\s*"build"', "--", "ops/enrollment/cmd/"],
+                            capture_output=True, text=True).stdout.split("\n")
+    for rel in dict.fromkeys(files):
         if not rel or rel.endswith(SKIP_SUFFIXES) or rel.startswith(SKIP_PREFIXES):
             continue
         try:
@@ -85,6 +93,10 @@ def sites(root=ROOT):
         named = [bool(TARGET.search(x) or ((TARGET_VAR.search(x) or TARGET_GLOB.search(x))
                                             and ("ops/enrollment" in x or (TARGET_GLOB.search(x) and enters))))
                  and not COMMENT.match(x) for x in lines]
+        if PKG_DIR.match(rel):
+            for i, x in enumerate(lines):
+                if PKG_BUILD.search(x) and not COMMENT.match(x) and not any(MOVES_DIR.search(y) for y in lines[i + 1:i + 4]):
+                    named[i] = True
         yaml = rel.endswith((".yml", ".yaml"))
         for i, line in enumerate(lines):
             if not named[i] or NOT_A_BUILD.search(line):
@@ -146,6 +158,7 @@ class EnrollmentBuildsCarryGofips140(unittest.TestCase):
             ("ops/ansible/operator-tier-onboard.yml", "./cmd/cert-sign"),
             ("ops/scripts/mint-site-certs.sh", "./cmd/$name"),
             ("ops/ansible/roles/snitch-bundle/tasks/bundle-extract.yml", "./cmd/bundle-extract"),
+            ("ops/enrollment/cmd/ca-init/identity_test.go", 'command(t, "go", "build", "-o", bin, ".")'),
         ):
             self.assertTrue(any(r == rel and fragment in t for r, t in carried), "%s: no site found carrying GOFIPS140" % rel)
 
@@ -153,14 +166,14 @@ class EnrollmentBuildsCarryGofips140(unittest.TestCase):
 class ScanRefusesAnUnsetSite(unittest.TestCase):
     """The scan sees a new site without GOFIPS140 and passes the same site with it."""
 
-    def _tree(self, body, name="new.sh"):
+    def _tree(self, body, name="new.sh", where="ops/scripts"):
         import tempfile
         import shutil
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         subprocess.run(["git", "init", "-q", str(d)], check=True)
-        (d / "ops/scripts").mkdir(parents=True)
-        (d / "ops/scripts" / name).write_text(body)
+        (d / where).mkdir(parents=True)
+        (d / where / name).write_text(body)
         subprocess.run(["git", "-C", str(d), "add", "-A"], check=True)
         return d
 
@@ -209,6 +222,19 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
 
     def test_a_path_in_another_tree_and_a_package_pattern_are_not_sites(self):
         d = self._tree('mkdir -p "$FAKE/ops/enrollment/cmd/cert-sign"\ngo build ./cmd/wg-cp0/...\n')
+        self.assertEqual(list(sites(d)), [])
+
+    def test_a_package_build_in_a_binarys_own_directory_is_a_site(self):
+        build = '\tcmd := exec.Command("go", "build", "-o", bin, ".")\n'
+        d = self._tree(build, name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)])
+        d = self._tree(build + '\tcmd.Env = append(os.Environ(), "GOFIPS140=v1.0.0-c2097c7c")\n',
+                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", True)])
+
+    def test_a_package_build_moved_to_another_directory_is_not_a_site(self):
+        d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = src\n',
+                       name="x_test.go", where="ops/enrollment/cmd/wg-cp0")
         self.assertEqual(list(sites(d)), [])
 
 
