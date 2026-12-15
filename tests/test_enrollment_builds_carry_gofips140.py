@@ -5,9 +5,12 @@ v1.0.0 (docs/design/validated-encryption-every-hop.md row 8): each is built with
 GOFIPS140=v1.0.0-c2097c7c. A build or `go run` of one of them is a site, and so
 is a build of `./cmd/$name` or a loop over `cmd/*/` that enters ops/enrollment
 (on the same line, or in a file that sets `working-directory: ops/enrollment`).
-In a Go file under ops/enrollment/cmd/<binary>/, a `"go", "build"` of `"."` builds
-that binary and is a site, unless a `.Dir =` within the next three lines moves
-the build to another directory (a stand-in under testdata/).
+In a Go file under ops/enrollment/cmd/<binary>/, a `"go", "build"` call with `"."`
+among its arguments, on one line or several, builds that binary and is a site,
+unless the variable the call is assigned to gets a `.Dir` other than "." within
+the three lines after the call, which moves the build to another directory (a
+stand-in under testdata/). Markdown is not scanned: a command shown in a doc is
+kept in line by hand.
 A site carries GOFIPS140 when a line within 25 lines of it sets GOFIPS140 to
 v1.0.0-c2097c7c (the step's env, the task's environment, or the command line
 itself); in a YAML file the lines stop at the step or task that holds the site
@@ -46,8 +49,9 @@ TARGET_GLOB = re.compile(r"\bin\s+cmd/\*/")
 ENTERS_IN_FILE = re.compile(r"^\s*working-directory:\s*[\"']?ops/enrollment[\"']?\s*$", re.M)
 STEP = re.compile(r"^\s*-\s+name:")
 PKG_DIR = re.compile(r"^ops/enrollment/cmd/(?:%s)/[^/]+\.go$" % "|".join(re.escape(b) for b in BINARIES))
-PKG_BUILD = re.compile(r'"go",\s*"build",.*"\."\s*\)')
-MOVES_DIR = re.compile(r"\.Dir\s*=(?!\s*\"\.\"\s*$)")
+PKG_BUILD = re.compile(r'"go",\s*"build"\s*,')
+PKG_RECEIVER = re.compile(r"(\w+)\s*:?=\s*[\w.]+\(")
+CALL_LINES = 6
 TARGET_VAR = re.compile(r"(?<![\w/])\./cmd/\$\{?[A-Za-z_]\w*\}?(?![\w/-])")
 ASSIGNS = re.compile(r"\bGOFIPS140\s*[=:]")
 SETTING = re.compile(r"\bGOFIPS140\s*[=:]\s*[\"']?v1\.0\.0-c2097c7c\b")
@@ -73,6 +77,25 @@ def _norm(line):
     return re.sub(r"\.into\(\)|[\"'`,\[\]\\]|^\s*-\s", " ", line)
 
 
+def _builds_own_package(lines, i):
+    """Line i opens a `"go", "build"` call with "." among its arguments, and the
+    call's variable is not given another directory within three lines after it."""
+    m = PKG_BUILD.search(lines[i])
+    if not m:
+        return False
+    args, end = lines[i][m.end():], i
+    while ")" not in args and end + 1 < min(len(lines), i + CALL_LINES):
+        end += 1
+        args += " " + lines[end]
+    if ")" not in args or '"."' not in [a.strip() for a in args.split(")")[0].split(",")]:
+        return False
+    recv = PKG_RECEIVER.search(lines[i][:m.start()])
+    if not recv:
+        return True
+    moved = re.compile(r"\b%s\.Dir\s*=(?!\s*\"\.\"\s*$)" % re.escape(recv.group(1)))
+    return not any(moved.search(y) for y in lines[end + 1:end + 4])
+
+
 def sites(root=ROOT):
     """Yield (path, line number, stripped text, carries GOFIPS140) for each site."""
     files = subprocess.run(["git", "-C", str(root), "grep", "-lIE", r"cmd/(%s|\$|\*/)" % "|".join(BINARIES)],
@@ -93,7 +116,7 @@ def sites(root=ROOT):
                  and not COMMENT.match(x) for x in lines]
         if PKG_DIR.match(rel):
             for i, x in enumerate(lines):
-                if PKG_BUILD.search(x) and not COMMENT.match(x) and not any(MOVES_DIR.search(y) for y in lines[i + 1:i + 4]):
+                if not COMMENT.match(x) and _builds_own_package(lines, i):
                     named[i] = True
         yaml = rel.endswith((".yml", ".yaml"))
         for i, line in enumerate(lines):
@@ -234,6 +257,16 @@ class ScanRefusesAnUnsetSite(unittest.TestCase):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = src\n',
                        name="x_test.go", where="ops/enrollment/cmd/wg-cp0")
         self.assertEqual(list(sites(d)), [])
+
+    def test_a_package_build_over_several_lines_is_a_site(self):
+        d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin,\n\t\t".",\n\t)\n',
+                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(n, c) for _, n, _, c in sites(d)], [(1, False)])
+
+    def test_another_variables_dir_keeps_the_site(self):
+        d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tother.Dir = work\n',
+                       name="x_test.go", where="ops/enrollment/cmd/ca-init")
+        self.assertEqual([(r, c) for r, _, _, c in sites(d)], [("ops/enrollment/cmd/ca-init/x_test.go", False)])
 
     def test_a_dir_of_the_package_itself_keeps_the_site(self):
         d = self._tree('\tcmd := exec.Command("go", "build", "-o", bin, ".")\n\tcmd.Dir = "."\n',
