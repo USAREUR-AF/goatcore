@@ -10230,7 +10230,11 @@ async fn client_onboard(
         );
     }
 
+    // Run through `env` so the build carries the Go Cryptographic Module
+    // (docs/design/validated-encryption-every-hop.md row 8).
     let mut argv: Vec<String> = vec![
+        "GOFIPS140=v1.0.0-c2097c7c".into(),
+        "go".into(),
         "run".into(),
         "./cmd/bundle-create".into(),
         "-mode".into(),
@@ -10293,7 +10297,7 @@ async fn client_onboard(
 
     if args.dry_run {
         eprintln!(
-            "dry-run: (cwd {}) go {}",
+            "dry-run: (cwd {}) env {}",
             enrollment_dir.display(),
             argv.join(" "),
         );
@@ -10301,13 +10305,15 @@ async fn client_onboard(
         return Ok(());
     }
 
-    let mut child = Command::new("go")
+    let mut child = Command::new("env")
         .args(&argv)
         .current_dir(&enrollment_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| anyhow::anyhow!("spawn `go run ./cmd/bundle-create`: {e}"))?;
+        .map_err(|e| {
+            anyhow::anyhow!("spawn `env GOFIPS140=v1.0.0-c2097c7c go run ./cmd/bundle-create`: {e}")
+        })?;
 
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");

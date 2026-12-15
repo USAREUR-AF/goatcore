@@ -57,32 +57,7 @@ SKIP_PREFIXES = ("ops/enrollment/tests/", "tests/test_enrollment_builds_carry_go
 # (path, line number when listed, stripped line text). Matched on path and text, as a multiset;
 # the line number is for the reader. Emptied by the change that puts these callers on GOFIPS140.
 KNOWN_UNSET = [
-    ("crates/goat-cli/src/cmd/admin.rs", 10107, "\"./cmd/bundle-create\".into(),"),
-    ("crates/goat-cli/src/cmd/admin.rs", 10182, ".map_err(|e| anyhow::anyhow!(\"spawn `go run ./cmd/bundle-create`: {e}\"))?;"),
-    ("crates/goatbuilder/src/pins.rs", 94, "pub const SIGNER_HINT: &str = \"re-sign with ops/enrollment/cmd/intent-sign (cd ops/enrollment && go run ./cmd/intent-sign --intent <path> --root-key <ca.key.age> --age-identity <keys.txt>) and commit intent.json and intent.json.sig together\";"),
-    ("crates/goatbuilder/src/pins/sign.rs", 100, "format!(\"could not start go run ./cmd/intent-sign: {e}\"),"),
-    ("crates/goatbuilder/src/pins/sign.rs", 128, "\"./cmd/intent-sign\","),
-    ("crates/goatbuilder/src/standup/plan.rs", 417, "\"if grep -qE 'name_snapshot_enabled:[[:space:]]*true' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null; then      python3 '{r}/ops/dns/generate-mesh-hosts.py';      if [ -f {ca_key} ]; then        ( cd '{r}/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '{r}/ops/dns/{site}/name-snapshot.json' --root-key {ca_key} --age-identity ~/.config/age/keys.txt --audit-log {audit} );      else echo {no_key}; fi;    else echo 'name_snapshot_enabled not true for {g} — skipping (ADR 1082)'; fi\")));"),
-    ("crates/goatbuilder/tests/legibility.rs", 2449, ".any(|l| l.starts_with(\"go run ./cmd/intent-sign\")),"),
-    ("ops/ansible/roles/wg-cp0-client/tests/role-fixture.sh", 86, "go build -o \"$WORKDIR/bundle-create\" ./cmd/bundle-create"),
-    ("ops/ansible/roles/wg-cp0-client/tests/role-fixture.sh", 87, "go build -o \"$WORKDIR/ca-init\" ./cmd/ca-init"),
-    ("ops/ansible/roles/wg-cp0-client/tests/role-fixture.sh", 102, "-o \"$WORKDIR/wg-cp0-bundle-apply\" ./cmd/wg-cp0-bundle-apply"),
-    ("ops/consistency/python/goat_consistency/signing.py", 41, "\"(cd ops/enrollment && go run ./cmd/intent-sign \""),
-    ("ops/e2e/live-canary.sh", 118, "(cd \"$WT/ops/enrollment\" && go run ./cmd/intent-sign --intent \"$I\" --root-key \"$K\" --age-identity \"$HOME/.config/age/keys.txt\" --audit-log \"$(dirname \"$S\")/ca-audit.jsonl\" >/dev/null)"),
-    ("ops/e2e/overlay.py", 254, "sh([\"go\", \"run\", \"./cmd/ca-init\", \"--mode\", \"dev\", \"--out\", key, \"--recipients\", pub, \"--allow-single-recipient\", \"--id\", \"e2e-ca\","),
-    ("ops/e2e/overlay.py", 290, "sh([\"go\", \"run\", \"./cmd/intent-sign\", \"--intent\", intent, \"--root-key\", key, \"--age-identity\", ident],"),
-    ("ops/enrollment/cmd/wg-cp0-bundle-apply/integration_test.go", 73, "{\"./cmd/bundle-create\", bundleCreatePath},"),
-    ("ops/enrollment/cmd/wg-cp0-bundle-apply/integration_test.go", 314, "cmd := exec.Command(\"go\", \"build\", \"-o\", bundleCreatePath, \"./cmd/bundle-create\")"),
-    ("ops/enrollment/cmd/wg-cp0-bundle-apply/integration_test.go", 415, "cmd := exec.Command(\"go\", \"build\", \"-o\", bundleCreatePath, \"./cmd/bundle-create\")"),
-    ("ops/enrollment/cmd/wg-cp0/bench-env/run-smoke.sh", 47, "go build -o \"${WORK}/wg-cp0\" ./cmd/wg-cp0"),
-    ("ops/errors/catalog.yaml", 1148, "- \"cd ops/enrollment && go run ./cmd/intent-sign …   (the fix line names the goatnet)\""),
-    ("ops/grant-crypto/conformance/portal-mint/run.sh", 28, "(cd \"$ROOT/ops/enrollment\" && go build -o \"$BIN\" ./cmd/cert-sign ./cmd/ca-init && go build -o \"$BIN\" filippo.io/age/cmd/age-keygen)"),
-    ("ops/phases/catalog.yaml", 2585, "cd ops/enrollment && go run ./cmd/intent-sign --intent <intent.json> --root-key <key>"),
     ("ops/scripts/external-service-finish.py", 529, "run([\"go\", \"run\", \"./cmd/name-snapshot-sign\", \"--snapshot\", \"../dns/%s/name-snapshot.json\" % facts[\"zone_dir\"],"),
-    ("ops/scripts/fastlane.sh", 401, "( cd \"$REPO/ops/enrollment\" && go run ./cmd/intent-sign \\"),
-    ("ops/scripts/goat-standup.sh", 1251, "( cd '$REPO/ops/enrollment' && go run ./cmd/name-snapshot-sign --snapshot '$REPO/ops/dns/${SITE}/name-snapshot.json' --root-key ${CA_KEY_WORD} --age-identity ~/.config/age/keys.txt --audit-log ${AUDIT_WORD} ); \\"),
-    ("ops/scripts/rc.sh", 516, "run bash -c \"cd '$WT/ops/enrollment' && go run ./cmd/intent-sign --intent '$I' --root-key '$K' --age-identity '$HOME/.config/age/keys.txt' --audit-log '$AUDIT_LOG' >/dev/null\""),
-    ("tests/test_portal_installs_bundle_create.py", 76, "r = subprocess.run([\"go\", \"build\", \"-tags\", \"nopiv\", \"-o\", str(Path(d) / \"bundle-create\"), \"./cmd/bundle-create\"],"),
 ]
 
 NEGATIVE_CONTROL = [
