@@ -77,17 +77,24 @@ name, one rule and one place where it is visible.
      (ADR 1263 decision 8, unchanged); real data between goatnets of our own sovereign any of the four; synthetic data
      any of the four.
 
-   Our end's support counts too. `ipsec-pq` needs a host whose strongSwan and OpenSSL offer ML-KEM (Ubuntu 26.04 today),
-   and with the role's FIPS switch (`simple_bn_fips`) it needs ML-KEM from the validated provider itself. No validated
-   provider with ML-KEM has been measured on the boundary host, so real data to an outside receiver runs `ipsec`, with
-   the reason of decision 4, until one is.
+   Our end's support counts too. `ipsec-pq` needs a host whose strongSwan and OpenSSL offer ML-KEM (Ubuntu 26.04 today).
+   Under the role's FIPS switch (`simple_bn_fips`), a link to a receiver outside our organization carries real data in
+   one of two configurations, and the role refuses the link in any other:
+   - `ipsec-pq` with ECDH P-384 and ML-KEM-1024, both from the validated provider;
+   - `ipsec` with IKEv2, ECDH P-384, AES-256-GCM and SHA-384 (IKE `aes256gcm16-prfsha384-ecp384`, ESP
+     `aes256gcm16-ecp384`), every algorithm from the same validated provider, and a `transport_reason` that names what
+     is missing: a validated ML-KEM-1024 measured on this provider.
+
+   No validated provider with ML-KEM has been measured on the boundary host, so such a link runs the second. The reason
+   lifts, and the link moves to `ipsec-pq`, when that measurement is recorded. The link never falls from one
+   configuration to the other while it runs (decision 5).
 
 4. **A transport weaker than the default needs a recorded reason; a classical one always does.** The declaration
    carries `encryption.transport_reason`, one line, whenever the declared transport is `ipsec` or `wireguard`, is
    `ipsec-pq` with `hybrid_kem: mlkem768`, or is lower in decision 3's order than one both ends support. The role refuses the declaration without it and names the key.
    The same line goes into the link's interconnection record (ADR 1263 decision 9), so an assessor reading the system
    security plan sees each classical link and why. Typical reasons: the partner's gateway has no RFC 9370, or no ML-KEM-1024; the boundary
-   host carries real data under FIPS and the validated provider has no ML-KEM.
+   host carries real data under FIPS and no validated ML-KEM-1024 has been measured on its provider.
 
 5. **Fail closed: the negotiated transport is the declared one, or nothing is sent.**
    - `ipsec-pq` renders every proposal with its ML-KEM exchange and no classical alternative, as `hybrid: required`

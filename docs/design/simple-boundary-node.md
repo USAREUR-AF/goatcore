@@ -281,8 +281,10 @@ protection needs a recorded reason, and a tunnel that does not match its declara
 - **Order and choice.** The role takes the first of `ipsec-pq`, `wireguard-pq`, `ipsec`, `wireguard` that is in
   `encryption.far_end_supports` (from the interconnection agreement), that our host can run, and that may carry the
   link's data: real data to a receiver outside our organization only `ipsec-pq` or `ipsec`, as above. Under
-  `simple_bn_fips` `ipsec-pq` needs ML-KEM from the validated provider, which no provider measured here has, so real data
-  to an outside receiver runs `ipsec` with a reason.
+  `simple_bn_fips` such a link runs either `ipsec-pq` with ECDH P-384 and ML-KEM-1024 from the validated provider, or
+  `ipsec` with ECDH P-384, AES-256-GCM and SHA-384 from that provider and a `transport_reason` naming the missing
+  measurement of a validated ML-KEM-1024; the role refuses it otherwise. No provider measured here has ML-KEM, so such
+  a link runs the second until that measurement is recorded.
 - **Reason.** `encryption.transport_reason`, one line, is required for `ipsec`, `wireguard`, `ipsec-pq` with
   `hybrid_kem: mlkem768`, and any transport lower in the order than one both ends support. It is copied into the link's
   interconnection record.
