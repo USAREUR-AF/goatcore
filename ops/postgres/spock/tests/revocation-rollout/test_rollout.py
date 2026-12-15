@@ -778,9 +778,8 @@ def main():
         sql("fixture_nb_hold", f"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT goat_netbird_rebuild_release('r3', '{RR}'); COMMIT;", fail=True)
         print("PASS two releases of one peer's holds run one after the other; the second returns the group the first freed", flush=True)
 
-        # A hold of a peer waits for a release of that peer in flight: the
-        # release cancels every revoke of the subject, so a hold committed
-        # between its read and its cancels would be cancelled unreturned.
+        # A hold of a peer waits for a release of that peer in flight, so the
+        # release sees every hold made here before it.
         hold("INSERT INTO peers(id, account_id) VALUES ('r4','acct');")
         assert hold("SELECT goat_netbird_hold('r4', ARRAY['gear'], 'prob', 'quarantine-lane');") == "1"
         releasing = psql_background("fixture_nb_hold", """BEGIN;
@@ -796,6 +795,44 @@ def main():
         check("fixture_nb_hold", "goat_revoked('netbird.rebuild_hold','r4/gear')", "a hold made after a release was cancelled")
         assert hold(f"SELECT goat_netbird_rebuild_release('r4', '{RR}');") == "{gear}"
         print("PASS a hold of a peer waits for a release of that peer in flight, and stands once made", flush=True)
+
+        # A hold of the same peer and group replicated in from another site
+        # while a release is writing its cancels takes no lock here. The
+        # release cancels only the hold events it read, so the late hold
+        # stands and the guard keeps the peer out. A fixture trigger parks the
+        # release at its first cancel until the other site's hold has landed.
+        hold("""CREATE FUNCTION fixture_park_reinstate() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_lock(4242); PERFORM pg_advisory_unlock(4242); RETURN NEW; END $$;
+                CREATE TRIGGER fixture_park_reinstate BEFORE INSERT ON goat_revocations
+                  FOR EACH ROW WHEN (NEW.action = 'reinstate') EXECUTE FUNCTION fixture_park_reinstate();""")
+        for kind, peer, take, release, actor in (
+                ("netbird.hold", "r5", "goat_netbird_hold('r5', ARRAY['g1','g2'], 'prob', 'quarantine-lane')",
+                 "goat_netbird_hold_release('r5', 'fixture')", "site-b-operator"),
+                ("netbird.rebuild_hold", "r6", f"goat_netbird_rebuild_hold('r6', ARRAY['g1','g2'], 'rebuild', '{RH}')",
+                 f"goat_netbird_rebuild_release('r6', '{RR}')", RH)):
+            hold(f"INSERT INTO peers(id, account_id) VALUES ('{peer}','acct');")
+            assert hold(f"SELECT {take};") == "2"
+            parked = psql_background("fixture_nb_hold", "SELECT pg_advisory_lock(4242); SELECT pg_sleep(6);")
+            wait_sleeping("fixture_nb_hold")
+            releasing = psql_background("fixture_nb_hold", f"SELECT {release};")
+            for _ in range(120):
+                if hold("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4242 AND NOT granted;") == "1":
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("the release never reached its first cancel")
+            hold(f"""SET session_replication_role=replica;
+                    INSERT INTO goat_revocations(kind, subject_id, action, actor, site) VALUES ('{kind}','{peer}/g2','revoke','{actor}','site-b');
+                    SET session_replication_role=origin;""")
+            assert parked.wait(timeout=60) == 0, parked.stderr.read()
+            assert releasing.wait(timeout=60) == 0, releasing.stderr.read()
+            assert releasing.stdout.read().split()[0] == "{g1,g2}", "the release did not return the groups it read"
+            check("fixture_nb_hold", f"goat_revoked('{kind}','{peer}/g2') AND NOT goat_revoked('{kind}','{peer}/g1')",
+                  f"a {kind} replicated in during a release was cancelled with the holds the release read")
+            hold(f"INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','g1','{peer}'),('acct','g2','{peer}');")
+            assert member("g1", peer) == "1" and member("g2", peer) == "0", "the guard did not keep the peer out of the group a late hold holds"
+        hold("DROP TRIGGER fixture_park_reinstate ON goat_revocations; DROP FUNCTION fixture_park_reinstate();")
+        print("PASS a hold replicated in while a release writes its cancels stands, and keeps the peer out", flush=True)
         hold("DROP ROLE IF EXISTS fixture_nb_caller; CREATE ROLE fixture_nb_caller;")
         check("fixture_nb_hold", "has_function_privilege('fixture_nb_caller', 'goat_netbird_peer_lock(text)', 'EXECUTE') "
                                  "AND has_function_privilege('fixture_nb_caller', 'goat_netbird_hold(text,text[],text,text)', 'EXECUTE')",
