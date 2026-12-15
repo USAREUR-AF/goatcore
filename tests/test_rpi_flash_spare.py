@@ -163,7 +163,7 @@ def test_the_ssh_target_run_records_the_board_serial_and_nvme_model():
     assert '"serial[text]=$(field serial)"' in src
 
 
-def record_tail(tmp_path, op_exit, out=None, words="Abc123XYZ\n"):
+def record_tail(tmp_path, op_exit, out=None, words="Abc123XYZabc123XYZabc123XYZabc12\n"):
     """Run the script's record and 1Password tail (from `field()` to the end) with a stub `op`."""
     src = SCRIPT.read_text()
     (tmp_path / "tail.sh").write_text(src[src.index("field() {"):])
@@ -188,7 +188,7 @@ def record_tail(tmp_path, op_exit, out=None, words="Abc123XYZ\n"):
         f'REC="{tmp_path}/rec"; STAGE="{stage}"; OUT="{out or tmp_path / 'out'}"; OP_VAULT=v; BASE_SHA256=x\n'
         f"trap 'rm -rf \"{stage}\"' EXIT\n"
         f'source "{tmp_path}/tail.sh"\n')
-    (tmp_path / "out").mkdir()
+    (tmp_path / "out").mkdir(exist_ok=True)
     r = subprocess.run(["bash", "-c", driver], capture_output=True, text=True, timeout=30,
                        env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
     record = (tmp_path / "out" / "rpi5-spare-aabbcc.env")
@@ -199,18 +199,18 @@ def test_a_failed_vault_write_keeps_the_passphrase_in_the_record(tmp_path):
     # The disk is encrypted by then: losing the passphrase loses the board.
     r, record = record_tail(tmp_path, 1)
     assert r.returncode == 3, r.stderr
-    assert "luks_passphrase=Abc123XYZ" in record.read_text()
+    assert "luks_passphrase=Abc123XYZabc123XYZabc123XYZabc12" in record.read_text()
     assert oct(record.stat().st_mode & 0o777) == "0o600"
     assert "1Password write to vault v failed" in r.stderr
-    assert "Abc123XYZ" not in (tmp_path / "argv").read_text()
+    assert "Abc123XYZabc123XYZabc123XYZabc12" not in (tmp_path / "argv").read_text()
 
 
 def test_a_vault_write_takes_the_passphrase_from_a_template_never_argv(tmp_path):
     r, record = record_tail(tmp_path, 0)
     assert r.returncode == 0, r.stderr
     assert "luks_passphrase" not in record.read_text()
-    assert "Abc123XYZ" not in (tmp_path / "argv").read_text()
-    assert '"value":"Abc123XYZ"' in (tmp_path / "tpl").read_text()
+    assert "Abc123XYZabc123XYZabc123XYZabc12" not in (tmp_path / "argv").read_text()
+    assert '"value":"Abc123XYZabc123XYZabc123XYZabc12"' in (tmp_path / "tpl").read_text()
     assert [p.name for p in record.parent.iterdir()] == [record.name]
 
 
@@ -254,7 +254,7 @@ def test_a_failed_record_write_keeps_the_stage_with_the_passphrase(tmp_path):
     r, _ = record_tail(tmp_path, 0, out=tmp_path / "notadir")
     assert r.returncode != 0
     assert "the passphrase is kept in" in r.stderr
-    assert (tmp_path / "stage" / "words").read_text() == "Abc123XYZ\n"
+    assert (tmp_path / "stage" / "words").read_text() == "Abc123XYZabc123XYZabc123XYZabc12\n"
 
 
 def test_a_failed_eeprom_config_edit_is_recorded_and_applies_nothing(tmp_path):
@@ -298,3 +298,31 @@ def test_an_unreadable_passphrase_is_never_recorded_empty(tmp_path):
     assert "the passphrase is kept in" in r.stderr
     assert not record.exists()
     assert (tmp_path / "stage").is_dir()
+
+
+def test_a_link_planted_at_the_old_fixed_temp_names_is_never_followed(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("untouched\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in (".rpi5-spare-aabbcc.env.tmp", ".write-test"):
+        (out / name).symlink_to(victim)
+    r, record = record_tail(tmp_path, 0)
+    assert r.returncode == 0, r.stderr
+    assert victim.read_text() == "untouched\n"
+    assert record.is_file() and not record.is_symlink()
+
+
+def test_a_bad_passphrase_stops_before_op_and_stays_in_the_record(tmp_path):
+    r, record = record_tail(tmp_path, 0, words="short\n")
+    assert r.returncode != 0
+    assert "is not 32 characters" in r.stderr
+    assert not (tmp_path / "argv").exists()
+    assert "luks_passphrase=short" in record.read_text()
+
+
+def test_the_record_and_write_probe_use_mktemp_names():
+    src = SCRIPT.read_text()
+    assert 'mktemp "$OUT/.write-test.XXXXXX"' in src
+    assert 'mktemp "$OUT/.$TITLE.env.XXXXXX"' in src
+    assert '.env.tmp"' not in src

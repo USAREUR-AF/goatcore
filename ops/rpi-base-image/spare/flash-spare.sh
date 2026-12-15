@@ -416,7 +416,8 @@ fi
 
 # The record directory is made and tested before anything is erased: the record is the
 # passphrase's first home.
-if ! { mkdir -p "$OUT" && chmod 700 "$OUT" && : > "$OUT/.write-test" && rm -f "$OUT/.write-test"; }; then
+# mktemp names: a link planted in $OUT is never followed by this root run.
+if ! { mkdir -p "$OUT" && chmod 700 "$OUT" && probe="$(mktemp "$OUT/.write-test.XXXXXX")" && rm -f "$probe"; }; then
     die "cannot write the record directory $OUT (--out)"
 fi
 
@@ -472,7 +473,8 @@ TITLE="$HOST"   # rpi5-spare-<mac6>, the 1Password item title
 # The record file is written first, with the passphrase, so a failed 1Password write never loses it:
 # the EXIT trap removes $STAGE (and the passphrase in it) whatever happens after this point.
 write_record() {   # $1 = 1: the file holds the passphrase
-    local tmp="$OUT/.$TITLE.env.tmp"
+    local tmp
+    tmp="$(mktemp "$OUT/.$TITLE.env.XXXXXX")" || return 1
     ( umask 077
       {
         echo "title=$TITLE"; echo "mac=$MAC"; echo "state=spare"; echo "hostname=$HOST"; echo "flashed=$DATE"
@@ -493,10 +495,13 @@ OP_FAILED=0
 if [ -n "$OP_VAULT" ]; then
     say "1Password: item $TITLE in vault $OP_VAULT"
     # The passphrase goes to op in a 0600 template file, never on its command line (visible in ps).
-    grep -qx '[A-Za-z0-9]*' "$STAGE/words" || die "the passphrase holds characters outside [A-Za-z0-9]"
+    # The record file holds the passphrase at this point, so stopping here loses nothing.
+    pw="$(cat "$STAGE/words")" && [[ "$pw" =~ ^[A-Za-z0-9]{32}$ ]] \
+        || die "the passphrase is not 32 characters of [A-Za-z0-9]; it is in $OUT/$TITLE.env"
     ( umask 077
       printf '{"fields":[{"id":"luks_passphrase","label":"luks_passphrase","type":"CONCEALED","value":"%s"}]}\n' \
-          "$(cat "$STAGE/words")" > "$STAGE/op-template.json" )
+          "$pw" > "$STAGE/op-template.json" ) || die "could not write the op template; the passphrase is in $OUT/$TITLE.env"
+    unset pw
     if op item create --vault "$OP_VAULT" --category "Server" --title "$TITLE" --template "$STAGE/op-template.json" \
         "mac[text]=$MAC" "state[text]=spare" "hostname[text]=$HOST" \
         "ssh_host_ed25519[text]=$(field ssh_host_ed25519)" "ssh_host_ecdsa[text]=$(field ssh_host_ecdsa)" \
