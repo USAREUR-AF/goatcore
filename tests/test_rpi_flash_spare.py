@@ -99,8 +99,9 @@ def boot_order(tmp_path, order_line, **env):
     stub.write_text(STUB)
     stub.chmod(0o755)
     prog = "set -euo pipefail\nsay() { echo \"$*\" >&2; }\n" + fn + "set_boot_order_nvme_first\n"
-    e = {"PATH": f"{bindir}:/usr/bin:/bin", "LOG": str(tmp_path), "BOOTFS": str(bootfs),
-         "ORDER_LINE": order_line, **env}
+    prefix = env.pop("PATH_PREFIX", "")
+    e = {"PATH": f"{prefix + ':' if prefix else ''}{bindir}:/usr/bin:/bin", "LOG": str(tmp_path),
+         "BOOTFS": str(bootfs), "ORDER_LINE": order_line, **env}
     r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30, env=e)
     rec = dict(line.split()[1:3] for line in r.stdout.splitlines() if line.startswith("RECORD "))
     applied = tmp_path / "applied.conf"
@@ -162,7 +163,7 @@ def test_the_ssh_target_run_records_the_board_serial_and_nvme_model():
     assert '"serial[text]=$(field serial)"' in src
 
 
-def record_tail(tmp_path, op_exit):
+def record_tail(tmp_path, op_exit, out=None):
     """Run the script's record and 1Password tail (from `field()` to the end) with a stub `op`."""
     src = SCRIPT.read_text()
     (tmp_path / "tail.sh").write_text(src[src.index("field() {"):])
@@ -184,9 +185,10 @@ def record_tail(tmp_path, op_exit):
     driver = (
         "set -euo pipefail\n"
         'say() { echo "$*" >&2; }; die() { echo "DIE $*" >&2; exit 9; }\n'
-        f'REC="{tmp_path}/rec"; STAGE="{stage}"; OUT="{tmp_path}/out"; OP_VAULT=v; BASE_SHA256=x\n'
+        f'REC="{tmp_path}/rec"; STAGE="{stage}"; OUT="{out or tmp_path / 'out'}"; OP_VAULT=v; BASE_SHA256=x\n'
         f"trap 'rm -rf \"{stage}\"' EXIT\n"
         f'source "{tmp_path}/tail.sh"\n')
+    (tmp_path / "out").mkdir()
     r = subprocess.run(["bash", "-c", driver], capture_output=True, text=True, timeout=30,
                        env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
     record = (tmp_path / "out" / "rpi5-spare-aabbcc.env")
@@ -218,3 +220,55 @@ def test_wifi_values_are_escaped_in_the_netplan_yaml():
     fn = src[src.index("yq() {"):].split("\n", 1)[0]
     r = subprocess.run(["bash", "-c", fn + '\nyq \'a"b\\c\''], capture_output=True, text=True, timeout=10)
     assert r.stdout == '"a\\"b\\\\c"'
+
+
+def test_a_key_file_ssh_keygen_cannot_read_is_refused(tmp_path):
+    bad = tmp_path / "bad.pub"
+    bad.write_text("ssh-ed25519 not-a-key test\n")
+    args = [a if a != "KEYS" else str(bad) for a in BASE]
+    r = run(tmp_path, "--user", "spare_admin", *args, "/dev/loop-none")
+    assert r.returncode != 0
+    assert "no public key ssh-keygen can read" in r.stderr
+
+
+@pytest.mark.parametrize("ssid,psk", [("lab\nwifi", "goodpass1"), ("lab", "good\tpass")])
+def test_a_control_character_in_the_wifi_values_is_refused(tmp_path, ssid, psk):
+    pskf = tmp_path / "psk"
+    pskf.write_text(psk + "\n")
+    r = run(tmp_path, "--user", "spare_admin", *BASE, "--wifi-ssid", ssid, "--wifi-psk-file", str(pskf),
+            "/dev/loop-none")
+    assert r.returncode != 0
+    assert "holds a control character" in r.stderr
+
+
+def test_an_unwritable_record_directory_is_refused_before_the_build(tmp_path):
+    (tmp_path / "afile").write_text("")
+    r = run(tmp_path, "--user", "spare_admin", *BASE, "--yes", "--out", str(tmp_path / "afile" / "sub"),
+            "/dev/loop-none")
+    assert r.returncode != 0
+    assert "cannot write the record directory" in r.stderr
+
+
+def test_a_failed_record_write_keeps_the_stage_with_the_passphrase(tmp_path):
+    (tmp_path / "notadir").write_text("")
+    r, _ = record_tail(tmp_path, 0, out=tmp_path / "notadir")
+    assert r.returncode != 0
+    assert "the passphrase is kept in" in r.stderr
+    assert (tmp_path / "stage" / "words").read_text() == "Abc123XYZ\n"
+
+
+def test_a_failed_eeprom_config_edit_is_recorded_and_applies_nothing(tmp_path):
+    bindir = tmp_path / "bin2"
+    bindir.mkdir()
+    (bindir / "mktemp").write_text("#!/bin/sh\nexit 1\n")
+    (bindir / "mktemp").chmod(0o755)
+    r, rec, applied = boot_order(tmp_path, "BOOT_ORDER=0xf461\\n", PATH_PREFIX=str(bindir))
+    assert r.returncode == 0, r.stderr
+    assert rec["boot_order_set"] == "no"
+    assert applied is None
+
+
+def test_the_boot_partition_is_mounted_by_its_partuuid_never_the_shared_label():
+    src = SCRIPT.read_text()
+    assert 'blkid -p -s PART_ENTRY_UUID -o value "$p1"' in src
+    assert "s|^LABEL=system-boot[[:space:]]\\+/boot/firmware[[:space:]]|PARTUUID=$boot_uuid /boot/firmware |" in src

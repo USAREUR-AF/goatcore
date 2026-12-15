@@ -389,7 +389,7 @@ through an image file:
 
 | Part | What the board gets |
 |---|---|
-| Disk | p1: the Ubuntu 24.04.5 raspi image's boot partition. p2: LUKS2 (PBKDF2-SHA256, AES-XTS) holding the image's root, with a passphrase made for this board |
+| Disk | p1: the Ubuntu 24.04.5 raspi image's boot partition, mounted at `/boot/firmware` by its own PARTUUID (an SD card left in also carries the `system-boot` label). p2: LUKS2 (PBKDF2-SHA256, AES-XTS) holding the image's root, with a passphrase made for this board |
 | Unlock | cryptsetup and dropbear in the initramfs, on port 22; `ssh root@<pi>` then `cryptroot-unlock`. `/etc/crypttab` names the root (`rootfs /dev/nvme0n1p2 none luks,discard,initramfs`) |
 | Login | the `--user` login with the `--keys` keys, no password login; DHCP on Ethernet, an optional Wi-Fi link |
 | Agents | Tailscale installed (logged in at first boot when a tagged auth key is given), NetBird installed and not joined |

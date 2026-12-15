@@ -90,7 +90,7 @@ build_on_this_machine() {
         aarch64) ;;
         *) [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "not arm64 and no qemu-aarch64 binfmt: install qemu-user-static" ;;
     esac
-    local need=(curl xz sfdisk mkfs.ext4 cryptsetup rsync losetup ssh-keygen partx)
+    local need=(curl xz sfdisk mkfs.ext4 cryptsetup rsync losetup ssh-keygen partx blkid)
     local missing=() t
     for t in "${need[@]}"; do command -v "$t" >/dev/null || missing+=("$t"); done
     [ -f /etc/ssl/certs/ca-certificates.crt ] || missing+=(ca-certificates)
@@ -197,6 +197,13 @@ build_on_this_machine() {
     echo "$CRYPTTAB_LINE" > "$R/etc/crypttab"
     sed -i 's|^LABEL=writable[[:space:]].*|/dev/mapper/rootfs / ext4 defaults,discard 0 1|' "$R/etc/fstab"
     grep -q '^/dev/mapper/rootfs ' "$R/etc/fstab" || die "fstab root line was not rewritten"
+    # The copied boot partition keeps the image's system-boot label, as does the Ubuntu SD card:
+    # mount /boot/firmware by the NVMe boot partition's own PARTUUID, so an inserted card is never taken.
+    local boot_uuid
+    boot_uuid="$(blkid -p -s PART_ENTRY_UUID -o value "$p1")" && [ -n "$boot_uuid" ] || die "no PARTUUID on $p1"
+    sed -i "s|^LABEL=system-boot[[:space:]]\+/boot/firmware[[:space:]]|PARTUUID=$boot_uuid /boot/firmware |" "$R/etc/fstab"
+    grep -qE "^PARTUUID=${boot_uuid}[[:space:]]+/boot/firmware[[:space:]]" "$R/etc/fstab" \
+        || die "fstab /boot/firmware line was not rewritten to PARTUUID=$boot_uuid"
     local C="$R/boot/firmware/cmdline.txt" w
     sed -i -e 's|root=LABEL=writable|root=/dev/mapper/rootfs|' -e 's| splash||' -e 's| quiet||' "$C"
     # fips=1 only asks; the raspi kernel has no CONFIG_CRYPTO_FIPS, so it does not put the kernel in FIPS mode.
@@ -318,13 +325,22 @@ set_boot_order_nvme_first() {
     fi
     echo "RECORD boot_order_before $cur"
     if [ "$cur" = "$want" ]; then echo "RECORD boot_order_set already"; return 0; fi
-    conf="$(mktemp)"
+    if ! conf="$(mktemp)"; then
+        say "warning: mktemp failed; set BOOT_ORDER=$want on the board by hand"
+        echo "RECORD boot_order_set no"; return 0
+    fi
     if ! rpi-eeprom-config > "$conf" 2>/dev/null; then
         say "warning: could not read the EEPROM config to change it; set BOOT_ORDER=$want on the board by hand"
         rm -f "$conf"; echo "RECORD boot_order_set no"; return 0
     fi
-    sed -i "s/^BOOT_ORDER=.*/BOOT_ORDER=$want/" "$conf"
-    grep -q '^BOOT_ORDER=' "$conf" || echo "BOOT_ORDER=$want" >> "$conf"
+    # Each edit is checked, and the result must hold exactly one BOOT_ORDER line, the wanted one:
+    # an old config is never applied as if it were the new one.
+    if ! { sed -i "s/^BOOT_ORDER=.*/BOOT_ORDER=$want/" "$conf" \
+           && { grep -q '^BOOT_ORDER=' "$conf" || echo "BOOT_ORDER=$want" >> "$conf"; } \
+           && [ "$(grep '^BOOT_ORDER=' "$conf")" = "BOOT_ORDER=$want" ]; }; then
+        say "warning: could not edit the EEPROM config; set BOOT_ORDER=$want on the board by hand"
+        rm -f "$conf"; echo "RECORD boot_order_set no"; return 0
+    fi
     if ! out="$(rpi-eeprom-config --apply "$conf" 2>&1)"; then
         say "warning: rpi-eeprom-config --apply failed: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
         rm -f "$conf"; echo "RECORD boot_order_set no"; return 0
@@ -366,9 +382,13 @@ echo "$LOGIN_USER" | grep -qE '^[a-z_][a-z0-9_-]{0,31}$' || die "--user '$LOGIN_
 [ -n "$KEYS" ] && [ -s "$KEYS" ] || die "--keys FILE is required"
 grep -qE '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) ' "$KEYS" || die "$KEYS holds no SSH public key line"
 grep -q 'PRIVATE KEY' "$KEYS" && die "$KEYS holds a private key"
+ssh-keygen -l -f "$KEYS" >/dev/null 2>&1 || die "$KEYS holds no public key ssh-keygen can read"
 [ -n "$NB_VERSION" ] || die "--netbird-version is required"
 if [ -n "$WIFI_SSID$WIFI_PSK_FILE" ]; then
     [ -n "$WIFI_SSID" ] && [ -s "$WIFI_PSK_FILE" ] || die "--wifi-ssid and --wifi-psk-file go together"
+    # netplan's YAML quoting escapes \ and "; a control character (a newline included) is refused here.
+    [[ "$WIFI_SSID" == *[[:cntrl:]]* ]] && die "--wifi-ssid holds a control character"
+    [[ "$(cat "$WIFI_PSK_FILE")" == *[[:cntrl:]]* ]] && die "$WIFI_PSK_FILE holds a control character"
 fi
 if [ -n "$TS_KEY_FILE" ]; then
     [ -s "$TS_KEY_FILE" ] || die "$TS_KEY_FILE is empty"
@@ -388,6 +408,12 @@ if [ "$YES" -ne 1 ]; then
     where="$TARGET"; [ "$REMOTE" -eq 1 ] && where="$REMOTE_DEV on $TARGET"
     printf 'Erase %s and write a spare Pi there? Type yes: ' "$where" >&2
     read -r answer; [ "$answer" = yes ] || die "not confirmed"
+fi
+
+# The record directory is made and tested before anything is erased: the record is the
+# passphrase's first home.
+if ! { mkdir -p "$OUT" && chmod 700 "$OUT" && : > "$OUT/.write-test" && rm -f "$OUT/.write-test"; }; then
+    die "cannot write the record directory $OUT (--out)"
 fi
 
 STAGE="$(mktemp -d)"; chmod 700 "$STAGE"
@@ -443,11 +469,13 @@ write_record() {   # $1 = 1: the file holds the passphrase
         for f in ssh_host_ed25519 ssh_host_ecdsa dropbear_ed25519 luks_uuid kernel serial nvme_model boot_order_before boot_order_set; do echo "$f=$(field "$f")"; done
         echo "base_image_xz_sha256=$BASE_SHA256"
         if [ "$1" = 1 ]; then echo "luks_passphrase=$(cat "$STAGE/words")"; fi
-      } > "$tmp" )
-    mv -f "$tmp" "$OUT/$TITLE.env"
+      } > "$tmp" ) || return 1
+    mv -f "$tmp" "$OUT/$TITLE.env" || return 1
 }
-mkdir -p "$OUT"; chmod 700 "$OUT"
-write_record 1
+if ! write_record 1; then
+    trap - EXIT   # keep $STAGE: it holds the only copy of the passphrase
+    die "could not write $OUT/$TITLE.env; the passphrase is kept in $STAGE/words (0700): store it, then delete $STAGE"
+fi
 OP_FAILED=0
 if [ -n "$OP_VAULT" ]; then
     say "1Password: item $TITLE in vault $OP_VAULT"
