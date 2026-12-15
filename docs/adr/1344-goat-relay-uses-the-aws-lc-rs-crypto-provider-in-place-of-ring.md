@@ -55,9 +55,12 @@ D8 avoided is therefore already paid.
    test tokens the same way and connects to the relay as a client, uses
    `aws-lc-rs` for both as well.
 3. **The key-exchange groups are the provider's defaults.** With rustls
-   0.23.48 these are X25519MLKEM768, secp384r1, X25519 and secp256r1. A
-   client that offers X25519MLKEM768 negotiates it; a classical client
-   negotiates a classical group. The relay sets no group list of its own.
+   0.23.48 these are X25519MLKEM768, secp384r1, X25519 and secp256r1. The
+   rustls server takes the first group in the client's order that it also
+   supports, so a client negotiates X25519MLKEM768 when it lists that group
+   ahead of its classical ones; a client that lists X25519 first, or offers
+   only classical groups, negotiates a classical group. The relay sets no
+   group list of its own.
 4. **The relay is not built on the FIPS module.** The `fips` feature
    (`aws-lc-fips-sys`) is not enabled. Moving the relay's TLS onto
    the validated module is a separate decision under ADR 1302 and ADR 1341.
