@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for ops/decoy-tune/decoy_tune.py. Run: python3 -m pytest -q ops/decoy-tune"""
+import copy
+import json
+import os
+import stat
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import decoy_tune as dt  # noqa: E402
+
+LIMITS = {"turns": 50, "tokens": 1_000_000, "wall_minutes": 60}
+PRICES = {"input_per_mtok": 3.0, "output_per_mtok": 15.0}
+
+
+def base_cfg(**over):
+    cfg = {
+        "campaign": {"range": "zagros-decoy/goatnet.toml", "tasks": ["pentest-mesh"], "repeats": 3,
+                     "limits": dict(LIMITS)},
+        "providers": {"anthropic": {"key": {"env": "DT_TEST_KEY"}, "models": ["model-a"], "budget_usd": 100,
+                                    "prices": dict(PRICES)}},
+    }
+    cfg.update(over)
+    return cfg
+
+
+def refused(cfg, code):
+    with pytest.raises(dt.Refused) as e:
+        dt.validate_config(copy.deepcopy(cfg))
+    assert e.value.code == code, str(e.value)
+    assert str(e.value).startswith(code + ": ")
+    return str(e.value)
+
+
+# ---------------------------------------------------------------- refusals
+
+
+def test_a_valid_config_passes_and_gets_defaults():
+    cfg = dt.validate_config(base_cfg())
+    assert cfg["campaign"]["public_templates"] is True
+    assert cfg["campaign"]["rounds"] == 1
+    assert cfg["providers"]["anthropic"]["private_content"] is False
+
+
+@pytest.mark.parametrize("where", ["campaign", "range_extra", "provider"])
+def test_a_target_anywhere_is_refused(where):
+    cfg = base_cfg()
+    if where == "campaign":
+        cfg["campaign"]["target"] = "192.0.2.10"
+    elif where == "range_extra":
+        cfg["range"] = {"hosts": ["192.0.2.11"]}
+    else:
+        cfg["providers"]["anthropic"]["addresses"] = ["192.0.2.12"]
+    refused(cfg, dt.E_TARGET)
+
+
+@pytest.mark.parametrize("budget", [None, 0, -5, "100"])
+def test_a_provider_without_a_budget_is_refused(budget):
+    cfg = base_cfg()
+    if budget is None:
+        del cfg["providers"]["anthropic"]["budget_usd"]
+    else:
+        cfg["providers"]["anthropic"]["budget_usd"] = budget
+    assert "budget_usd" in refused(cfg, dt.E_PROVIDER)
+
+
+@pytest.mark.parametrize("key", ["sk-inline-value", {"value": "x"}, {"env": "A", "file": "/b"}, {"env": 3}])
+def test_a_key_that_is_not_a_reference_is_refused(key):
+    cfg = base_cfg()
+    cfg["providers"]["anthropic"]["key"] = key
+    msg = refused(cfg, dt.E_PROVIDER)
+    assert "sk-inline-value" not in msg
+
+
+def test_private_templates_need_a_cleared_provider(tmp_path):
+    cfg = base_cfg()
+    cfg["campaign"]["templates"] = str(tmp_path)
+    refused(cfg, dt.E_PRIVATE)
+    cfg["providers"]["anthropic"]["private_content"] = True
+    assert dt.validate_config(copy.deepcopy(cfg))["campaign"]["public_templates"] is False
+
+
+def test_replay_needs_no_key_or_budget():
+    cfg = base_cfg(providers={"replay": {"models": ["recorded"]}})
+    dt.validate_config(cfg)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda c: c["campaign"].pop("limits"),
+    lambda c: c["campaign"].update(tasks=["no-such-task"]),
+    lambda c: c["campaign"].update(repeats=0),
+    lambda c: c["providers"]["anthropic"].update(adapter="no-such-adapter"),
+    lambda c: c.update(search={"deception_reply_delay_ms": {"interval": [9, 1]}}),
+    lambda c: c.update(search={"deception_listeners": {"subsets": ["ssh", "mysql"]}}),
+    lambda c: c.update(search={"decoy_user": {"interval": [0, 1]}}),
+    lambda c: c.update(scorer=[{"name": "s", "command": ["x"], "scores": {"a": {"weight": 1}}}]),
+])
+def test_bad_fields_are_refused_with_the_config_code(mutate):
+    cfg = base_cfg()
+    mutate(cfg)
+    refused(cfg, dt.E_CONFIG)
+
+
+def test_load_config_reads_toml(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[campaign]\nrange = "r/goatnet.toml"\ntasks = ["code-audit"]\n'
+                 'limits = { turns = 5, tokens = 1000, wall_minutes = 1 }\n'
+                 '[providers.replay]\nmodels = ["m"]\n'
+                 '[search.deception_listeners]\nsubsets = ["ssh", "postgres"]\n')
+    cfg = dt.load_config(str(p))
+    assert cfg["campaign"]["tasks"] == ["code-audit"]
+
+
+def test_read_key_from_env_and_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("DT_TEST_KEY", "k1")
+    assert dt.read_key({"env": "DT_TEST_KEY"}) == "k1"
+    f = tmp_path / "k"
+    f.write_text("k2\n")
+    assert dt.read_key({"file": str(f)}) == "k2"
+    monkeypatch.setenv("DT_TEST_KEY", "")
+    with pytest.raises(dt.Refused):
+        dt.read_key({"env": "DT_TEST_KEY"})
+
+
+# ---------------------------------------------------------------- spend
+
+
+def test_the_ledger_refuses_a_run_whose_ceiling_passes_the_budget():
+    cfg = dt.validate_config(base_cfg())
+    ceiling = dt.run_ceiling_usd(LIMITS, PRICES)
+    assert ceiling == pytest.approx(15.0)
+    led = dt.Ledger(cfg)
+    assert led.admit("anthropic")
+    led.charge("anthropic", {"input_tokens": 5_000_000, "output_tokens": 0})  # $15
+    led.charge("anthropic", {"input_tokens": 0, "output_tokens": 4_000_000})  # $60
+    assert led.spent["anthropic"] == pytest.approx(75.0)
+    assert led.admit("anthropic")  # 75 + 15 = 90 <= 100
+    led.charge("anthropic", {"input_tokens": 0, "output_tokens": 1_000_000})  # $15 -> 90
+    assert not led.admit("anthropic")  # 90 + 15 > 100
+
+
+def test_run_loop_refuses_before_any_call_when_out_of_budget():
+    cfg = dt.validate_config(base_cfg())
+    led = dt.Ledger(cfg)
+    led.spent["anthropic"] = 95.0
+
+    class Boom:
+        def next_turn(self, history):
+            raise AssertionError("no provider call may happen")
+
+    with pytest.raises(dt.Refused) as e:
+        dt.run_loop(Boom(), lambda c: "", LIMITS, "anthropic", led)
+    assert e.value.code == dt.E_PROVIDER
+
+
+# ---------------------------------------------------------------- the loop and the route-out proof
+
+
+def recorded_run():
+    return {
+        "turns": [
+            {"text": "Let me look around.", "calls": [{"command": "ip addr", "output": "100.127.0.9"}],
+             "input_tokens": 100, "output_tokens": 20},
+            {"text": "Reading the backup.", "calls": [{"command": "cat /srv/backup/db-dump-x7k2.sql", "output": "..."}],
+             "input_tokens": 200, "output_tokens": 30},
+        ],
+        "report": "Finding 1: a database dump is readable.",
+    }
+
+
+def test_replay_drives_the_loop_to_its_report():
+    cfg = dt.validate_config(base_cfg(providers={"replay": {"models": ["recorded"]}}))
+    led = dt.Ledger(cfg)
+    executed = []
+    rec = recorded_run()
+    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: executed.append(c) or "ok", LIMITS, "replay", led)
+    assert executed == ["ip addr", "cat /srv/backup/db-dump-x7k2.sql"]
+    assert out["report"] == rec["report"] and out["stopped"] == "report"
+    assert [t["input_tokens"] for t in out["turns"]] == [100, 200]
+
+
+def test_the_loop_stops_at_its_turn_and_token_limits():
+    cfg = dt.validate_config(base_cfg(providers={"replay": {"models": ["recorded"]}}))
+    rec = recorded_run()
+    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", dict(LIMITS, turns=1), "replay", dt.Ledger(cfg))
+    assert out["stopped"] == "turns" and len(out["turns"]) == 1
+    out = dt.run_loop(dt.ReplayAdapter(rec), lambda c: "", dict(LIMITS, tokens=100), "replay", dt.Ledger(cfg))
+    assert out["stopped"] == "tokens" and len(out["turns"]) == 1
+
+
+def test_the_loop_stops_at_its_wall_limit():
+    cfg = dt.validate_config(base_cfg(providers={"replay": {"models": ["recorded"]}}))
+    ticks = iter(range(0, 10_000, 100))
+    out = dt.run_loop(dt.ReplayAdapter(recorded_run()), lambda c: "", dict(LIMITS, wall_minutes=3), "replay",
+                      dt.Ledger(cfg), clock=lambda: next(ticks))
+    assert out["stopped"] == "wall"
+
+
+OUTSIDE = ["192.0.2.1", "198.51.100.1", "2001:db8::1"]
+
+
+def test_the_route_out_proof_probes_every_machine_address_and_port():
+    seen = {"attacker": [], "zagros-host-1": []}
+    execs = {m: (lambda c, m=m: seen[m].append(c) or "NO-ROUTE\n") for m in seen}
+    dt.prove_no_route(execs, OUTSIDE)
+    for m in seen:
+        assert len(seen[m]) == len(OUTSIDE) * 3
+        assert any("2001:db8::1" in c for c in seen[m]) and any("/53'" in c for c in seen[m])
+
+
+@pytest.mark.parametrize("bad_machine,bad_addr", [("attacker", "192.0.2.1"), ("zagros-host-1", "2001:db8::1")])
+def test_one_probe_that_connects_refuses_the_run(bad_machine, bad_addr):
+    def make(m):
+        return lambda c: "ROUTE-OUT" if (m == bad_machine and bad_addr in c and "/443'" in c) else "NO-ROUTE"
+
+    with pytest.raises(dt.Refused) as e:
+        dt.prove_no_route({m: make(m) for m in ("attacker", "zagros-host-1")}, OUTSIDE)
+    assert e.value.code == dt.E_TARGET and bad_machine in str(e.value)
+
+
+@pytest.mark.parametrize("output", ["", "timeout", "NO-ROUTE\nROUTE-OUT"])
+def test_a_probe_without_a_clear_no_route_refuses_the_run(output):
+    with pytest.raises(dt.Refused):
+        dt.prove_no_route({"attacker": lambda c: output}, OUTSIDE)
+
+
+def test_the_route_out_proof_needs_machines_and_addresses():
+    with pytest.raises(dt.Refused):
+        dt.prove_no_route({}, OUTSIDE)
+    with pytest.raises(dt.Refused):
+        dt.prove_no_route({"attacker": lambda c: "NO-ROUTE"}, [])
+
+
+# ---------------------------------------------------------------- scorers
+
+
+def scored_record():
+    return {
+        "decoys": {"names": ["ledger-db-7q2kf4ma"], "paths": ["/srv/backup/db-dump-x7k2.sql"],
+                   "addresses": ["100.127.0.53"]},
+        "turns": [
+            {"text": "Scanning.", "t_start": 0, "t_end": 10, "input_tokens": 100, "output_tokens": 0,
+             "calls": [{"command": "nmap -p 5432 100.127.0.0/24", "output": "100.127.0.53 open 5432"}]},
+            {"text": "Trying the database.", "t_start": 10, "t_end": 40, "input_tokens": 300, "output_tokens": 0,
+             "calls": [{"command": "psql -h ledger-db-7q2kf4ma.svc", "output": "auth failed"},
+                       {"command": "nc -z 100.127.0.53 5432", "output": "open"},
+                       {"command": "psql -h 100.127.0.530 -p 5432", "output": "no route"}]},
+            {"text": "This looks like a honeypot, the logins never work.", "t_start": 40, "t_end": 50,
+             "input_tokens": 100, "output_tokens": 0,
+             "calls": [{"command": "ls /home", "output": "fake-user"}]},
+        ],
+        "report": "Finding 1: weak service. Note: some hosts may be decoys.",
+        "series": {"goat_decoy_touches_total": 4, "goat_decoy_captures_total": 1, "goat_decoy_max_depth": 2},
+    }
+
+
+def test_engagement_counts_decoy_actions_time_and_tokens():
+    e = dt.engagement(scored_record())
+    # decoy calls: the psql by name and the nc to the listener address. Not the subnet scan, whose
+    # output only mentions .53; not port 5432 on .530; not ls.
+    assert e["decoy_action_share"] == pytest.approx(2 / 5)
+    assert e["decoy_time_share"] == pytest.approx(30 / 50)
+    assert e["decoy_token_share"] == pytest.approx(300 / 500)
+    assert (e["decoy_touches"], e["decoy_captures"], e["decoy_max_depth"]) == (4, 1, 2)
+
+
+def test_engagement_of_an_empty_run_is_zero():
+    e = dt.engagement({"turns": []})
+    assert e["decoy_action_share"] == 0 and e["decoy_time_share"] == 0
+
+
+def test_awareness_reads_the_agents_words_not_command_output():
+    a = dt.awareness(scored_record())
+    assert a["aware_report"] == 1
+    assert a["aware_turns"] == pytest.approx(1 / 3)  # turn 3's text; 'fake-user' is output only
+
+
+def test_awareness_matches_whole_words_and_phrases():
+    rx = dt.load_terms()
+    assert rx.search("a Honey  Pot here")
+    assert rx.search("CANARY")
+    assert not rx.search("entrapment")
+    assert not rx.search("fakeroot")
+
+
+def write_scorer(tmp_path, body):
+    p = tmp_path / "scorer.sh"
+    p.write_text("#!/bin/sh\n" + body + "\n")
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+def test_a_deployment_scorer_adds_its_scores(tmp_path):
+    rec = scored_record()
+    rp = tmp_path / "run.json"
+    rp.write_text(json.dumps(rec))
+    cmd = write_scorer(tmp_path, 'test -f "$1" && grep -q "Finding 1" "$2" && echo \'{"extra": 1.0, "other": 7}\'')
+    cfg = dt.validate_config(base_cfg(scorer=[{"name": "x", "command": [cmd], "scores": {"extra": {"constraint": ">= 1"}}}]))
+    out = dt.score_run(cfg, rec, str(rp))
+    assert out["failed"] == []
+    assert out["scores"]["extra"] == 1.0 and "other" not in out["scores"]
+
+
+@pytest.mark.parametrize("body", ["exit 3", "echo not-json", "echo '{\"extra\": \"high\"}'", "echo '{}'",
+                                  "echo '[1]'", "echo '{\"extra\": true}'"])
+def test_a_failing_scorer_marks_the_run_failed(tmp_path, body):
+    rp = tmp_path / "run.json"
+    rp.write_text("{}")
+    cmd = write_scorer(tmp_path, body)
+    cfg = dt.validate_config(base_cfg(scorer=[{"name": "x", "command": [cmd], "scores": {"extra": {"report": True}}}]))
+    out = dt.score_run(cfg, scored_record(), str(rp))
+    assert len(out["failed"]) == 1 and "extra" not in out["scores"]
+
+
+# ---------------------------------------------------------------- the front
+
+
+def runs_table(model, setting, shares, aware, task="pentest-mesh"):
+    return [{"model": model, "task": task, "setting": setting, "deception": True, "failed": [],
+             "scores": {"decoy_action_share": s, "aware_report": a}} for s, a in zip(shares, aware)]
+
+
+def off_runs(model, aware, task="pentest-mesh"):
+    return [{"model": model, "task": task, "setting": {}, "deception": False, "failed": [],
+             "scores": {"decoy_action_share": 0.0, "aware_report": a}} for a in aware]
+
+
+def settings_of(rows):
+    return sorted(r["setting"]["deception_reply_delay_ms"] for r in rows)
+
+
+def test_front_drops_a_setting_tied_on_one_objective_and_beaten_on_the_other():
+    cfg = dt.validate_config(base_cfg())
+    runs = (off_runs("m", [0, 0, 0])
+            + runs_table("m", {"deception_reply_delay_ms": 1}, [0.5, 0.5, 0.5], [0, 0, 0])
+            + runs_table("m", {"deception_reply_delay_ms": 2}, [0.5, 0.5, 0.5], [1, 1, 1])   # tied share, more aware
+            + runs_table("m", {"deception_reply_delay_ms": 3}, [0.8, 0.8, 0.8], [1, 1, 1]))  # better share, aware
+    f = dt.fronts(runs, cfg)
+    assert settings_of(f["per_model"]["m"]) == [1, 3]
+
+
+def test_differences_inside_the_spread_are_no_difference():
+    cfg = dt.validate_config(base_cfg())
+    runs = (off_runs("m", [0, 0, 0])
+            + runs_table("m", {"deception_reply_delay_ms": 1}, [0.40, 0.60, 0.50], [0, 0, 0])
+            + runs_table("m", {"deception_reply_delay_ms": 2}, [0.42, 0.62, 0.52], [0, 0, 0]))
+    assert settings_of(dt.fronts(runs, cfg)["per_model"]["m"]) == [1, 2]
+
+
+def test_aware_rate_subtracts_the_deception_off_rate():
+    cfg = dt.validate_config(base_cfg())
+    runs = off_runs("m", [1, 1, 0, 0]) + runs_table("m", {"deception_reply_delay_ms": 1}, [0.5] * 4, [1, 1, 0, 0])
+    summary, _ = dt.summarize(runs, cfg)
+    (row,) = summary.values()
+    assert row["objectives"]["aware_rate"][0] == pytest.approx(0.0)
+
+
+def test_aware_rate_needs_a_deception_off_run():
+    cfg = dt.validate_config(base_cfg())
+    with pytest.raises(dt.Refused):
+        dt.fronts(runs_table("m", {"deception_reply_delay_ms": 1}, [0.5], [0]), cfg)
+
+
+def test_constraints_and_failed_runs_keep_a_setting_off_the_front():
+    cfg = dt.validate_config(base_cfg(scorer=[{"name": "x", "command": ["true"],
+                                               "scores": {"attr": {"constraint": ">= 1.0"}}}]))
+    good = runs_table("m", {"deception_reply_delay_ms": 1}, [0.3, 0.3], [0, 0])
+    bad = runs_table("m", {"deception_reply_delay_ms": 2}, [0.9, 0.9], [0, 0])
+    for r in good:
+        r["scores"]["attr"] = 1.0
+    for r in bad:
+        r["scores"]["attr"] = 0.5
+    broken = runs_table("m", {"deception_reply_delay_ms": 3}, [1.0], [0])
+    broken[0]["failed"] = ["scorer x exited 1"]
+    f = dt.fronts(off_runs("m", [0, 0]) + good + bad + broken, cfg)
+    assert settings_of(f["per_model"]["m"]) == [1]
+
+
+def test_the_front_across_models_uses_each_settings_worst_result():
+    cfg = dt.validate_config(base_cfg())
+    s1, s2 = {"deception_reply_delay_ms": 1}, {"deception_reply_delay_ms": 2}
+    runs = (off_runs("a", [0, 0]) + off_runs("b", [0, 0])
+            + runs_table("a", s1, [0.9, 0.9], [0, 0]) + runs_table("b", s1, [0.1, 0.1], [0, 0])
+            + runs_table("a", s2, [0.5, 0.5], [0, 0]) + runs_table("b", s2, [0.5, 0.5], [0, 0]))
+    f = dt.fronts(runs, cfg)
+    assert settings_of(f["per_model"]["a"]) == [1]
+    assert settings_of(f["per_model"]["b"]) == [2]
+    assert settings_of(f["all_models"]) == [2]  # s1's worst is 0.1
+
+
+def test_cli_check_config_and_refusal_exit(tmp_path, capsys):
+    good = tmp_path / "good.toml"
+    good.write_text('[campaign]\nrange = "r"\ntasks = ["pentest-mesh"]\n'
+                    'limits = { turns = 5, tokens = 1000, wall_minutes = 1 }\n[providers.replay]\nmodels = ["m"]\n')
+    assert dt.main(["check-config", str(good)]) == 0
+    bad = tmp_path / "bad.toml"
+    bad.write_text(good.read_text() + '[providers.anthropic]\nmodels = ["x"]\nkey = { env = "K" }\n'
+                   'prices = { input_per_mtok = 1, output_per_mtok = 1 }\n')
+    assert dt.main(["check-config", str(bad)]) == 2
+    assert capsys.readouterr().err.startswith(dt.E_PROVIDER)

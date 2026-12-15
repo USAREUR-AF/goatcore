@@ -1,0 +1,13 @@
+code: X-DECOYTUNE-002
+tool: decoy_tune.py
+title: the tuning harness refused a target, or a range machine reached outside the range
+what: "The harness attacks only the range it builds and removes (ADR 1342 decision 1). Either the campaign file names something to attack (a target, an address or a list of hosts), or a machine of the range connected to an address outside it during the route-out proof. No provider was called."
+causes:
+  - "the campaign file has a target, address, addresses or hosts field"
+  - "the range's network forwards to the outside: the isolated network or the host's forward-drop rule is missing"
+fixes:
+  - "remove the field the message names; the range is described by campaign.range alone"
+  - "rebuild the range on an isolated network and check the host's forward-drop rule before the next campaign"
+read: docs/design/deception-tuning-harness.md
+matches:
+  - "X-DECOYTUNE-002"

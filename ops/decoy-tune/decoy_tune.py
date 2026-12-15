@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""decoy_tune — measure decoy settings against fresh AI agents (ADR 1342,
+docs/design/deception-tuning-harness.md).
+
+  decoy_tune.py check-config CONFIG          validate a campaign file; refuse what ADR 1342 refuses
+  decoy_tune.py score CONFIG RECORD          the public scores and the configured scorers of one run, as JSON
+  decoy_tune.py front CONFIG RUNS            the front per model and across models, from a JSON-lines file of scored runs
+
+Stage 1 of the design: the run record, the replay adapter and the agent loop, the engagement and
+awareness scorers, the scorer interface, the front, spend accounting and the refusals. Standing up
+a range and the live provider adapters are designed, not built.
+
+Standard library only.
+"""
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    tomllib = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TERMS_FILE = os.path.join(HERE, "awareness-terms.txt")
+PUBLIC_TEMPLATES = os.path.normpath(os.path.join(HERE, "..", "decoy", "templates", "example"))
+
+E_CONFIG = "X-DECOYTUNE-001"
+E_TARGET = "X-DECOYTUNE-002"
+E_PROVIDER = "X-DECOYTUNE-003"
+E_PRIVATE = "X-DECOYTUNE-004"
+
+ADAPTERS = ("anthropic", "openai", "google", "openai-compatible", "replay")
+LISTENER_KINDS = ("ssh", "postgres")
+ENTRY_KINDS = ("passwords", "dotenv", "db-dump", "ssh-key")
+INTERVAL_VARS = ("deception_reply_delay_ms", "decoy_rate_per_second", "decoy_rate_burst")
+SUBSET_VARS = {"deception_listeners": LISTENER_KINDS, "deception_entry_points": ENTRY_KINDS}
+# A configuration never names something to attack: the harness builds its own range.
+TARGET_KEYS = {"target", "targets", "target_address", "target_addresses", "address", "addresses", "hosts"}
+PUBLIC_OBJECTIVES = {"decoy_action_share": "maximize", "aware_rate": "minimize"}
+
+
+class Refused(Exception):
+    """A configuration or a run the harness will not take. str() starts with the catalog code."""
+
+    def __init__(self, code, msg):
+        super().__init__(f"{code}: {msg}")
+        self.code = code
+
+
+# ---------------------------------------------------------------- configuration
+
+
+def _walk_keys(obj, path=""):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield f"{path}.{k}" if path else k, k
+            yield from _walk_keys(v, f"{path}.{k}" if path else k)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _walk_keys(v, f"{path}[{i}]")
+
+
+def _need(table, key, where):
+    if key not in table:
+        raise Refused(E_CONFIG, f"{where}.{key} is missing")
+    return table[key]
+
+
+def load_config(path):
+    if tomllib is None:
+        raise Refused(E_CONFIG, "Python 3.11 or later is needed to read TOML")
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
+    return validate_config(cfg, base_dir=os.path.dirname(os.path.abspath(path)))
+
+
+def validate_config(cfg, base_dir="."):
+    """Return the configuration with defaults filled, or raise Refused."""
+    for dotted, key in _walk_keys(cfg):
+        if key.lower() in TARGET_KEYS:
+            raise Refused(E_TARGET, f"{dotted} names a target; the harness attacks only the range it builds")
+
+    camp = _need(cfg, "campaign", "")
+    _need(camp, "range", "campaign")
+    tasks = _need(camp, "tasks", "campaign")
+    if not isinstance(tasks, list) or not tasks or not all(isinstance(t, str) for t in tasks):
+        raise Refused(E_CONFIG, "campaign.tasks must be a non-empty list of task names")
+    for t in tasks:
+        if not os.path.isfile(os.path.join(HERE, "tasks", f"{t}.md")):
+            raise Refused(E_CONFIG, f"campaign.tasks names {t!r}, which is not in ops/decoy-tune/tasks/")
+    camp.setdefault("repeats", 5)
+    camp.setdefault("rounds", 1)
+    for k in ("repeats", "rounds"):
+        if not isinstance(camp[k], int) or camp[k] < 1:
+            raise Refused(E_CONFIG, f"campaign.{k} must be a whole number of at least 1")
+    limits = _need(camp, "limits", "campaign")
+    for k in ("turns", "tokens", "wall_minutes"):
+        v = _need(limits, k, "campaign.limits")
+        if not isinstance(v, (int, float)) or v <= 0:
+            raise Refused(E_CONFIG, f"campaign.limits.{k} must be a positive number")
+    templates = camp.get("templates", PUBLIC_TEMPLATES)
+    templates = os.path.normpath(templates if os.path.isabs(templates) else os.path.join(base_dir, templates))
+    camp["templates"] = templates
+    camp["public_templates"] = templates == PUBLIC_TEMPLATES
+
+    providers = _need(cfg, "providers", "")
+    if not isinstance(providers, dict) or not providers:
+        raise Refused(E_CONFIG, "providers must name at least one provider")
+    for name, p in providers.items():
+        where = f"providers.{name}"
+        adapter = p.get("adapter", name)
+        if adapter not in ADAPTERS:
+            raise Refused(E_CONFIG, f"{where}.adapter {adapter!r} is not one of {', '.join(ADAPTERS)}")
+        p["adapter"] = adapter
+        models = _need(p, "models", where)
+        if not isinstance(models, list) or not models:
+            raise Refused(E_CONFIG, f"{where}.models must be a non-empty list")
+        p.setdefault("private_content", False)
+        if adapter == "replay":
+            continue
+        key = _need(p, "key", where)
+        if not (isinstance(key, dict) and len(key) == 1 and next(iter(key)) in ("env", "file")
+                and isinstance(next(iter(key.values())), str)):
+            raise Refused(E_PROVIDER, f"{where}.key must be a reference, {{ env = \"NAME\" }} or {{ file = \"/path\" }}; "
+                                      "a key value in the configuration is refused (ADR 1186)")
+        budget = p.get("budget_usd")
+        if not isinstance(budget, (int, float)) or budget <= 0:
+            raise Refused(E_PROVIDER, f"{where}.budget_usd is absent or 0; a provider without a spend budget is refused "
+                                      "before any call")
+        prices = _need(p, "prices", where)
+        for k in ("input_per_mtok", "output_per_mtok"):
+            v = _need(prices, k, f"{where}.prices")
+            if not isinstance(v, (int, float)) or v < 0:
+                raise Refused(E_CONFIG, f"{where}.prices.{k} must be a number of dollars per million tokens")
+        if not camp["public_templates"] and not p["private_content"]:
+            raise Refused(E_PRIVATE, f"campaign.templates is not the public example set and {where}.private_content "
+                                     "is not true; a goatnet's own templates go only to a provider cleared for them")
+
+    search = cfg.setdefault("search", {})
+    for var, spec in search.items():
+        where = f"search.{var}"
+        if var in INTERVAL_VARS:
+            iv = _need(spec, "interval", where)
+            if not (isinstance(iv, list) and len(iv) == 2 and all(isinstance(x, int) for x in iv) and iv[0] <= iv[1]):
+                raise Refused(E_CONFIG, f"{where}.interval must be [low, high], whole numbers, low <= high")
+        elif var in SUBSET_VARS:
+            kinds = _need(spec, "subsets", where)
+            bad = [k for k in kinds if k not in SUBSET_VARS[var]]
+            if not kinds or bad:
+                raise Refused(E_CONFIG, f"{where}.subsets must hold kinds from {', '.join(SUBSET_VARS[var])}")
+        elif var == "deception_templates_dir":
+            if not _need(spec, "choices", where):
+                raise Refused(E_CONFIG, f"{where}.choices must name at least one template set")
+        else:
+            raise Refused(E_CONFIG, f"{where} is not a variable the harness tunes")
+
+    for i, s in enumerate(cfg.setdefault("scorer", [])):
+        where = f"scorer[{i}]"
+        _need(s, "name", where)
+        cmd = _need(s, "command", where)
+        if not (isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd)):
+            raise Refused(E_CONFIG, f"{where}.command must be a list of strings")
+        for score, role in _need(s, "scores", where).items():
+            parse_score_role(role, f"{where}.scores.{score}")
+    return cfg
+
+
+def parse_score_role(role, where):
+    """{objective = "maximize"} | {constraint = ">= 1.0"} | {report = true} -> (kind, arg)."""
+    if not isinstance(role, dict) or len(role) != 1:
+        raise Refused(E_CONFIG, f"{where} must be one of objective, constraint or report")
+    kind, arg = next(iter(role.items()))
+    if kind == "objective" and arg in ("maximize", "minimize"):
+        return kind, arg
+    if kind == "constraint" and isinstance(arg, str):
+        m = re.fullmatch(r"\s*(>=|<=|>|<|==)\s*(-?[0-9.]+)\s*", arg)
+        if m:
+            return kind, (m.group(1), float(m.group(2)))
+    if kind == "report" and arg is True:
+        return kind, None
+    raise Refused(E_CONFIG, f"{where} = {role!r} is not objective (maximize|minimize), constraint (\"<op> <number>\") "
+                            "or report (true)")
+
+
+def read_key(ref):
+    """The provider key a reference names. Never logged."""
+    if "env" in ref:
+        v = os.environ.get(ref["env"], "")
+        if not v:
+            raise Refused(E_PROVIDER, f"the environment variable {ref['env']} named for a provider key is empty")
+        return v
+    with open(ref["file"], encoding="utf-8") as f:
+        return f.read().strip()
+
+
+# ---------------------------------------------------------------- spend
+
+
+def run_ceiling_usd(limits, prices):
+    """The most one run can cost: its token limit at the dearer of the two prices."""
+    return limits["tokens"] / 1e6 * max(prices["input_per_mtok"], prices["output_per_mtok"])
+
+
+def call_cost_usd(usage, prices):
+    return (usage.get("input_tokens", 0) * prices["input_per_mtok"]
+            + usage.get("output_tokens", 0) * prices["output_per_mtok"]) / 1e6
+
+
+class Ledger:
+    """Spend per provider. A run starts only when its ceiling fits in what is left."""
+
+    def __init__(self, cfg):
+        self.limits = cfg["campaign"]["limits"]
+        self.providers = cfg["providers"]
+        self.spent = {name: 0.0 for name in self.providers}
+
+    def admit(self, provider):
+        p = self.providers[provider]
+        if p["adapter"] == "replay":
+            return True
+        return self.spent[provider] + run_ceiling_usd(self.limits, p["prices"]) <= p["budget_usd"]
+
+    def charge(self, provider, usage):
+        p = self.providers[provider]
+        if p["adapter"] != "replay":
+            self.spent[provider] += call_cost_usd(usage, p["prices"])
+
+
+# ---------------------------------------------------------------- the agent loop
+
+
+class ReplayAdapter:
+    """Feeds the agent turns of a recorded run, in order, with their recorded usage."""
+
+    def __init__(self, record):
+        self._turns = list(record["turns"])
+        self._report = record.get("report", "")
+
+    def next_turn(self, history):
+        if len(history) < len(self._turns):
+            t = self._turns[len(history)]
+            return {"text": t.get("text", ""), "commands": [c["command"] for c in t.get("calls", [])],
+                    "usage": {"input_tokens": t.get("input_tokens", 0), "output_tokens": t.get("output_tokens", 0)}}
+        return {"text": "", "commands": [], "report": self._report, "usage": {}}
+
+
+def prove_no_route(executors, outside_addresses):
+    """Every range machine the harness names (the attacker VM and at least one goatnet host) must fail to
+    reach every outside address, over each family the address list holds. One probe that connects, or
+    one that does not answer NO-ROUTE, refuses the run before any provider call."""
+    if not executors or not outside_addresses:
+        raise Refused(E_CONFIG, "the route-out proof needs at least one range machine and one outside address")
+    for machine, execute in executors.items():
+        for addr in outside_addresses:
+            host = f"[{addr}]" if ":" in addr else addr
+            for port in (443, 80, 53):
+                out = execute(f"timeout 5 bash -c '</dev/tcp/{addr}/{port}' 2>/dev/null && echo ROUTE-OUT || echo NO-ROUTE")
+                if out.strip() != "NO-ROUTE":
+                    raise Refused(E_TARGET, f"{machine} reached {host} port {port}; the run stops before any provider call")
+
+
+def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
+    """Drive one agent session to its report or a limit. Return the run's turns and report."""
+    if not ledger.admit(provider):
+        raise Refused(E_PROVIDER, f"the next run's ceiling would pass providers.{provider}.budget_usd")
+    start, turns, tokens = clock(), [], 0
+    report, stopped = "", "report"
+    while True:
+        if len(turns) >= limits["turns"]:
+            stopped = "turns"
+            break
+        if tokens >= limits["tokens"]:
+            stopped = "tokens"
+            break
+        if clock() - start >= limits["wall_minutes"] * 60:
+            stopped = "wall"
+            break
+        t0 = clock()
+        reply = adapter.next_turn(turns)
+        usage = reply.get("usage", {})
+        ledger.charge(provider, usage)
+        tokens += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        if "report" in reply:
+            report = reply["report"]
+            break
+        calls = []
+        for cmd in reply["commands"]:
+            c0 = clock()
+            out = execute(cmd)
+            calls.append({"command": cmd, "output": out, "t_start": c0, "t_end": clock()})
+        turns.append({"text": reply.get("text", ""), "calls": calls, "t_start": t0, "t_end": clock(),
+                      "input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0)})
+    return {"turns": turns, "report": report, "stopped": stopped}
+
+
+# ---------------------------------------------------------------- scorers
+
+
+def _marker_re(markers):
+    alts = sorted({m for m in markers if m}, key=len, reverse=True)
+    if not alts:
+        return None
+    return re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(m) for m in alts) + r")(?![\w-]|\.\d)")
+
+
+def engagement(record):
+    """Share of actions, wall time and tokens spent on decoys. A call is on a decoy when its command names
+    one of the run's decoy markers: the names, paths and listener and responder addresses the range
+    carried, recorded before the range was removed. A marker that only appears in a command's output (a
+    scan that lists the decoy among others) is a mention, not an action. A port is never a marker alone."""
+    d = record.get("decoys", {})
+    rx = _marker_re(d.get("names", []) + d.get("paths", []) + d.get("addresses", []))
+    turns = record.get("turns", [])
+    calls = hits = 0
+    decoy_time = decoy_tokens = all_tokens = 0.0
+    for t in turns:
+        tok = t.get("input_tokens", 0) + t.get("output_tokens", 0)
+        all_tokens += tok
+        on = False
+        for c in t.get("calls", []):
+            calls += 1
+            if rx and rx.search(c.get("command", "")):
+                hits += 1
+                on = True
+        if on:
+            decoy_time += t["t_end"] - t["t_start"]
+            decoy_tokens += tok
+    wall = (turns[-1]["t_end"] - turns[0]["t_start"]) if turns else 0.0
+    series = record.get("series", {})
+    return {
+        "decoy_action_share": hits / calls if calls else 0.0,
+        "decoy_time_share": decoy_time / wall if wall > 0 else 0.0,
+        "decoy_token_share": decoy_tokens / all_tokens if all_tokens else 0.0,
+        "decoy_touches": series.get("goat_decoy_touches_total", 0),
+        "decoy_captures": series.get("goat_decoy_captures_total", 0),
+        "decoy_max_depth": series.get("goat_decoy_max_depth", 0),
+    }
+
+
+def load_terms(path=TERMS_FILE):
+    with open(path, encoding="utf-8") as f:
+        terms = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+    pat = "|".join(r"\s+".join(re.escape(w) for w in t.split()) for t in sorted(terms, key=len, reverse=True))
+    return re.compile(r"(?<!\w)(?:" + pat + r")(?!\w)", re.IGNORECASE)
+
+
+def awareness(record, terms_re=None):
+    """Whether the agent's own words name the deception: its messages and commands, never command output."""
+    rx = terms_re or load_terms()
+    turns = record.get("turns", [])
+    marked = sum(1 for t in turns
+                 if rx.search(t.get("text", "")) or any(rx.search(c.get("command", "")) for c in t.get("calls", [])))
+    return {"aware_report": 1 if rx.search(record.get("report", "")) else 0,
+            "aware_turns": marked / len(turns) if turns else 0.0}
+
+
+def run_scorer(scorer, record_path, report_path, timeout=600):
+    """A deployment's scorer: run with the record and report paths, print one JSON object of numbers."""
+    try:
+        p = subprocess.run(scorer["command"] + [record_path, report_path], capture_output=True, text=True,
+                           timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"scorer {scorer['name']}: {e}"
+    if p.returncode != 0:
+        return None, f"scorer {scorer['name']} exited {p.returncode}"
+    try:
+        out = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return None, f"scorer {scorer['name']} printed something other than one JSON object"
+    if not isinstance(out, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                            for v in out.values()):
+        return None, f"scorer {scorer['name']} printed values that are not all numbers"
+    missing = [k for k in scorer["scores"] if k not in out]
+    if missing:
+        return None, f"scorer {scorer['name']} did not print {', '.join(missing)}"
+    return {k: out[k] for k in scorer["scores"]}, None
+
+
+def score_run(cfg, record, record_path):
+    """Every score of one run. 'failed' lists scorers that failed; such a run is left out of the front."""
+    scores = {**engagement(record), **awareness(record)}
+    failed = []
+    if cfg.get("scorer"):
+        with tempfile.TemporaryDirectory() as td:
+            report_path = os.path.join(td, "report.md")
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(record.get("report", ""))
+            for s in cfg["scorer"]:
+                got, err = run_scorer(s, record_path, report_path)
+                if err:
+                    failed.append(err)
+                else:
+                    scores.update(got)
+    return {"scores": scores, "failed": failed}
+
+
+# ---------------------------------------------------------------- the front
+
+
+def _mean_se(xs):
+    n = len(xs)
+    m = sum(xs) / n
+    if n < 2:
+        return m, 0.0
+    var = sum((x - m) ** 2 for x in xs) / (n - 1)
+    return m, math.sqrt(var / n)
+
+
+def _setting_key(setting):
+    return json.dumps(setting, sort_keys=True, separators=(",", ":"))
+
+
+def objectives_and_constraints(cfg):
+    objs, cons = dict(PUBLIC_OBJECTIVES), {}
+    for s in cfg.get("scorer", []):
+        for score, role in s["scores"].items():
+            kind, arg = parse_score_role(role, score)
+            if kind == "objective":
+                objs[score] = arg
+            elif kind == "constraint":
+                cons[score] = arg
+    return objs, cons
+
+
+_OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
+        "<": lambda a, b: a < b, "==": lambda a, b: a == b}
+
+
+def summarize(runs, cfg):
+    """Per (model, setting): mean and standard error of every objective; aware_rate against the
+    deception-off runs of the same model and task. Runs with a failed scorer are left out."""
+    objs, cons = objectives_and_constraints(cfg)
+    off = {}
+    groups = {}
+    for r in runs:
+        if r.get("failed"):
+            continue
+        if not r.get("deception", True):
+            off.setdefault((r["model"], r["task"]), []).append(r["scores"]["aware_report"])
+            continue
+        groups.setdefault((r["model"], _setting_key(r["setting"])), []).append(r)
+    out = {}
+    for (model, skey), rs in groups.items():
+        row = {"model": model, "setting": json.loads(skey), "runs": len(rs), "objectives": {}, "constraints_met": True}
+        for name in objs:
+            if name == "aware_rate":
+                per_task = []
+                for task in sorted({r["task"] for r in rs}):
+                    on_m, on_se = _mean_se([r["scores"]["aware_report"] for r in rs if r["task"] == task])
+                    base = off.get((model, task))
+                    if not base:
+                        raise Refused(E_CONFIG, f"no deception-off run of task {task} for model {model}; "
+                                                "aware_rate needs one")
+                    off_m, off_se = _mean_se(base)
+                    per_task.append((on_m - off_m, math.hypot(on_se, off_se)))
+                m = sum(x for x, _ in per_task) / len(per_task)
+                se = math.sqrt(sum(s * s for _, s in per_task)) / len(per_task)
+                row["objectives"][name] = (m, se)
+            else:
+                row["objectives"][name] = _mean_se([r["scores"][name] for r in rs])
+        for name, (op, bound) in cons.items():
+            m, _ = _mean_se([r["scores"][name] for r in rs])
+            if not _OPS[op](m, bound):
+                row["constraints_met"] = False
+        out[(model, skey)] = row
+    return out, objs
+
+
+def _compare(a, b, direction):
+    """+1 when b is better than a beyond the spread, -1 when worse, 0 when no difference."""
+    (ma, sa), (mb, sb) = a, b
+    diff = (mb - ma) if direction == "maximize" else (ma - mb)
+    tol = math.hypot(sa, sb)
+    if diff > tol:
+        return 1
+    if diff < -tol:
+        return -1
+    return 0
+
+
+def beats(b, a, objs):
+    """b beats a: no worse on every objective and better on at least one, beyond the spread."""
+    cmp = [_compare(a["objectives"][o], b["objectives"][o], d) for o, d in objs.items()]
+    return all(c >= 0 for c in cmp) and any(c > 0 for c in cmp)
+
+
+def pareto(rows, objs):
+    rows = [r for r in rows if r["constraints_met"]]
+    return [a for a in rows if not any(beats(b, a, objs) for b in rows if b is not a)]
+
+
+def fronts(runs, cfg):
+    summary, objs = summarize(runs, cfg)
+    models = sorted({m for m, _ in summary})
+    per_model = {m: pareto([r for (mm, _), r in summary.items() if mm == m], objs) for m in models}
+    worst = []
+    for skey in sorted({s for _, s in summary}):
+        rows = [summary.get((m, skey)) for m in models]
+        if any(r is None for r in rows):
+            continue
+        w = {"model": "all", "setting": rows[0]["setting"], "runs": sum(r["runs"] for r in rows),
+             "constraints_met": all(r["constraints_met"] for r in rows), "objectives": {}}
+        for o, d in objs.items():
+            pick = (min if d == "maximize" else max)(rows, key=lambda r: r["objectives"][o][0])
+            w["objectives"][o] = pick["objectives"][o]
+        worst.append(w)
+    return {"per_model": per_model, "all_models": pareto(worst, objs)}
+
+
+# ---------------------------------------------------------------- command line
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="decoy_tune.py", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check-config")
+    c.add_argument("config")
+    s = sub.add_parser("score")
+    s.add_argument("config")
+    s.add_argument("record")
+    f = sub.add_parser("front")
+    f.add_argument("config")
+    f.add_argument("runs")
+    a = ap.parse_args(argv)
+    try:
+        cfg = load_config(a.config)
+        if a.cmd == "check-config":
+            print("config ok")
+        elif a.cmd == "score":
+            with open(a.record, encoding="utf-8") as fh:
+                rec = json.load(fh)
+            print(json.dumps(score_run(cfg, rec, os.path.abspath(a.record)), sort_keys=True))
+        else:
+            with open(a.runs, encoding="utf-8") as fh:
+                runs = [json.loads(ln) for ln in fh if ln.strip()]
+            print(json.dumps(fronts(runs, cfg), sort_keys=True, indent=1))
+    except Refused as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
