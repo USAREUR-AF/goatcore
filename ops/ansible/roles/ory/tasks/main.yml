@@ -572,6 +572,11 @@
     - hydra
   changed_when: true
 
+# Hydra joins pair-hydra--management-a; Compose creates it on this up when the
+# host has none yet.
+- name: Refuse a host that routes the per-service network range
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/frontdoor-range-guard.yml"
+
 - name: Bring up Kratos + Hydra + selfservice-ui long-running services
   ansible.builtin.command:
     cmd: docker compose -f docker-compose.yml -f docker-compose.ory.yml up -d --no-deps kratos hydra selfservice-ui
