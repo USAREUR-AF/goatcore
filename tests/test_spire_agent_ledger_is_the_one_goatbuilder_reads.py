@@ -20,8 +20,13 @@ Checked:
 
 Run: python3 -m pytest tests/test_spire_agent_ledger_is_the_one_goatbuilder_reads.py
 """
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
+import time
 import unittest
 
 import yaml
@@ -104,12 +109,59 @@ class SpireAgentLedgerIsTheOneGoatbuilderReads(unittest.TestCase):
                 self.assertEqual(between, [], "only the spire row's promotion may sit between them")
         check = yaml.safe_load((ROLE / "tasks/agent-health.yml").read_text())[0]
         argv = check["ansible.builtin.command"]["argv"]
+        # Each try is bounded on the host: SPIRE's healthcheck call has no deadline.
+        self.assertEqual(argv[:3], ["timeout", "--kill-after=5", "{{ spire_agent_health_timeout_s | int }}"])
+        d = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertGreater(int(d["spire_agent_health_timeout_s"]), 0)
+        argv = argv[3:]
         self.assertEqual(argv[:3], ["docker", "exec", "spire-agent"])
         self.assertEqual(argv[3:5], ["{{ spire_bin_dir }}/spire-agent", "healthcheck"])
         conf = (ROLE / "templates/agent.conf.j2").read_text()
         self.assertIn('socket_path = "%s"' % argv[argv.index("-socketPath") + 1], conf, "the socket the agent serves")
         self.assertEqual(check["until"], "spire_agent_health.rc == 0")
         self.assertIn("retries", check)
+
+class AgentHealthTriesAreBounded(unittest.TestCase):
+    """tasks/agent-health.yml against a docker that never answers: each try ends at
+    spire_agent_health_timeout_s, and the task fails after its retries."""
+
+    def run_check(self, mode):
+        if not shutil.which("ansible-playbook") or not shutil.which("timeout"):
+            if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+                self.fail("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook or timeout is not on PATH")
+            self.skipTest("ansible-playbook and timeout are required")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "bin").mkdir()
+            (d / "bin/docker").write_text('#!/bin/sh\necho "$*" >> "$CALLS"\n'
+                                          '[ "$MODE" = ok ] && exit 0\nexec sleep 300\n')
+            (d / "bin/docker").chmod(0o755)
+            play = [{"hosts": "localhost", "gather_facts": False,
+                     "vars": {"spire_bin_dir": "/opt/spire/bin", "spire_agent_health_retries": 1,
+                              "spire_agent_health_delay_s": 0, "spire_agent_health_timeout_s": 1},
+                     "tasks": [{"ansible.builtin.import_tasks": str(ROLE / "tasks/agent-health.yml")}]}]
+            (d / "p.yml").write_text(yaml.safe_dump(play))
+            (d / "a.cfg").write_text("[defaults]\n")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
+            env.update({"PATH": f"{d / 'bin'}:{os.environ['PATH']}", "CALLS": str(d / "calls"), "MODE": mode,
+                        "ANSIBLE_CONFIG": str(d / "a.cfg"), "ANSIBLE_LOCAL_TEMP": str(d / "tmp"),
+                        "ANSIBLE_HOME": str(d / "home"), "ANSIBLE_NOCOLOR": "1"})
+            t0 = time.monotonic()
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "p.yml")],
+                               capture_output=True, text=True, env=env, timeout=120, cwd=d)
+            calls = (d / "calls").read_text().splitlines() if (d / "calls").exists() else []
+            return r, calls, time.monotonic() - t0
+
+    def test_an_agent_that_never_answers_fails_each_try_at_the_limit(self):
+        r, calls, took = self.run_check("hang")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(len(calls), 2, "a try, then one retry")
+        self.assertLess(took, 60, "each try ends at spire_agent_health_timeout_s plus --kill-after")
+
+    def test_an_agent_that_answers_passes_at_once(self):
+        r, calls, _ = self.run_check("ok")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, ["exec spire-agent /opt/spire/bin/spire-agent healthcheck -socketPath /run/spire/sockets/agent.sock"])
 
 if __name__ == "__main__":
     unittest.main()
