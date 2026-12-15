@@ -1,6 +1,7 @@
 ---
-# goat-falco's configuration and rules render, and every rule is detect-only
-# and names the fields goat-edr's Falco adapter reads.
+# goat-falco's configuration and rules render, every rule is detect-only and
+# names the fields goat-edr's Falco adapter reads, and a promoted rule alone is
+# tagged active at its planned priority.
 #   ansible-playbook -i 'localhost,' -c local render.yml
 - name: goat-falco renders
   hosts: localhost
@@ -60,3 +61,28 @@
       loop: "{{ _rules }}"
       loop_control:
         label: "{{ item.rule }}"
+
+    - name: every rule has a promotion plan
+      ansible.builtin.assert:
+        that: _rules | map(attribute='rule') | sort == goat_falco_rule_plan.keys() | list | sort
+        quiet: true
+
+    - name: render with one rule promoted
+      ansible.builtin.template:
+        src: ../templates/goat-rules.yaml.j2
+        dest: "{{ out_dir }}/goat-rules-promoted.yaml"
+        mode: "0644"
+      vars:
+        goat_falco_promote: [goat ptrace]
+
+    - name: read the promoted rules
+      ansible.builtin.set_fact:
+        _promoted: "{{ lookup('file', out_dir ~ '/goat-rules-promoted.yaml') | from_yaml | selectattr('rule', 'defined') | list }}"
+
+    - name: the promoted rule alone is active, at its planned priority
+      ansible.builtin.assert:
+        that:
+          - (_promoted | selectattr('rule', 'eq', 'goat ptrace') | first).tags == ['goat', 'active', 'process']
+          - (_promoted | selectattr('rule', 'eq', 'goat ptrace') | first).priority == 'CRITICAL'
+          - _promoted | rejectattr('rule', 'eq', 'goat ptrace') | list == _rules | rejectattr('rule', 'eq', 'goat ptrace') | list
+        quiet: true

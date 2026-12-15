@@ -37,6 +37,23 @@ goat_falco_service: falco-modern-bpf.service
 # (endpoint-detection.md, stage 3). The role refuses any other value.
 goat_falco_rules_mode: detect-only
 
+# Promotion to paging (docs/operations/edr-rule-promotion.md). A rule named in
+# goat_falco_promote is tagged active and runs at the priority
+# goat_falco_rule_plan gives it; a rule not named stays detect-only at its own
+# priority. Each name is added by its own reviewed change once the rule's quiet
+# baseline holds on the development goatnet; the list stays empty until then.
+goat_falco_promote: []
+# The priority each rule takes when promoted: ERROR is goat-edr's high,
+# CRITICAL its critical (crates/goat-edr/src/falco.rs); EdrFindingPage pages
+# an active rule's high or critical finding.
+goat_falco_rule_plan:
+  goat shell in a container: {promoted_priority: ERROR}
+  goat program run from a temporary directory: {promoted_priority: ERROR}
+  goat kernel module loaded: {promoted_priority: ERROR}
+  goat ptrace: {promoted_priority: CRITICAL}
+  goat shadow file read: {promoted_priority: ERROR}
+  goat login or privilege configuration written: {promoted_priority: ERROR}
+
 goat_falco_config_dir: /etc/falco/config.d
 goat_falco_rules_path: /etc/falco/rules.d/goat.yaml
 goat_falco_events_path: /var/log/falco/events.json

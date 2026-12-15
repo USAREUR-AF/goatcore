@@ -36,6 +36,15 @@
           (endpoint-detection.md, stage 3). Nothing was changed.
         quiet: true
 
+    - name: goat-falco | only planned rules are promoted
+      ansible.builtin.assert:
+        that: goat_falco_promote | difference(goat_falco_rule_plan.keys() | list) == []
+        fail_msg: >-
+          goat-falco: goat_falco_promote names {{ goat_falco_promote |
+          difference(goat_falco_rule_plan.keys() | list) | join(', ') }}, which
+          goat_falco_rule_plan does not (edr-rule-promotion.md). Nothing was changed.
+        quiet: true
+
     # The host's tier, measured on the host (BTF readable), the measurement
     # goat-auditd uses; never a host or group name.
     - name: goat-falco | measure the kernel's detection capabilities
