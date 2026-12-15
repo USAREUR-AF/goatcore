@@ -22,25 +22,37 @@ osquery reports host state, not events with a severity, so an osquery query page
 
 A rule may be promoted when it produced **no event on any host of the development goatnet for 14 consecutive days**, with the rule as it will be promoted. Fourteen days spans two of Falco's seven-day file retentions and, on the development goatnet, the deploys and package updates that are the expected false-positive sources below. A change to a rule's condition (a narrowing, an exception list) restarts its 14 days.
 
+The 14 days count only while the rule's sensor ran. Each sensor role writes `goat_edr_sensor_unit_active` (1 when the sensor's unit is active, written by the role's health timer), and on every host it must be 1 for the whole window, with no gap in the series:
+
+```
+min by (instance) (min_over_time(goat_edr_sensor_unit_active{sensor="<falco or osquery>"}[14d]))
+```
+
+A host where this is 0, or where the series has a gap, restarts the 14 days. A quiet count from a sensor that was stopped is not a baseline.
+
 Measured once the counter is built, per rule, on the development goatnet's Prometheus:
 
 ```
 sum by (rule) (increase(goat_edr_findings_total{mode="detect-only", rule="<rule>"}[14d]))
 ```
 
-The rule qualifies when this is 0 and the rule's series has existed on every Falco host of the development goatnet for the whole 14 days (the series is written at 0 from the first poll, so a missing series means a host that did not report).
+The rule qualifies when this is 0, the rule's series has existed on every Falco host of the development goatnet for the whole 14 days (the series is written at 0 from the first poll, so a missing series means a host that did not report), and Falco ran throughout on each of those hosts, as above.
 
-Until then, measured from each host's files. Falco keeps seven daily rotated copies (`goat_falco_rotate_count`), so a 14-day count is two collections at most seven days apart, summed; on each Falco host:
-
-```
-sudo zcat -f /var/log/falco/events.json* | jq -r 'select(.tags | index("goat")) | select(.time >= "<start, RFC 3339>") | .rule' | sort | uniq -c
-```
-
-For an osquery row, on each host (osquery keeps seven 50 MB files, `goat_osquery_rotate_max_files`; the oldest line read gives the time the files cover):
+Until then, measured from each host's files. Falco keeps seven daily rotated copies (`goat_falco_rotate_count`), so a 14-day count is two collections at most seven days apart, summed. The log directories are `0750` and owned by root, so root's shell expands the file glob (`failglob` refuses a glob that matches nothing), and `pipefail` makes a read error exit non-zero instead of printing an empty count. On each Falco host:
 
 ```
-sudo zstdcat -f /var/log/osquery/osqueryd.results.log* | jq -r 'select(.action == "added") | .name' | sort | uniq -c
+set -o pipefail
+sudo bash -O failglob -c 'zcat -f /var/log/falco/events.json*' | jq -r 'select(.tags | index("goat")) | select(.time >= "<start, RFC 3339>") | .rule' | sort | uniq -c
 ```
+
+For an osquery row, on each host. osquery keeps seven 50 MB files (`goat_osquery_rotate_max_files`); the oldest `unixTime` read gives the time the files cover, and when that is later than the window's start, the count is two or more collections, as for Falco. Each added row in the window is printed with its columns, counted:
+
+```
+set -o pipefail
+sudo bash -O failglob -c 'zstdcat -f /var/log/osquery/osqueryd.results.log*' | jq -c 'select(.action == "added" and (.unixTime | tonumber) >= <start, Unix seconds>) | {name, columns}' | sort | uniq -c
+```
+
+A row counts toward a query's baseline only when its columns match that query's proposed rule (the table below): a `users` row for a user with no login shell and uid other than 0 does not.
 
 ## Falco rules
 
@@ -57,7 +69,7 @@ All six rules are `detect-only` today, in `ops/ansible/roles/goat-falco/template
 
 ## osquery queries
 
-All nine queries run in goat's pack (`goat_osquery_queries`, `ops/ansible/roles/goat-osquery/defaults/main.yml`), `detect-only` in effect: their results are read and recorded, and no rule runs over them. A paging row below is a goat rule over the query's `added` rows, designed, not built.
+All nine queries run in goat's full pack (`goat_osquery_queries`, `ops/ansible/roles/goat-osquery/defaults/main.yml`), which a host runs when its kernel has readable BTF (`goat_host_detection_tier: ebpf`). Any other host runs the reduced pack, which leaves out `crontab` and `suid_bin` (their `reduced_interval` is `null`): on such a host those two produce no rows, so their baseline and their page cover full-pack hosts only. A source of setuid and cron data on reduced-pack hosts is not built. The queries are `detect-only` in effect: their results are read and recorded, and no rule runs over them. A paging row below is a goat rule over the query's `added` rows, designed, not built.
 
 | Query | Proposed rule | Route | Expected false positives |
 |---|---|---|---|
