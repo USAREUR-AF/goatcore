@@ -179,8 +179,8 @@ name, one rule and one place where it is visible.
   `/metrics`; the goatnet's Prometheus owes the scrape target and the mismatch alert.
 - Existing declarations need editing before the role that builds `transport` reaches their goatnet (decision 1's
   table): every stage 1 and `hybrid: off` link adds a `transport_reason`; a `hybrid: required` link with no
-  `hybrid_kem` sets `mlkem1024` or adds a reason for ML-KEM-768; a `hybrid: preferred` link names its transport. A link
-  left unedited is refused and carries nothing until it is edited.
+  `hybrid_kem`, or with `hybrid_kem: mlkem768`, sets `mlkem1024` or adds a reason for ML-KEM-768; a `hybrid: preferred`
+  link names its transport. A link left unedited is refused and carries nothing until it is edited.
 - A link over IPsec carrying real data to an outside receiver stays on classical IPsec until a validated provider with
   ML-KEM is measured on the boundary host.
 
