@@ -89,5 +89,27 @@ class SpireAgentLedgerIsTheOneGoatbuilderReads(unittest.TestCase):
                 self.assertEqual(len(promotes(tasks, self.ledger, self.ref)), 1, path)
 
 
+    def test_each_path_checks_the_running_agent_right_before_promoting_it(self):
+        # The SVID checks read the stored agent-data.json, which an earlier agent's
+        # unexpired SVID still fills after an upgrade: only a check of the running
+        # process keeps a new image that fails after `up -d` from being recorded.
+        for path in ("tasks/main.yml", "tasks/agent-only.yml"):
+            with self.subTest(path=path):
+                tasks = yaml.safe_load((ROLE / path).read_text())
+                i = tasks.index(promotes(tasks, self.ledger, self.ref)[0])
+                checks = [n for n, t in enumerate(tasks) if t.get("ansible.builtin.import_tasks") == "agent-health.yml"]
+                self.assertEqual(len(checks), 1, path)
+                self.assertLess(checks[0], i)
+                between = [t for t in tasks[checks[0] + 1:i] if not promotes([t], "spire", "{{ spire_server_image }}")]
+                self.assertEqual(between, [], "only the spire row's promotion may sit between them")
+        check = yaml.safe_load((ROLE / "tasks/agent-health.yml").read_text())[0]
+        argv = check["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[:3], ["docker", "exec", "spire-agent"])
+        self.assertEqual(argv[3:5], ["{{ spire_bin_dir }}/spire-agent", "healthcheck"])
+        conf = (ROLE / "templates/agent.conf.j2").read_text()
+        self.assertIn('socket_path = "%s"' % argv[argv.index("-socketPath") + 1], conf, "the socket the agent serves")
+        self.assertEqual(check["until"], "spire_agent_health.rc == 0")
+        self.assertIn("retries", check)
+
 if __name__ == "__main__":
     unittest.main()

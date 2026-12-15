@@ -23,7 +23,8 @@ Checked:
   - the last tasks of tasks/agent-only.yml, and the last tasks of tasks/main.yml
     before its summary, are the promote includes for that component and ref and for
     the agent's own ledger, spire-agent with spire_agent_image
-    (tests/test_spire_agent_ledger_is_the_one_goatbuilder_reads.py).
+    (tests/test_spire_agent_ledger_is_the_one_goatbuilder_reads.py), each agent
+    promotion right after the running agent's health check (tasks/agent-health.yml).
 
 Run: python3 -m pytest tests/test_spire_agent_only_ledger_is_promoted.py
 """
@@ -100,13 +101,15 @@ class SpirePromotesExplicitly(unittest.TestCase):
 
     def test_the_agent_only_path_ends_by_promoting_its_row(self):
         tasks = yaml.safe_load((TASKS / "agent-only.yml").read_text())
+        self.assertEqual(tasks[-3].get("ansible.builtin.import_tasks"), "agent-health.yml", tasks[-3])
         self.assertTrue(is_promote(tasks[-2]), tasks[-2])
         self.assertTrue(is_agent_promote(tasks[-1]), tasks[-1])
 
     def test_the_co_located_path_promotes_its_row_after_its_last_step(self):
         main = yaml.safe_load((TASKS / "main.yml").read_text())
         self.assertTrue(main[-1].get("name", "").endswith("| summary"), main[-1])
-        self.assertTrue(is_promote(main[-3]), main[-3])
+        self.assertTrue(is_promote(main[-4]), main[-4])
+        self.assertEqual(main[-3].get("ansible.builtin.import_tasks"), "agent-health.yml", main[-3])
         self.assertTrue(is_agent_promote(main[-2]), main[-2])
         self.assertEqual(sum(is_promote(t) for t in main), 1)
         self.assertEqual(sum(is_agent_promote(t) for t in main), 1)

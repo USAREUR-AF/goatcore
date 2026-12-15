@@ -1,0 +1,17 @@
+---
+# The running spire-agent answers on its Workload API socket. The SVID checks read the
+# agent-data.json the agent keeps, which still holds an earlier agent's unexpired SVID
+# after an upgrade, and `up -d` returns before the new process is ready, so an image
+# that fails after it starts passes them. `spire-agent healthcheck` (the check
+# docker-compose.spire.yml gives the container) asks the process running now. Imported
+# before the agent's ledger row is promoted, so an agent that never answers leaves it
+# `pending`.
+- name: spire | the running spire-agent answers on its Workload API socket
+  ansible.builtin.command:
+    argv: [docker, exec, spire-agent, "{{ spire_bin_dir }}/spire-agent", healthcheck, -socketPath, /run/spire/sockets/agent.sock]
+  register: spire_agent_health
+  changed_when: false
+  retries: "{{ spire_agent_health_retries | int }}"
+  delay: "{{ spire_agent_health_delay_s | int }}"
+  until: spire_agent_health.rc == 0
+  when: not ansible_check_mode
