@@ -333,14 +333,18 @@ fn run(cfg: &Config) -> Result<()> {
         bpf.take_map("SPIFFE_BY_CGROUP")
             .context("no map SPIFFE_BY_CGROUP")?,
     )?;
+    // One resolved root for the watcher and for the waiting list's checks,
+    // so removing or moving a symlinked cgroup_root later changes neither.
+    let cgroup_root = std::fs::canonicalize(&cfg.cgroup_root)
+        .with_context(|| format!("{CONFIG_ERROR}: cgroup_root {}", cfg.cgroup_root.display()))?;
     let mut ids = Identities {
         map,
         source,
         counters: Counters::default(),
-        cgroup_root: cfg.cgroup_root.clone(),
+        cgroup_root: cgroup_root.clone(),
         waiting: BTreeMap::new(),
     };
-    let mut watch = Watch::new(&cfg.cgroup_root)?;
+    let mut watch = Watch::new(&cgroup_root)?;
     let tree = watch.start();
     for e in watch.take_errors() {
         eprintln!("goat-edr-sensor: cgroup {e}");
