@@ -138,6 +138,19 @@
     - name: Deploy Netbird relay container
       when: nb_relay_auth_secret is defined and nb_relay_auth_secret | length > 0
       block:
+        # The relay authenticates peers with HMAC-SHA256 under this secret, which is
+        # approved use only with a key of at least 112 bits (14 bytes).
+        - name: Require an nb_relay_auth_secret of at least 14 bytes
+          ansible.builtin.assert:
+            that:
+              - (nb_relay_auth_secret | string | length) >= 14
+            fail_msg: >-
+              nb_relay_auth_secret is {{ nb_relay_auth_secret | string | length }} characters.
+              The relay's HMAC-SHA256 peer authentication needs a key of at least 14 bytes
+              (112 bits). Set a longer secret here and the same value in management's relay
+              configuration; nothing on the relay host was changed.
+            quiet: true
+
         - name: Check Docker installed
           ansible.builtin.command: docker --version
           register: docker_check
