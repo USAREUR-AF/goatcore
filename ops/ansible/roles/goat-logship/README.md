@@ -51,6 +51,9 @@ design `cyber-logging-and-conmon-export.md`.
   sets `log_group = adm` and regroups the current log (0640) and its
   directory (0750); `logship_auditd_manage_log_group: false` turns that off.
   A path an enabled source reads that only root can read stops the play.
+  Each file source mounts its log's directory read-only, never the file: a
+  bind of a file that does not exist yet makes Docker create a directory in
+  its place.
 - **No Docker socket.** The admit-audit, Traefik and oauth2-proxy sources
   read container stdout through `goat-logship-docker-proxy`, an nginx
   container (the repo's pinned `nginx:1.27-alpine`) that alone mounts the
