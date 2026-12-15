@@ -165,9 +165,11 @@ and replaces the old signature only when the new one exists. `check` refuses a m
 `PRE_GATE` version whose report is missing, edited since `bump`, unsigned, or for another subject:
 `check`, `sign-report` and `verify-report` each compare the report's dependency, To version and To
 ref with the manifest's `name`, `version` and `source_ref`. A report that has to be redone (edited,
-or for another subject) is redone from the state before the bump: `git restore` the manifest, the
-report and the files `bump` listed as rewritten (or `git revert` the bump's commit), then run `bump`
-again, since `bump` refuses the version already pinned.
+or for another subject) is redone from the state before the bump, since `bump` refuses the version
+already pinned. Commit any other edits to the manifest and the files `bump` listed as rewritten, take
+those files back (`git revert` the bump's commit; before it is committed, `git restore --staged
+--worktree <manifest> <files>`, which restores from `HEAD`), and run `bump` again. The report needs
+no restore, tracked or not: `bump` writes it again in place and removes its old signature.
 `verify-report` checks each signature against OpenSSH `allowed_signers` lines; in CI they come from
 the repository variable `UPSTREAM_REPORT_SIGNERS`, because committed SSH public keys are refused
 (`ops/ci/check-no-identity-spillage.sh`). `ops/bootstrap/gen-allowed-signers.sh` renders the lines

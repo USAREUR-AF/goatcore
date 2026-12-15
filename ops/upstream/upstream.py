@@ -663,8 +663,9 @@ def check_report(root: Path, m: dict, a: dict, rep: Report) -> None:
 
 
 # bump refuses the version already pinned, so a report is redone from the state before the bump.
-REDO_BUMP = ("take back the files bump rewrote (the manifest, the report and the files it listed; "
-             "`git restore` them, or `git revert` the bump's commit) and run bump again")
+REDO_BUMP = ("commit other edits to the manifest and the files bump listed as rewritten, then take those files "
+             "back to before the bump (`git revert` the bump's commit, or, uncommitted, `git restore --staged "
+             "--worktree` them) and run bump again; it writes the report again in place")
 
 
 def cmd_sign_report(root, args):
