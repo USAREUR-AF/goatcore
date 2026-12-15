@@ -136,22 +136,37 @@ fault_kill() { # fault_kill <site a|b>
   echo "    fault kill: $PFX-$1 killed (SIGKILL) and started again"
 }
 
-fault_oneway_rule() { # fault_oneway_rule <-A|-D>  adds or deletes the drop in A's namespace
+fault_oneway_rule() { # fault_oneway_rule <-A|-D|-C> <OUTPUT|INPUT>  adds, deletes or checks one chain's drop in A's namespace
   local ip
   ip="$(fault_ip "$PFX-b")"
   [[ -n "$ip" ]] || { echo "::error::fault oneway: $PFX-b has no address on $NET" >&2; return 1; }
-  fault_ns "$PFX-a" iptables -w "$1" OUTPUT -p tcp -d "$ip" --dport 5432 -j DROP \
-    && fault_ns "$PFX-a" iptables -w "$1" INPUT -p tcp -s "$ip" --sport 5432 -j DROP
+  case "$2" in
+    OUTPUT) fault_ns "$PFX-a" iptables -w "$1" OUTPUT -p tcp -d "$ip" --dport 5432 -j DROP ;;
+    INPUT)  fault_ns "$PFX-a" iptables -w "$1" INPUT -p tcp -s "$ip" --sport 5432 -j DROP ;;
+    *) echo "fault_oneway_rule: chain '$2' is not OUTPUT or INPUT" >&2; return 2 ;;
+  esac
 }
 
 fault_oneway_on() {
-  fault_oneway_rule -A
+  fault_oneway_rule -A OUTPUT && fault_oneway_rule -A INPUT
   echo "    fault oneway: site A's connections to site B's database dropped"
 }
 
 fault_oneway_off() {
-  # Every copy of the rule, so a repeated on is undone too.
-  while fault_oneway_rule -D 2>/dev/null; do :; done
+  # Every copy of each chain's rule, so a repeated on is undone too. Each
+  # chain is drained on its own; a rule still shown afterwards is an error,
+  # never reported as restored.
+  local chain
+  for chain in OUTPUT INPUT; do
+    while fault_oneway_rule -C "$chain" 2>/dev/null; do
+      fault_oneway_rule -D "$chain" || break
+    done
+  done
+  if [[ -n "$(fault_oneway_shown)" ]]; then
+    echo "::error::fault oneway: drop rules left in $PFX-a after removal:" >&2
+    fault_oneway_shown >&2
+    return 1
+  fi
   echo "    fault oneway: site A reaches site B's database again"
 }
 

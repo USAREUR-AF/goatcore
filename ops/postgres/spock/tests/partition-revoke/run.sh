@@ -51,6 +51,12 @@ source ../lib/faults.sh
 
 FAULT="${REVOKE_FAULT:-none}"
 fault_valid "$FAULT" || exit 2
+# GUARD=0's verdict assumes neither site's writes reach the other during the
+# cut; under oneway A's revocations reach B, so that verdict would fail.
+if [[ "$FAULT" == oneway && "$GUARD" != 1 ]]; then
+  echo "partition-revoke: REVOKE_FAULT=oneway needs GUARD=1 (the GUARD=0 verdict assumes both directions are cut)" >&2
+  exit 2
+fi
 echo "  fault: $FAULT"
 
 cleanup() {
