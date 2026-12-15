@@ -4,7 +4,7 @@ Generated from `ops/errors/catalog.yaml` by `ops/ci/check-error-catalog.py --wri
 
 ## What it means
 
-goat-edr-sensor run reads one JSON configuration file (--config): the eBPF object to load, the SPIFFE map file, the output file, the metrics directory, the cgroup v2 mount and the watched paths. A value was missing, relative or of the wrong shape, the file could not be read, or the SPIFFE map file was refused, and goat-edr-sensor stopped before loading any program. The message names the value. Nothing about a deployment has a default.
+goat-edr-sensor run reads one JSON configuration file (--config): the eBPF object to load, the SPIFFE map file, the output file, the metrics directory, the cgroup v2 mount and the watched paths. A value was missing, relative or of the wrong shape, the file could not be read, or the SPIFFE map file was refused, and goat-edr-sensor stopped before loading any program. The message names the value. Only output (/var/log/goat-edr-sensor/records.jsonl) and cgroup_root (/sys/fs/cgroup) have defaults; nothing about a deployment does.
 
 ## Why it happens
 
