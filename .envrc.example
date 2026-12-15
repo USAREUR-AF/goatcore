@@ -50,7 +50,7 @@ export CANARY_REMOTE_KEY=""  # SECRET
 # ops/relay/health/canary-publish.sh
 export CANARY_TOKEN=""  # SECRET
 
-# ops/upstream/candidate/ory/migrate-and-sign-in.sh
+# ops/upstream/candidate/ory/migrate-and-sign-in.sh, ops/upstream/candidate/ory/ory_client.py
 export CANDIDATE_CLIENT_SECRET=""  # SECRET
 
 # ops/upstream/candidate/netbird/migrate-and-peer.sh
