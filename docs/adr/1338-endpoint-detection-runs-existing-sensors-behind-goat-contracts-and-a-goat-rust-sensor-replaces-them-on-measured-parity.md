@@ -80,3 +80,25 @@ Decisions 1 and 2 serve SI-4 (system monitoring) on every Linux host and SI-3 th
 - A host baseline requires the audit daemon itself after the Rust sensor reaches parity for the audit area: auditd then stays installed with the baseline's rules and stops being a detection source, and decision 7's end state is restated.
 - Automatic isolation on a finding is wanted: that changes [ADR 1091](1091-quarantine-isolation-lane.md), which keeps quarantine operator-driven, and needs its own ADR.
 - Two sensor sets together exceed the CPU or memory budget measured for a host class.
+
+## Amendment 1 (2026-12-15) — detection is proven by controlled exercises, started on demand only
+
+A detection system that never fires cannot tell a quiet network from a broken sensor: every negative could be a true negative or a false one. goat therefore proves its detection with controlled exercises. A platform admin starts a short, harmless run of named scenarios against named hosts, and a report shows, for each sensor and each hop to the dashboard and the page, which exercises arrived and which were missed. An exercise runs only when a person starts it. Nothing schedules one, so a real attack has no predictable exercise to hide in.
+
+**10. Controlled exercises** follow these rules:
+
+1. **On demand only.** No timer, cron job, CI job or published schedule starts an exercise on a goatnet host. A person listed in `goatnet_edr_exercise_starters` starts each run with one command, `goat edr exercise run`. The list holds the goatnet's platform admins with their FIDO2 SSH keys, and lives in the goatnet's configuration, not in a database. The start and the end of each run are each recorded as an `OperatorActionV1` ([operator-action-audit.md](../design/operator-action-audit.md)) with that person as the actor.
+2. **A fresh signed manifest per run.** The manifest names the run id, a random 256-bit nonce, the hosts, the scenarios, and the start and end of the window. The starter signs it with their own key (`ssh-keygen -Y sign -n goat-edr-exercise`). The verifier on the site's monitoring hosts accepts a manifest only when it is signed by a key on the starters list, its window has not ended, and its run id is new.
+3. **Exercise events carry a tag bound to the run.** Each scenario on each host carries a tag computed from the nonce, the run id, the host and the scenario. The nonce never reaches an exercised host, and a tag proves nothing for any other host, scenario or run.
+4. **Anything that does not match is real.** An event or finding counts as an exercise only when its tag verifies and its host, scenario, expected rule and time all match the manifest. Everything else in the window is handled as a real finding and pages on the normal route. That includes an event with no tag or a wrong tag, an unexpected rule, more events than the scenario expects, and an event outside the window.
+5. **Nothing on a host announces a run.** The manifest and the nonce exist only in the starter's session and, for the window, in the verifier. They are never in a repository, a file on an exercised host, a package or a public channel. The runner reaches each host over SSH as the starter and streams the scenario's script over that connection; it leaves no file behind.
+6. **Narrow.** A run covers only its named hosts and scenarios, for a window of at most 30 minutes. A verified exercise finding pages on a separate exercise route whose receiver only platform admins read. No other alert is suppressed, delayed or rerouted.
+7. **Reconciled.** When the window ends, the report lists each expected exercise as seen or missed at each hop: the sensor's event, the goat event in OpenObserve, the finding, the Prometheus series that feeds the dashboard panel, and the page on the exercise route. It also lists every non-matching event and finding in the window as real. A missed exercise is a defect and is fixed like one. The report is written to the site's audit store and is never committed to a repository.
+
+The scenarios are the library of decision 6 (`tests/edr-scenarios/`): one harmless scenario per detection rule and per sensor, plus the perimeter and deception layers. The runner, the manifest, the verifier and the report are part of `goat-edr`. The Endpoint detection dashboard shows exercises sent and seen per sensor and per hop. Decision 6's differential runs on disposable hosts are unchanged. Exercises run the same scenarios on goatnet hosts under the rules above. [endpoint-detection.md](../design/endpoint-detection.md#controlled-exercises) holds the design and the status of each part.
+
+Status: designed, not built.
+
+Added trigger for revisit:
+
+- An exercise is wanted on a timer or a schedule. That reverses rule 1 and needs a new ADR.
