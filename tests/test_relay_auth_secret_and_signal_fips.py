@@ -3,9 +3,8 @@
 
 relay-server.yml runs the netbird-relay-fips image, whose HMAC-SHA256 peer
 authentication is approved use only with a key of at least 112 bits. The
-play's first task in the relay block refuses a shorter nb_relay_auth_secret,
-before anything touches the host, and its message gives the length, never the
-value.
+play's first task refuses a shorter nb_relay_auth_secret, before any task
+changes the host, and its message gives the length, never the value.
 
 signal-server's image sets GODEBUG=fips140=only. A Compose GODEBUG replaces the
 image's, so signal-a's GODEBUG in the mgmt-host Compose file carries
@@ -26,26 +25,22 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 PLAY = ROOT / "ops/ansible/relay-server.yml"
 COMPOSE = ROOT / "ops/compose/mgmt-host/docker-compose.yml"
-BLOCK = "Deploy Netbird relay container"
 ASSERT = "Require an nb_relay_auth_secret of at least 14 bytes"
 
 
-def relay_block():
-    for play in yaml.safe_load(PLAY.read_text()):
-        for task in play.get("tasks", []):
-            if task.get("name") == BLOCK:
-                return task["block"]
-    raise AssertionError(f"{PLAY.name}: no task named {BLOCK!r}")
+def first_task():
+    return yaml.safe_load(PLAY.read_text())[0]["tasks"][0]
 
 
 class RelaySecret(unittest.TestCase):
-    def test_the_length_check_is_the_relay_blocks_first_task(self):
-        first = relay_block()[0]
+    def test_the_length_check_is_the_plays_first_task(self):
+        first = first_task()
         self.assertEqual(first.get("name"), ASSERT)
+        self.assertEqual(first.get("when"), "nb_relay_auth_secret is defined and nb_relay_auth_secret | length > 0")
         self.assertIn("(nb_relay_auth_secret | string | length) >= 14", first["ansible.builtin.assert"]["that"])
 
     def run_assert(self, secret):
-        task = dict(relay_block()[0])
+        task = dict(first_task())
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [task]}]
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "play.yml"
