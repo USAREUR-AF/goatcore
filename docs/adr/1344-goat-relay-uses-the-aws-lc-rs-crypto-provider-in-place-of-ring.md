@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted — built in `goat-relay/`; not deployed |
+| Status | Proposed — built in `goat-relay/`; not deployed |
 | Date | 2026-12-15 |
 | Repo scope | goat core (`goat-relay/`) |
 | Supersedes | — |
@@ -57,7 +57,7 @@ D8 avoided is therefore already paid.
    client that offers X25519MLKEM768 negotiates it; a classical client
    negotiates a classical group. The relay sets no group list of its own.
 4. **The relay is not built on the FIPS module.** The `fips` feature
-   (`aws-lc-fips-sys`) is not enabled. Moving the relay's inner TLS onto
+   (`aws-lc-fips-sys`) is not enabled. Moving the relay's TLS onto
    the validated module is a separate decision under ADR 1302 and ADR 1341.
 
 ## Alternatives considered
@@ -87,16 +87,19 @@ ClientHello and ServerHello of a post-quantum handshake are larger (about
 
 ## Assessor view (SCA-R)
 
-This changes the cryptographic implementation of the relay's inner TLS,
-which runs inside the WireGuard tunnel (SC-8, SC-13). The algorithm set
-gains a post-quantum hybrid group and keeps the classical groups. The relay
-is not on a FIPS-validated module before or after this change, so its row in
-`validated-encryption-every-hop.md` stays "no". The compensating control is
-unchanged: the WireGuard outer tunnel carries the load-bearing encryption.
+This changes the cryptographic implementation of the relay's TLS, the
+connection between a peer and the relay (SC-8, SC-13). The payloads the
+relay forwards stay end-to-end WireGuard-encrypted between the two peers;
+the relay's TLS carries them and does not run inside that tunnel. The
+algorithm set gains a post-quantum hybrid group and keeps the classical
+groups. The relay's TLS is on a module that is not FIPS-validated, before
+and after this change, so its row in `validated-encryption-every-hop.md`
+stays "no". Under ADR 1302 decision 9, WireGuard is not counted as the
+validated encryption of this hop.
 
 ## Trigger conditions for revisit
 
-- The relay's inner TLS is declared in scope for FIPS: enable the
+- The relay's TLS is declared in scope for FIPS: enable the
   `aws-lc-rs` `fips` feature and set the group list ADR 1341 names.
 - A relay throughput measurement with `aws-lc-rs` falls below the Block 33
   acceptance bar.
