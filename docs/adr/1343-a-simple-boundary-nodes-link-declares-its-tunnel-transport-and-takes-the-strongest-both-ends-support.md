@@ -73,13 +73,14 @@ name, one rule and one place where it is visible.
    from two lists:
    - **What the far end supports**, `encryption.far_end_supports`, taken from the interconnection agreement (ADR 1263
      decision 9) and recorded in the private overlay.
-   - **What may carry this link's data**: real data to a receiver outside our organization only `ipsec-pq` or `ipsec`
-     (ADR 1263 decision 8, unchanged); real data between goatnets of our own sovereign any of the four; synthetic data
-     any of the four.
+   - **What may carry this link's data**: real data to a receiver outside our organization `ipsec-pq` or `ipsec`, and
+     `wireguard-pq` or `wireguard` only where an authorizing official has accepted WireGuard for that interconnection in
+     writing (ADR 1263 decision 8, unchanged); real data between goatnets of our own sovereign any of the four;
+     synthetic data any of the four.
 
    Our end's support counts too. `ipsec-pq` needs a host whose strongSwan and OpenSSL offer ML-KEM (Ubuntu 26.04 today).
-   Under the role's FIPS switch (`simple_bn_fips`), a link to a receiver outside our organization carries real data in
-   one of two configurations, and the role refuses the link in any other:
+   Under the role's FIPS switch (`simple_bn_fips`), a link to a receiver outside our organization that carries real
+   data over IPsec runs in one of two configurations, and the role refuses it in any other:
    - `ipsec-pq` with ECDH P-384 and ML-KEM-1024, both from the validated provider;
    - `ipsec` with IKEv2, ECDH P-384, AES-256-GCM and SHA-384 (IKE `aes256gcm16-prfsha384-ecp384`, ESP
      `aes256gcm16-ecp384`), every algorithm from the same validated provider, and a `transport_reason` that names what
@@ -87,7 +88,9 @@ name, one rule and one place where it is visible.
 
    No validated provider with ML-KEM has been measured on the boundary host, so such a link runs the second. The reason
    lifts, and the link moves to `ipsec-pq`, when that measurement is recorded. The link never falls from one
-   configuration to the other while it runs (decision 5).
+   configuration to the other while it runs (decision 5). A WireGuard link that an authorizing official has accepted
+   stays available as ADR 1263 decision 8 provides: its `transport_reason` cites that written acceptance, and it is
+   recorded as accepted, not as validated.
 
 4. **A transport weaker than the default needs a recorded reason; a classical one always does.** The declaration
    carries `encryption.transport_reason`, one line, whenever the declared transport is `ipsec` or `wireguard`, is
@@ -158,8 +161,9 @@ name, one rule and one place where it is visible.
 ## Assessor view (SCA-R)
 
 SC-8 and SC-8(1) are met by an encrypted tunnel on every link, with no plaintext fallback (decision 5). SC-13 follows
-ADR 1263: real data across an organizational boundary uses IPsec on a CMVP-validated module; ML-KEM joins it only when
-it comes from that module. SC-12 is met by keys made on each host and, for `wireguard-pq`, a post-quantum exchange that
+ADR 1263: real data across an organizational boundary uses IPsec on a CMVP-validated module, or WireGuard where an
+authorizing official has accepted it in writing for that interconnection; ML-KEM joins IPsec only when it comes from
+that module. SC-12 is met by keys made on each host and, for `wireguard-pq`, a post-quantum exchange that
 replaces the preshared key every two minutes. CA-3 and PL-2 are met by the transport and its reason in each
 interconnection record and the system security plan row (decision 4). SI-4 and CA-7 are met by the 30-second check, the
 status page and the `goat_sbn_link_transport_mismatch` alert (decision 6). The waiver for WireGuard inside the mesh is
