@@ -796,6 +796,12 @@ def main():
         check("fixture_nb_hold", "goat_revoked('netbird.rebuild_hold','r4/gear')", "a hold made after a release was cancelled")
         assert hold(f"SELECT goat_netbird_rebuild_release('r4', '{RR}');") == "{gear}"
         print("PASS a hold of a peer waits for a release of that peer in flight, and stands once made", flush=True)
+        hold("DROP ROLE IF EXISTS fixture_nb_caller; CREATE ROLE fixture_nb_caller;")
+        check("fixture_nb_hold", "has_function_privilege('fixture_nb_caller', 'goat_netbird_peer_lock(text)', 'EXECUTE') "
+                                 "AND has_function_privilege('fixture_nb_caller', 'goat_netbird_hold(text,text[],text,text)', 'EXECUTE')",
+              "a role that may call goat_netbird_hold may not take the peer lock it calls")
+        hold("DROP ROLE fixture_nb_caller;")
+        print("PASS the peer lock has the callers goat_netbird_hold has", flush=True)
 
         sql("fixture_nb_hold", (GUARDS / "netbird-rebuild-hold-remove.sql").read_text())
         check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.rebuild_hold') "

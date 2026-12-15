@@ -681,6 +681,8 @@ END $$;
 -- read and its cancel would be cancelled with it (goat_reinstate cancels every
 -- revoke of a subject), so holds take the lock too. Run under READ COMMITTED,
 -- so the reads after the lock see what committed while this one waited.
+-- The lock is this site's only. It has no REVOKE: goat_netbird_hold and
+-- goat_netbird_hold_release run with their caller's rights, so it has their callers.
 CREATE OR REPLACE FUNCTION goat_netbird_peer_lock(p_peer text) RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -689,7 +691,6 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(hashtext('goat_netbird_peer_lock'), hashtext(coalesce(p_peer, '')));
 END $$;
-REVOKE ALL ON FUNCTION goat_netbird_peer_lock(text) FROM PUBLIC;
 -- The release: cancels every hold of the peer this site holds now and
 -- returns the groups they kept it out of. It reads the peer's holds once,
 -- after the peer's lock (goat_netbird_peer_lock), so it returns every hold
