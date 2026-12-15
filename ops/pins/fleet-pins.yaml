@@ -577,6 +577,10 @@ components:
   # Its own ledger (the role's _relay_health_ledger_component): a run with the
   # switch on writes /var/lib/goat/relay-health-oauth2-proxy-listener-mtls/,
   # never relay-health's, so each ledger names only its own pin's image.
+  # On the groups where the switch is on, the goatnet declares relay-health
+  # `absent`, with a reason, as with relay-health-cloud: such a host does not run
+  # relay_health_oauth2_proxy_image and writes no relay-health row, so verify and
+  # diff would otherwise report that pin as no-ledger or DRIFT.
   # A rollback runs relay-health-deploy.yml with this var at the row's prior_ref
   # and rollback_row_action=rollback; the switch is group_vars, not this pin, so
   # it stays on and the gate goes back to the earlier fips build.
