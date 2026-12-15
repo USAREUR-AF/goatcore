@@ -1212,6 +1212,19 @@
   failed_when: false
   when: not (relay_health_standalone | bool)
 
+- name: relay-health | wait for the front door to reach relay-metrics-ingest on :8090/healthz
+  ansible.builtin.command:
+    argv: [docker, exec, traefik, wget, -q, -T, "5", -O, /dev/null, "http://relay-metrics-ingest:8090/healthz"]
+  retries: 10
+  delay: 2
+  register: relay_metrics_ingest_ping
+  until: relay_metrics_ingest_ping.rc == 0
+  changed_when: false
+  failed_when: false
+  when:
+    - not (relay_health_standalone | bool)
+    - relay_metrics_ingest_enabled | default(true) | bool
+
 - name: relay-health | wait for the standalone dashboard on its host port
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ relay_health_listen_port }}/"
