@@ -440,7 +440,7 @@ async fn send(http: &reqwest::Client, base: &str, call: &PodCall) -> anyhow::Res
     } else if code == Some("not_signed_in") || status.as_u16() == 401 {
         GoatError::PodNotSignedIn {
             hint: format!(
-                "Use a context that holds a goat certificate from this goatnet (`goat context ls`),                  and reach the pod over https:// so the certificate is sent.{server}"
+                "Use a context that holds a goat certificate from this goatnet (`goat context ls`), and reach the pod over https:// so the certificate is sent.{server}"
             ),
         }
     } else {
