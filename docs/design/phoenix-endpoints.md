@@ -28,7 +28,8 @@ A JSON file, signed beside it as `<FILE>.sig` with
 `ssh-keygen -Y sign -n goat-endpoint-evidence -f <key> <FILE>` by the approver it names as `recorder`.
 It is read as every rebuild record is ([`phoenix-root-of-trust.md`](phoenix-root-of-trust.md) §5): the
 signature must verify for the recorder against `goatnet_rebuild_approvers` in this namespace (the
-extract's site group, `group_vars/<site>_hosts`, else `group_vars/all`, as the import reads it), and
+extract's site group, `group_vars/<site>_hosts`, else `group_vars/all`, as the import reads it; a site that is not a
+plain name of letters, digits, `-` and `_` is refused with GB-242), and
 `env`, `scope` and `compromised_since` must be this eviction's, with `time` after `compromised_since`.
 
 | Field | Value |

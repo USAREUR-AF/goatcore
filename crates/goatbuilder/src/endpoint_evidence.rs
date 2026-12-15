@@ -82,12 +82,12 @@ fn machines(extract: &Value) -> Vec<String> {
         .as_array()
         .map(|a| {
             a.iter()
-                .map(|m| {
-                    format!(
-                        "{}:{}",
-                        m["fields"]["kind"].as_str().unwrap_or(""),
-                        m["id"].as_str().unwrap_or("")
-                    )
+                .filter_map(|m| {
+                    let kind = m["fields"]["kind"].as_str().unwrap_or("").trim();
+                    let id = m["id"].as_str().unwrap_or("").trim();
+                    // An entry with no kind or no id names no machine; kept,
+                    // it would match a record naming the empty element.
+                    (!kind.is_empty() && !id.is_empty()).then(|| format!("{kind}:{id}"))
                 })
                 .collect()
         })
@@ -180,6 +180,22 @@ pub fn verdicts(repo: &Path, o: &Options, since: DateTime<Utc>) -> Result<Vec<Ve
             "GB-242",
             format!(
                 "--extract {} names no site: give the extract goatbuilder extract wrote",
+                o.extract.display()
+            ),
+        )
+        .into());
+    }
+    // The site names a group_vars directory, so it is a plain name: nothing
+    // that could reach outside group_vars.
+    if !site
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !site.starts_with(|c: char| c.is_ascii_alphanumeric())
+    {
+        return Err(goat_errors::coded(
+            "GB-242",
+            format!(
+                "--extract {} names site {site:?}, which is not a site name (letters, digits, '-' and '_'): give the extract goatbuilder extract wrote",
                 o.extract.display()
             ),
         )
@@ -526,6 +542,42 @@ mod tests {
             !vs[1].accepted && vs[1].element.is_empty(),
             "group_vars/all's key was used over the site's: {vs:?}"
         );
+    }
+
+    /// An extract's site names a group_vars directory, so anything but a
+    /// plain site name is refused before any group_vars is read.
+    #[test]
+    fn an_extract_whose_site_is_not_a_plain_name_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, _) = tree(&ana_pub, &media_list());
+        for site in ["../all", "/tmp/x", "zagros/b", ".hidden", "-x"] {
+            let mut doc: Value = serde_json::from_slice(&std::fs::read(&x).unwrap()).unwrap();
+            doc["site"] = json!(site);
+            let bytes = extract::canonical(&doc).unwrap().into_bytes();
+            std::fs::write(&x, &bytes).unwrap();
+            let files = [signed(
+                d.path(),
+                "ok.json",
+                &record(&sha256_hex(&bytes), "f00", "fresh_install", MEDIA),
+                &ana,
+            )];
+            let e = verdicts(t.path(), &opts(&files, &x), since()).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("not a site name"),
+                "{site}: {e:#}"
+            );
+        }
+    }
+
+    /// An extract entry with no kind or no id names no machine, so a record
+    /// naming the empty element is not a machine of the extract.
+    #[test]
+    fn an_entry_with_no_kind_or_id_names_no_machine() {
+        let x = json!({"machines": [{"id": "", "fields": {}}, {"id": "f00", "fields": {}},
+                                    {"id": "", "fields": {"kind": "slot"}},
+                                    {"id": "f01", "fields": {"kind": "slot"}}]});
+        assert_eq!(machines(&x), vec!["slot:f01".to_string()]);
     }
 
     /// No known-good media means no fresh install can be accepted; a
