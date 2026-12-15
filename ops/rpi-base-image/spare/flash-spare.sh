@@ -416,9 +416,11 @@ fi
 
 # The record directory is made and tested before anything is erased: the record is the
 # passphrase's first home.
+# $OUT must be a directory this user owns, not a link: another owner could swap files in it.
 # mktemp names: a link planted in $OUT is never followed by this root run.
-if ! { mkdir -p "$OUT" && chmod 700 "$OUT" && probe="$(mktemp "$OUT/.write-test.XXXXXX")" && rm -f "$probe"; }; then
-    die "cannot write the record directory $OUT (--out)"
+[ -L "$OUT" ] && die "the record directory $OUT is a symbolic link"
+if ! { mkdir -p "$OUT" && [ -O "$OUT" ] && chmod 700 "$OUT" && probe="$(mktemp "$OUT/.write-test.XXXXXX")" && rm -f "$probe"; }; then
+    die "cannot write the record directory $OUT (--out), or this user does not own it"
 fi
 
 if [ "$YES" -ne 1 ]; then

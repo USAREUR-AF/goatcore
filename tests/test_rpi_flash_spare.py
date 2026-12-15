@@ -2,6 +2,7 @@
 input, and puts the Ethernet driver and dm-crypt in the initramfs before it rebuilds it
 (dropbear listens before the root is open). The input checks run here with no disk:
 every refusal comes before a build or a prompt."""
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -326,3 +327,33 @@ def test_the_record_and_write_probe_use_mktemp_names():
     assert 'mktemp "$OUT/.write-test.XXXXXX"' in src
     assert 'mktemp "$OUT/.$TITLE.env.XXXXXX"' in src
     assert '.env.tmp"' not in src
+
+
+def test_the_preflight_never_follows_a_planted_write_test_link(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("untouched\n")
+    out = tmp_path / "records"
+    out.mkdir()
+    (out / ".write-test").symlink_to(victim)
+    r = run(tmp_path, "--user", "spare_admin", *BASE, "--out", str(out), "/dev/loop-none")
+    assert "Type yes" in r.stderr, r.stderr      # the preflight passed and the run reached the question
+    assert victim.read_text() == "untouched\n"
+
+
+def test_a_record_directory_that_is_a_link_is_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "records").symlink_to(real)
+    r = run(tmp_path, "--user", "spare_admin", *BASE, "--out", str(tmp_path / "records"), "/dev/loop-none")
+    assert r.returncode != 0
+    assert "is a symbolic link" in r.stderr
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root to give the directory another owner")
+def test_a_record_directory_another_user_owns_is_refused(tmp_path):
+    out = tmp_path / "records"
+    out.mkdir()
+    os.chown(out, 65534, 65534)
+    r = run(tmp_path, "--user", "spare_admin", *BASE, "--out", str(out), "/dev/loop-none")
+    assert r.returncode != 0
+    assert "does not own it" in r.stderr
