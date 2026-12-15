@@ -196,6 +196,7 @@ mod tests {
     /// open a zenoh session.
     #[test]
     #[ignore = "run in its own process by installed_first_the_provider_outlasts_zenohs_ring_install"]
+    #[allow(deprecated)] // zenoh-link-tls still installs ring; this test reproduces it
     fn installed_alone() {
         if std::env::var_os("GATEWAY_TLS_INSTALL_CHILD").is_none() {
             return;
@@ -235,6 +236,7 @@ mod tests {
     /// opens before `main` installs ours) is refused, not run classical.
     #[test]
     #[ignore = "run in its own process by installed_second_the_install_is_refused"]
+    #[allow(deprecated)] // zenoh-link-tls still installs ring; this test reproduces it
     fn ring_first() {
         if std::env::var_os("GATEWAY_TLS_INSTALL_CHILD").is_none() {
             return;
