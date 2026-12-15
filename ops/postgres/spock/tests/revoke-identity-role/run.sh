@@ -9,6 +9,8 @@
 #   - the role cannot read or write a Kratos table, cannot call goat_revoke
 #     with another kind, and cannot reinstate;
 #   - goat_identity_revoke_owner, which runs the function, cannot log in;
+#   - goat_identity_reissue keeps an identity edit that commits while the
+#     re-issue waits for its lock;
 #   - given its login by ory-narrow-repset's own tasks (read from per_db.yml),
 #     on the image's own postgresql.conf and pg_hba.conf as production runs
 #     them, goat_identity_revoker connects by password over the network to
@@ -176,6 +178,37 @@ if [[ -n "${GOAT_RUN_AFTER_LOGIN:-}" ]]; then
     echo "FAIL  GOAT_RUN_AFTER_LOGIN"; fail=1
   fi
 fi
+
+echo "== goat_identity_reissue keeps an edit that commits while the re-issue waits"
+# Session A edits the identity and holds its transaction open until session B,
+# the re-issue, waits on a lock; then A commits. The re-issue must copy the row
+# after A's edit, not before it: a copy taken first would delete the edited row
+# and put the older traits back.
+q "CREATE TABLE IF NOT EXISTS identity_verifiable_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);
+   CREATE TABLE IF NOT EXISTS identity_recovery_addresses (id uuid PRIMARY KEY, identity_id uuid NOT NULL);"
+RID=66666666-6666-4666-8666-666666666666
+q "INSERT INTO identities (id, traits) VALUES ('$RID', '{\"name\": \"before\"}');"
+docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -tAXq -c "
+  BEGIN;
+  UPDATE identities SET traits = '{\"name\": \"edited\"}' WHERE id = '$RID';
+  DO \$\$ /* unit-reissue-edit */ BEGIN
+    FOR i IN 1..400 LOOP
+      PERFORM pg_stat_clear_snapshot();
+      EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity
+                         WHERE wait_event_type = 'Lock' AND query LIKE '%goat_identity_reissue%');
+      PERFORM pg_sleep(0.05);
+    END LOOP;
+  END \$\$;
+  COMMIT;" >/dev/null &
+EDIT_PID=$!
+for _ in $(seq 1 100); do
+  [[ "$(q "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%unit-reissue-edit%'
+             AND pid <> pg_backend_pid();")" == 1 ]] && break
+  sleep 0.1
+done
+expect "re-issue during the edit" "$(q "SELECT goat_identity_reissue('$RID');")" 1
+wait "$EDIT_PID"
+expect "the edit survives the re-issue" "$(q "SELECT traits->>'name' FROM identities WHERE id = '$RID';")" edited
 
 echo "== reapplying kratos.sql keeps the grants"
 docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q < "$GUARD"
