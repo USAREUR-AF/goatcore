@@ -5,7 +5,7 @@
 <p>Asked by <strong>{{.Requester}}</strong>. Reason: {{.Reason}}.</p>
 <p>A code for this person is released only after a second person approves: {{$.RecoveryApproveBy}}. Never the person who asked, nor the person it is for.</p>
 {{if .Approver}}<p>Approved by <strong>{{.Approver}}</strong>.</p>{{else}}<p>Not approved yet.</p>{{end}}
-{{if .UsedHere}}<p>The code was released. Ask again for another.</p>{{end}}
+{{if .UsedHere}}<p>This request was used here: the code was shown once, or its mint failed after the request was taken. Either way, ask again for another.</p>{{end}}
 {{end}}
 <p class="muted">The request expires at <code>{{.ExpiresAt}}</code>.</p>
 {{if .CanApprove}}

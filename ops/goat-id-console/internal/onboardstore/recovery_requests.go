@@ -119,7 +119,8 @@ type RecoveryRequest struct {
 	// Approver is the earliest approval's approver, from any site whose row has
 	// replicated here; empty when none has.
 	Approver string `db:"approver"`
-	// UsedHere is whether the code was released at this site.
+	// UsedHere is whether the request was taken for release at this site: the
+	// code was shown, or its mint failed after the use was written.
 	UsedHere bool `db:"used_here"`
 }
 
