@@ -79,6 +79,10 @@ type sourcesFile struct {
 		Components    []string `yaml:"components"`
 	} `yaml:"upstreams"`
 	Lockfiles map[string][]string `yaml:"lockfiles"`
+	// NoLockFile names each component built in this repository from an upstream release
+	// pinned in its Dockerfile, with no lock file of its own and no upstreams entry yet, and
+	// says why. A component built here that is in none of the three is a test failure.
+	NoLockFile map[string]string `yaml:"no_lock_file"`
 }
 
 // shipped is one package at one version, where it was read and what it is part of.
@@ -125,6 +129,11 @@ func Run(ctx context.Context, cfg Config, hc *http.Client, now time.Time) (Repor
 			if !known[comp] {
 				return rep, fmt.Errorf("%s: lockfiles %q names %q, which %s does not list", sourcesPath, prefix, comp, pinsPath)
 			}
+		}
+	}
+	for comp := range src.NoLockFile {
+		if !known[comp] {
+			return rep, fmt.Errorf("%s: no_lock_file names %q, which %s does not list", sourcesPath, comp, pinsPath)
 		}
 	}
 
