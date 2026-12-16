@@ -26,7 +26,7 @@ func (s *Server) recoveryLifespan() time.Duration {
 
 // recoveryApproverFor is who actor is to RecoveryApprovalCheck.
 func (s *Server) recoveryApproverFor(actor Actor) onboardstore.RecoveryApprover {
-	a := onboardstore.RecoveryApprover{IDs: []string{actor.Email, actor.IdentityID}, Groups: actor.Groups}
+	a := onboardstore.RecoveryApprover{IDs: []string{actor.Email, actor.IdentityID}, IdentityID: actor.IdentityID, Groups: actor.Groups}
 	if s.Cfg != nil && s.Cfg.RebuildApproversSet {
 		a.RebuildApproversSet = true
 		for _, ra := range s.Cfg.RebuildApprovers {
@@ -61,6 +61,11 @@ func (s *Server) requestRecoveryIfNeeded(w http.ResponseWriter, r *http.Request,
 		RequestedAt:  now.Unix(),
 		ExpiresAt:    now.Add(s.recoveryLifespan()).Unix(),
 	})
+	if errors.Is(err, onboardstore.ErrRecoveryRequesterUnknown) {
+		s.emitAudit(r, actor, "request_recovery_code", target, idpKey, nil, nil, false, "refused", err.Error())
+		s.renderError(w, r, http.StatusForbidden, err.Error())
+		return true
+	}
 	if err != nil {
 		s.emitAudit(r, actor, "request_recovery_code", target, idpKey, nil, nil, false, "error", err.Error())
 		s.renderError(w, r, 500, err.Error())

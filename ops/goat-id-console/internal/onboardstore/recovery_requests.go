@@ -42,7 +42,7 @@ var recoveryRequestsSQL = []string{
     site           TEXT COLLATE "C" NOT NULL DEFAULT ''
 )`,
 	// A store made before requester_id existed (main since #3245) gets it
-	// here; empty on its rows, which are then released by exact address.
+	// here; empty on its rows, which are then neither approved nor released.
 	`ALTER TABLE recovery_mint_requests ADD COLUMN IF NOT EXISTS requester_id TEXT COLLATE "C" NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS recovery_mint_approvals (
     request_id   uuid NOT NULL,
@@ -111,8 +111,9 @@ type RecoveryRequest struct {
 	// code is minted there only.
 	IdP       string `db:"idp"`
 	Requester string `db:"requester"`
-	// RequesterID is the requester's identity id, or empty when the session
-	// that asked had none.
+	// RequesterID is the requester's identity id. Every request made by this
+	// version holds one; a row made before the column existed is empty, and
+	// such a request is neither approved nor released.
 	RequesterID string `db:"requester_id"`
 	Reason      string `db:"reason"`
 	Privileged  bool   `db:"privileged"`
@@ -149,12 +150,18 @@ var (
 	ErrRecoveryNotApproved    = errors.New("the recovery request has no approval yet")
 	ErrRecoveryNotRequester   = errors.New("refused: only the person who asked for the code may release it")
 	ErrRecoveryAlreadyUsed    = errors.New("the recovery request was already used at this site: ask again")
+	// ErrRecoveryRequesterUnknown: the session asking has no identity id, so
+	// the two-person rule could not be held against it.
+	ErrRecoveryRequesterUnknown = errors.New("refused: this session carries no identity id, so it cannot ask for a recovery code that needs a second person; sign in to the console as yourself")
 )
 
 // CreateRecoveryRequest writes a request at this site and returns its id.
 func (s *Store) CreateRecoveryRequest(ctx context.Context, r RecoveryRequest) (string, error) {
 	if strings.TrimSpace(r.Subject) == "" || strings.TrimSpace(r.Requester) == "" || strings.TrimSpace(r.Reason) == "" || strings.TrimSpace(r.IdP) == "" {
 		return "", errors.New("recovery request: subject, identity provider, requester and reason are required")
+	}
+	if strings.TrimSpace(r.RequesterID) == "" {
+		return "", ErrRecoveryRequesterUnknown
 	}
 	if r.ExpiresAt <= r.RequestedAt {
 		return "", errors.New("recovery request: the expiry must be after the request")
@@ -207,11 +214,14 @@ func (s *Store) PendingRecoveryRequests(ctx context.Context, now int64) ([]Recov
 }
 
 // RecoveryApprover is who asks to approve a request: every form the session
-// is known by (its address, its identity id), its groups, and the goatnet's
+// is known by (its address, its identity id), its identity id on its own, its groups, and the goatnet's
 // rebuild approvers' addresses (GOATNET_REBUILD_APPROVERS), with whether that
 // list is configured at all.
 type RecoveryApprover struct {
-	IDs                 []string
+	IDs []string
+	// IdentityID is the session's identity id: the stable key the two-person
+	// rule is held on, since an address can change.
+	IdentityID          string
 	Groups              []string
 	RebuildApprovers    []string
 	RebuildApproversSet bool
@@ -231,9 +241,17 @@ var recoveryApproverGroups = []string{"IAM-ADMIN", "PLATFORM-ADMIN"}
 //	ErrRecoveryApproversUnset     privileged subject, no approver list configured
 //	ErrRecoveryApproverNotOnList  privileged subject, approver not on the list
 func RecoveryApprovalCheck(r *RecoveryRequest, a RecoveryApprover) error {
-	approver := trimNonEmpty(a.IDs)
+	approver := trimNonEmpty(append(append([]string{}, a.IDs...), a.IdentityID))
 	if len(approver) == 0 {
 		return fmt.Errorf("%w: no approver identity was presented", ErrRecoveryApproverUnknown)
+	}
+	// An address can change, so the rule is held on identity ids: with either
+	// side's missing, the approver cannot be shown to be someone else.
+	if strings.TrimSpace(a.IdentityID) == "" {
+		return fmt.Errorf("%w: the session carries no identity id", ErrRecoveryApproverUnknown)
+	}
+	if strings.TrimSpace(r.RequesterID) == "" {
+		return fmt.Errorf("%w: the request records no requester identity id (made before it was recorded): ask again", ErrRecoveryApproverUnknown)
 	}
 	// The requester's identity id is a party too: a requester whose address
 	// changed is still the requester.
@@ -348,7 +366,7 @@ func (s *Store) UseRecoveryRequest(ctx context.Context, id string, caller Recove
 }
 
 // RecoveryRequester is the session that asks to release a code: its identity
-// id, when it has one, and its address.
+// id and its address.
 type RecoveryRequester struct {
 	IdentityID string
 	Email      string
@@ -357,14 +375,12 @@ type RecoveryRequester struct {
 // IsRecoveryRequester reports whether caller is the person who asked for r's
 // code; the release and the page both call it. Release admits a person, so it
 // compares exactly, never with the selfcheck fold (which treats plus tags and
-// confusable spellings as one person, right for refusing a party): by
-// identity id when the request recorded one, otherwise by address, ASCII
-// only and equal after lowercasing.
+// confusable spellings as one person, right for refusing a party), and on
+// the identity id alone: an address can change and change back. A request
+// that records no requester id is released to no one.
 func IsRecoveryRequester(r *RecoveryRequest, caller RecoveryRequester) bool {
-	if want := strings.TrimSpace(r.RequesterID); want != "" {
-		return strings.TrimSpace(caller.IdentityID) == want
-	}
-	return onApproverList([]string{caller.Email}, []string{r.Requester})
+	want := strings.TrimSpace(r.RequesterID)
+	return want != "" && strings.TrimSpace(caller.IdentityID) == want
 }
 
 // recoverySubjectLockKey is the advisory-lock key of a subject's

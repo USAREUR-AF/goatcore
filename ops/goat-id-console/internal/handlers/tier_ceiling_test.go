@@ -406,7 +406,7 @@ func TestRecoveryRelease_holdsTheDirectMintCeiling(t *testing.T) {
 	}
 	actor := Actor{Email: "ops@example.org", IdentityID: "id-ops", Groups: []string{"CONSOLE-OPS"}}
 	req := &onboardstore.RecoveryRequest{Subject: tcIAM, Privileged: true}
-	r := httptest.NewRequest(http.MethodPost, "/recovery-requests/x/mint", nil)
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/recovery-requests/x/mint", nil)
 	if got := s.recoveryReleaseTierRefusal(r, cli, actor, target, req); got != tierCeilingRefusal {
 		t.Fatalf("CONSOLE-OPS releasing an IAM-ADMIN's code: refusal %q, want the tier ceiling", got)
 	}

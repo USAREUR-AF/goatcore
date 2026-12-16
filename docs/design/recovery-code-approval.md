@@ -79,24 +79,28 @@ approves the request. Then the administrator who asked mints the code and hands 
 **Detail.**
 
 1. **Request.** `POST /users/{id}/recovery-link` on a subject that needs an approval writes a row of
-   `recovery_mint_requests` (random id, subject, requester's address and, when the session has one, identity
-   id (`requester_id`, added by every console's Open to a table made before it, empty on earlier rows), reason, whether the subject is privileged,
+   `recovery_mint_requests` (random id, subject, requester's address and identity id (`requester_id`, added
+   by every console's Open to a table made before it, empty on earlier rows), reason, whether the subject is privileged,
    requested time, an expiry 24 hours later, site) and mints nothing. The request is shown on a queue
-   page beside the operator-key requests.
+   page beside the operator-key requests. A session with no identity id is refused the request (403,
+   `ErrRecoveryRequesterUnknown`): an address can change and change back, so the two-person rule is held
+   on identity ids.
 2. **Approval.** `POST /recovery-requests/{id}/approve`, behind step-up, writes a row of
    `recovery_mint_approvals` (request id, approver, time, site). The store answers whether this person may
    approve, in one function that the page and the route both call, as
    `OperatorKeyDecisionCheck` does for operator keys (`internal/onboardstore/operatorkeys.go`): the approver
    is neither the requester nor the subject, compared after case, plus-address and lookalike folding
-   (`selfcheck.Same`), and by identity id, so a requester whose address changed is still the requester; an approver who cannot be told apart from either is refused. For a routine subject
+   (`selfcheck.Same`), and by identity id, so a requester whose address changed is still the requester; an approver who cannot be told apart from either is refused,
+   and so is an approval when the session or the request has no identity id (a row made before
+   `requester_id` existed is never approved: ask again). For a routine subject
    the approver holds `IAM-ADMIN` or `PLATFORM-ADMIN`; for a privileged subject the approver's handle is on
    `goatnet_rebuild_approvers`, which the console reads from the goatnet's configuration
    (`GOATNET_REBUILD_APPROVERS`, comma-separated `handle=email` pairs, set by its role from the goatnet's
    `goatnet_rebuild_approvers`). With that unset, every subject is privileged and every privileged
    approval is refused, with a message naming the variable.
 3. **Release.** `POST /recovery-requests/{id}/mint`, by the requester only (compared exactly, never folded,
-   since this check admits a person: by identity id when the request recorded one, otherwise by address,
-   ASCII and equal after lowercasing; `IsRecoveryRequester`, which the page also calls), behind step-up every time (as a
+   since this check admits a person: by identity id alone, so a request that records none is released to
+   no one; `IsRecoveryRequester`, which the page also calls), behind step-up every time (as a
    direct mint), in the identity provider the request recorded, on a request that is approved and not
    expired, mints the code through `mintRecoveryRecorded` with the approver in the record, writes a
    row of `recovery_mint_request_uses` (request id, site) and shows the code once. A request is used once:
