@@ -53,6 +53,16 @@ func TestNetbirdUserRole(t *testing.T) {
 			t.Fatalf("%s/%s: got %q %v, want %q %v", tc.id, tc.email, role, ok, tc.role, tc.ok)
 		}
 	}
+	// An incomplete answer is unread: a null body, or a matched user with no
+	// role; an empty list is read, and names nobody.
+	for body, want := range map[string]bool{`null`: false, `[{"id":"id-9"}]`: false, `[{"id":"id-9","role":""}]`: false, `[]`: true} {
+		nb2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		s2 := &Server{Cfg: &config.Config{NotifyMgmtURL: nb2.URL, EnrollWatchToken: "nb-token"}}
+		if role, ok := s2.netbirdUserRole(ctx, "id-9", "x@example.org"); ok != want || role != "" {
+			t.Fatalf("%s: got %q %v, want read=%v", body, role, ok, want)
+		}
+		nb2.Close()
+	}
 	s.Cfg.EnrollWatchToken = "wrong"
 	if _, ok := s.netbirdUserRole(ctx, "", "owner@example.org"); ok {
 		t.Fatal("a refused API call was read")

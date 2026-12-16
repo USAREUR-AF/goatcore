@@ -77,7 +77,7 @@ func operatorKeyHeldBy(keys []*onboardstore.OperatorKey, email string) bool {
 // watching. The user is matched by its id, which is the Kratos identity id
 // (as netbird-admin-reconcile matches it), or else by its address; the
 // highest role of every match counts. ok is false when the API is not
-// configured or did not answer.
+// configured, did not answer, answered null, or gave a matched user no role.
 func (s *Server) netbirdUserRole(ctx context.Context, identityID, email string) (role string, ok bool) {
 	if s.Cfg == nil || s.Cfg.NotifyMgmtURL == "" || s.Cfg.EnrollWatchToken == "" {
 		return "", false
@@ -104,7 +104,8 @@ func (s *Server) netbirdUserRole(ctx context.Context, identityID, email string) 
 		Role          string `json:"role"`
 		IsServiceUser bool   `json:"is_service_user"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&users); err != nil {
+	// A null body is not an answer; [] is: nobody has a NetBird user.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&users); err != nil || users == nil {
 		return "", false
 	}
 	for _, u := range users {
@@ -112,6 +113,10 @@ func (s *Server) netbirdUserRole(ctx context.Context, identityID, email string) 
 			continue
 		}
 		if (identityID != "" && u.ID == identityID) || selfcheck.Same(u.Email, email) {
+			// A matched user with no role is an incomplete answer.
+			if strings.TrimSpace(u.Role) == "" {
+				return "", false
+			}
 			if netbirdRoleRank(u.Role) > netbirdRoleRank(role) {
 				role = u.Role
 			}
