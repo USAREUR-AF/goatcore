@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_spock_seed_current_check import STAND_IN  # noqa: E402
 
 SEED_PLAY = ROOT / "ops/ansible/site-seed-from-peer.yml"
+SEEN_INSTALL = "seed | a populated node: goat_identity_seen on the peer and here before comparing"
 REFUSE = "seed | refuse to overwrite a populated account unless -e force_reseed=true"
 
 # The seed play's own first query: the joiner's account count; then its
@@ -81,7 +82,9 @@ class Resume(unittest.TestCase):
             (t / "bin").mkdir()
             (t / "bin/docker").write_text(STAND)
             (t / "bin/docker").chmod(0o755)
-            (t / "hosts.ini").write_text("[gamma_hosts]\njoiner ansible_connection=local\n[zagros_hosts]\nfounder ansible_connection=local\n")
+            # Each end's container, by host, for the install that runs at both ends.
+            (t / "hosts.ini").write_text("[gamma_hosts]\njoiner ansible_connection=local seed_test_container=pg-joiner\n"
+                                         "[zagros_hosts]\nfounder ansible_connection=local seed_test_container=pg-founder\n")
             gv = t / "group_vars/gamma_hosts"
             gv.mkdir(parents=True)
             (gv / "vars.yml").write_text("join_founder_site: zagros\n")
@@ -100,6 +103,13 @@ class Resume(unittest.TestCase):
                 cmd = task.get("ansible.builtin.command")
                 if isinstance(cmd, dict) and "playbook_dir ~ '/../" in str(cmd.get("stdin", "")):
                     cmd["stdin"] = cmd["stdin"].replace("playbook_dir ~ '/../", f"'{ROOT}/ops/")
+                # Both ends share one container name in the play, and both run on
+                # this machine: name the install's container by the host it is
+                # delegated to, so the stand-in records which end it reached.
+                if task.get("name") == SEEN_INSTALL:
+                    assert task.get("delegate_to") == "{{ item }}", task
+                    argv = task["ansible.builtin.command"]["argv"]
+                    argv[argv.index("{{ postgres_container }}")] = "{{ hostvars[item].seed_test_container }}"
                 if "ansible.builtin.include_tasks" in task:
                     task["ansible.builtin.include_tasks"] = str(ROOT / "ops/ansible" / task["ansible.builtin.include_tasks"])
                     # The stand-in tells the two sides apart by container name.
@@ -130,6 +140,9 @@ class Resume(unittest.TestCase):
         installs = [i for i, a in enumerate(r.calls) if a[-1] == "-tAq" and "kratos" in a]
         compare = next(i for i, a in enumerate(r.calls) if "seed-check-sums" in a[-1])
         self.assertEqual(len(installs), 2, r.calls)
+        # One at each end, each in its own container.
+        self.assertEqual(sorted(next(x for x in r.calls[i] if x.startswith("pg-")) for i in installs),
+                         ["pg-founder", "pg-joiner"], r.calls)
         self.assertLess(max(installs), compare)
         owners = [i for i, a in enumerate(r.calls) if "pg_get_userbyid(datdba)" in a[-1]]
         self.assertTrue(owners and max(owners) < min(installs))

@@ -22,13 +22,14 @@
 # subscribed to this one holds a Spock slot in this site's kratos database, so
 # the start also waits while this site has more such slots than peers checked:
 # a subscriber this run did not check may lack the table, and the first row
-# would stop its apply.
+# would stop its apply. Each peer site is checked once, however often a peer
+# list names it, so the count compares with distinct peers.
 
 - name: "ory-narrow-repset[kratos] | identity seen: find each peer site's primary host"
   ansible.builtin.set_fact:
     ory_spock_seen_peer_hosts: >-
       {%- set hosts = [] -%}
-      {%- for peer_site in ory_spock_peer_sites | default([]) -%}
+      {%- for peer_site in ory_spock_peer_sites | default([]) | unique -%}
         {%- set candidates = groups['mgmt_hosts'] | map('extract', hostvars)
               | selectattr('site_id', 'defined') | selectattr('site_id', 'eq', peer_site)
               | selectattr('participates_in_spock', 'defined') | selectattr('participates_in_spock', 'eq', true)
