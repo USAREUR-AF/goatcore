@@ -1,0 +1,71 @@
+name: trial-sccache
+
+# Q-CI trial, not for merge: does sccache shorten ci.yml's rust-build? Two jobs
+# on the same commit: rust-build as ci.yml runs it (control) and the same with
+# sccache in front of rustc, its cache in the Actions cache of this branch.
+# Only the compile steps are kept; the tutorials' rehearsals and the i18n check
+# are the same with or without sccache.
+
+on:
+  push:
+    branches: [trial/qci-2-sccache]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rust-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, sccache]
+    name: rust-build (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SCCACHE_GHA_ENABLED: ${{ matrix.variant == 'sccache' && 'true' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust
+          workspaces: |
+            .
+            crates
+          save-if: false
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: matrix.variant == 'sccache'
+        with:
+          version: v0.21.0
+      - name: sccache wraps rustc
+        if: matrix.variant == 'sccache'
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+      - name: Install cargo-nextest, checked against its published SHA-256
+        env:
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: bash ops/ci/install-cargo-nextest.sh
+      - name: relay workspace
+        run: |
+          cargo build --workspace --locked
+          cargo test --workspace --locked --doc
+          cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/relay.tar.zst"
+      - name: tools workspace (goat, goatbuilder, goat-errors, panoscope-core)
+        working-directory: crates
+        run: |
+          cargo build --workspace --locked
+          cargo test --workspace --locked --doc
+          cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tools.tar.zst"
+      - name: sccache statistics
+        if: always() && matrix.variant == 'sccache'
+        run: sccache --show-stats
