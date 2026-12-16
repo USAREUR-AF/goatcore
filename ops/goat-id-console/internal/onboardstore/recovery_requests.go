@@ -41,6 +41,9 @@ var recoveryRequestsSQL = []string{
     expires_at     BIGINT NOT NULL,
     site           TEXT COLLATE "C" NOT NULL DEFAULT ''
 )`,
+	// A store made before requester_id existed (main since #3245) gets it
+	// here; empty on its rows, which are then released by exact address.
+	`ALTER TABLE recovery_mint_requests ADD COLUMN IF NOT EXISTS requester_id TEXT COLLATE "C" NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS recovery_mint_approvals (
     request_id   uuid NOT NULL,
     site         TEXT COLLATE "C" NOT NULL,

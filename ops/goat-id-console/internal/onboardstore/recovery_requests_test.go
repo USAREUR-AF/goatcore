@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgstore"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgtest"
 )
 
@@ -232,5 +233,61 @@ func TestLockRecoverySubjectSerializes(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the second lock on id-1 was not taken after the first was released")
+	}
+}
+
+// A store whose recovery_mint_requests was made before requester_id existed
+// opens, gains the column, keeps its rows (released by exact address) and
+// records the id on new ones.
+func TestRecoveryRequestsUpgradeAddsRequesterID(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	db, err := pgstore.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE recovery_mint_requests (
+    id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    subject        TEXT COLLATE "C" NOT NULL,
+    subject_email  TEXT COLLATE "C" NOT NULL DEFAULT '',
+    idp            TEXT COLLATE "C" NOT NULL DEFAULT '',
+    requester      TEXT COLLATE "C" NOT NULL,
+    reason         TEXT COLLATE "C" NOT NULL,
+    privileged     BOOLEAN NOT NULL,
+    requested_at   BIGINT NOT NULL,
+    expires_at     BIGINT NOT NULL,
+    site           TEXT COLLATE "C" NOT NULL DEFAULT ''
+)`,
+		`INSERT INTO recovery_mint_requests (id, subject, idp, requester, reason, privileged, requested_at, expires_at)
+		 VALUES ('00000000-0000-4000-8000-000000000001', 'id-1', 'tenant', 'sponsor@example.org', 're-bind', false, 100, 1000)`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("open a store made before requester_id: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	old, err := s.GetRecoveryRequest(ctx, "00000000-0000-4000-8000-000000000001")
+	if err != nil || old.RequesterID != "" || old.Requester != "sponsor@example.org" {
+		t.Fatalf("the earlier row: %+v %v", old, err)
+	}
+	if err := s.ApproveRecoveryRequest(ctx, old.ID, "iam@example.org", iamAdmin, 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UseRecoveryRequest(ctx, old.ID, RecoveryRequester{Email: "sponsor@example.org", IdentityID: "id-any"}, 210); err != nil {
+		t.Fatalf("the earlier row released by its exact address: %v", err)
+	}
+	id, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-2", Requester: "sponsor@example.org", RequesterID: "id-sponsor",
+		Reason: "re-bind", IdP: "tenant", RequestedAt: 100, ExpiresAt: 1000})
+	if err != nil {
+		t.Fatalf("a new request after the upgrade: %v", err)
+	}
+	if r, err := s.GetRecoveryRequest(ctx, id); err != nil || r.RequesterID != "id-sponsor" {
+		t.Fatalf("the new row: %+v %v", r, err)
 	}
 }

@@ -40,7 +40,8 @@ than 24 hours is a re-bind. Two mints at once cannot both be a first: an adminis
 lock on the subject at the owning site (`LockRecoverySubject`, a Postgres transaction's advisory lock)
 from reading the earlier mints until its own mint is recorded, so a second mint waits, then sees the
 first one's record and becomes a request. Only the owning site mints (ADR 1205 D6), so a lock at that
-site is enough.
+site is enough. At most four mints hold a lock at once, so lock holders never take the console's
+whole connection pool (8) while each waits for the second connection its reads and record need.
 
 **Privileged** follows `phoenix-import.md` §4's person rows, each read by the console from where it lives:
 
@@ -79,7 +80,7 @@ approves the request. Then the administrator who asked mints the code and hands 
 
 1. **Request.** `POST /users/{id}/recovery-link` on a subject that needs an approval writes a row of
    `recovery_mint_requests` (random id, subject, requester's address and, when the session has one, identity
-   id, reason, whether the subject is privileged,
+   id (`requester_id`, added by every console's Open to a table made before it, empty on earlier rows), reason, whether the subject is privileged,
    requested time, an expiry 24 hours later, site) and mints nothing. The request is shown on a queue
    page beside the operator-key requests.
 2. **Approval.** `POST /recovery-requests/{id}/approve`, behind step-up, writes a row of

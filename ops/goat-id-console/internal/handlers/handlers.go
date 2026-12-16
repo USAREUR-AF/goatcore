@@ -2265,6 +2265,13 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// recoveryMintSlots bounds the administrator mints that hold a subject's
+// lock at once (handleUserMintRecovery): each holds a pooled connection for
+// the lock and needs a second, and other requests release theirs without
+// waiting on a lock, so with fewer slots than the pool's 8 connections a lock
+// holder always gets its second one.
+var recoveryMintSlots = make(chan struct{}, 4)
+
 func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) {
 	if err := s.validateCSRF(r); err != nil {
 		s.renderError(w, r, 400, err.Error())
@@ -2297,6 +2304,17 @@ func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) 
 	// are decided under one lock on the subject, so two mints at once cannot
 	// both take the first-enrolment exception.
 	if s.Onboard != nil {
+		// The lock holds one pooled connection while the mint's own reads and
+		// its record need another, so at most recoveryMintSlots mints hold a
+		// lock at once: lock holders alone never take the whole pool (8,
+		// pgstore), so none waits forever for its second connection.
+		select {
+		case recoveryMintSlots <- struct{}{}:
+			defer func() { <-recoveryMintSlots }()
+		case <-r.Context().Done():
+			s.renderError(w, r, 503, r.Context().Err().Error())
+			return
+		}
 		release, err := s.Onboard.LockRecoverySubject(r.Context(), target.ID)
 		if err != nil {
 			s.emitAudit(r, actor, "mint_recovery_link", target, idp.Key, nil, nil, false, "error", err.Error())
