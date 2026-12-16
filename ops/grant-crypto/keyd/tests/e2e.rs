@@ -67,6 +67,7 @@ fn daemon_publishes_a_bundle_the_declared_member_opens() {
     // before each rotation and publishes only once it has answered.
     let _storage = consumer
         .declare_queryable("keys/**")
+        .complete(true)
         .callback(|_query| {})
         .wait()
         .expect("declare storage");
@@ -203,6 +204,7 @@ fn daemon_publishes_with_validated_svids() {
     // before each rotation and publishes only once it has answered.
     let _storage = consumer
         .declare_queryable("keys/**")
+        .complete(true)
         .callback(|_query| {})
         .wait()
         .expect("declare storage");

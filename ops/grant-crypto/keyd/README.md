@@ -51,8 +51,13 @@ Design: `grant-keyed-encryption.md`
   storage for `keys/<release-set>/<next generation>`, and when storage answers, it
   publishes nothing, reads the release-set's stored bundles again on the next sweep
   and continues above them. The daemon reads no answer as "free" only when a
-  storage queryable for `keys/**` is routed to its session and the query finished
-  within 10 s; with no storage routed, or no finished answer, it publishes nothing.
+  complete storage queryable covering all of `keys/**` is routed to its session
+  and the query, sent only to complete queryables, finished within 10 s. A
+  narrower or partial queryable (an edge storage for `keys/<set>/**`) does not
+  count; with no complete storage routed, or no finished answer, it publishes
+  nothing. The router's `keys` storage declares itself complete (`complete: true`
+  in the goat-zenoh role's `config.json5.j2`): deploy that router change before
+  an image with this check, or every rotation fails and nothing is published.
 - **`main` (the `grant-keyd` binary)** — loads config, loads the P-256 signing key,
   opens one Zenoh session, sweeps. `--once` = a single sweep (manual kick / change-
   driven); otherwise polls.

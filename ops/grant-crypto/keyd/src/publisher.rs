@@ -25,10 +25,11 @@ pub const STORAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A `BundlePublisher` backed by a live Zenoh session.
 pub struct ZenohBundlePublisher {
     session: Session,
-    /// Declared on `keys/**` for the session's lifetime. Its matching status
-    /// says whether any queryable for the key space (the router's storage) is
-    /// routed to this session; a querier declared per question could ask
-    /// before the router's answer to its interest arrives.
+    /// Declared on `keys/**` with target `AllComplete` for the session's
+    /// lifetime. Its matching status says whether a complete queryable covering
+    /// all of `keys/**` (the router's storage) is routed to this session; a
+    /// narrower or partial queryable does not count. A querier declared per
+    /// question could ask before the router's answer to its interest arrives.
     storage: Querier<'static>,
 }
 
@@ -37,7 +38,7 @@ impl ZenohBundlePublisher {
     pub fn new(session: Session) -> Result<Self, ServiceError> {
         let storage = session
             .declare_querier("keys/**")
-            .target(QueryTarget::All)
+            .target(QueryTarget::AllComplete)
             .wait()
             .map_err(|e| ServiceError::Publish(format!("declare querier keys/**: {e}")))?;
         Ok(Self { session, storage })
@@ -79,9 +80,11 @@ impl ZenohBundlePublisher {
     }
 
     /// Whether storage holds a bundle on exactly `topic`. `Ok(false)` only when
-    /// a queryable for the key space is routed to this session and the query
-    /// finished within `timeout` with no reply. `Err` when none is routed (no
-    /// storage answering), when the query did not finish within `timeout`, or
+    /// a complete queryable covering `keys/**` is routed to this session and
+    /// the query, sent only to complete queryables, finished within `timeout`
+    /// with no reply. `Err` when no such queryable is routed (a narrower or
+    /// partial one does not count), when the query did not finish within
+    /// `timeout`, or
     /// when storage answered with an error: in each of those, no answer is not
     /// evidence that the topic is free.
     pub fn holds_within(&self, topic: &str, timeout: Duration) -> Result<bool, ServiceError> {
@@ -93,18 +96,18 @@ impl ZenohBundlePublisher {
             .matching();
         if !routed {
             return Err(ServiceError::Publish(format!(
-                "no storage answers for {topic}: no queryable for keys/** is routed to this session"
+                "no storage answers for {topic}: no complete queryable covering keys/** is routed to this session"
             )));
         }
         // The daemon waits on its own deadline; zenoh's query timeout sits a
         // second later. A query that finishes before the deadline therefore
-        // finished because every routed queryable sent its final, never because
+        // finished because every routed complete queryable sent its final, never because
         // zenoh gave up on it.
         let deadline = Instant::now() + timeout;
         let replies = self
             .session
             .get(topic.to_string())
-            .target(QueryTarget::All)
+            .target(QueryTarget::AllComplete)
             .timeout(timeout + Duration::from_secs(1))
             .wait()
             .map_err(|e| ServiceError::Publish(format!("get {topic}: {e}")))?;

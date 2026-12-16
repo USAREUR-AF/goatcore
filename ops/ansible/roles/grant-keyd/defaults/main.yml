@@ -17,6 +17,11 @@
 # group_vars/<member>/pins.yml; group_vars/all.yml carries the pin for hosts
 # outside the pin table. SHA-pinned per ADR 0859: a bump requires an append to
 # deploy-history.yml.
+#
+# Deploy order: an image that asks storage only through complete queryables
+# needs the router's keys/** storage to declare `complete: true` (goat-zenoh
+# role, config.json5.j2). Run goat-zenoh on the router first; without it every
+# rotation fails and nothing is published.
 
 grant_keyd_site: "{{ site_id }}"
 

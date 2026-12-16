@@ -175,6 +175,7 @@ fn holds_answers_whether_storage_has_the_topic() {
     // release-set and answers every other key with nothing.
     let _q = router
         .declare_queryable("keys/**")
+        .complete(true)
         .callback(|query| {
             if query.key_expr().as_str() == "keys/rs/1" {
                 let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
@@ -243,6 +244,7 @@ fn storage_slower_than_the_deadline_is_not_read_as_free() {
         .expect("open router");
     let _q = router
         .declare_queryable("keys/**")
+        .complete(true)
         .callback(|query| {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
@@ -261,4 +263,51 @@ fn storage_slower_than_the_deadline_is_not_read_as_free() {
         "a query that did not finish must not read as free (answered after {took:?})"
     ));
     assert!(e.to_string().contains("did not finish"), "{e}");
+}
+
+#[test]
+fn a_narrower_storage_is_not_read_as_storage_answering() {
+    let port: u16 = 47455;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    // A complete storage for another release-set only: it covers keys/other/**,
+    // not all of keys/**.
+    let _q = router
+        .declare_queryable("keys/other/**")
+        .complete(true)
+        .callback(|_query| {})
+        .wait()
+        .expect("declare queryable");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("a narrower storage must not read as free");
+    assert!(e.to_string().contains("no storage answers"), "{e}");
+    let e = publisher
+        .holds("keys/other/1")
+        .expect_err("a narrower storage must not read as free, even for its own set");
+    assert!(e.to_string().contains("no storage answers"), "{e}");
+}
+
+#[test]
+fn a_storage_not_declared_complete_is_not_read_as_storage_answering() {
+    let port: u16 = 47456;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let _q = router
+        .declare_queryable("keys/**")
+        .callback(|_query| {})
+        .wait()
+        .expect("declare queryable");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("a partial storage must not read as free");
+    assert!(e.to_string().contains("no storage answers"), "{e}");
 }

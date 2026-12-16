@@ -282,6 +282,13 @@ check(f'id: "slot-w-{prod}"' in rw and f'key_exprs: ["{prod}/**", "volatile/{pro
 check(brace_balanced(rw), "brace/bracket balanced with release-writer grants")
 
 print()
+print("== keys/** storage is complete (grant-keyd asks only complete storage) ==")
+for name, cfg in (("per-vendor", pv), ("per-uuid-slot-pool", sp)):
+    keys_store = cfg.split("        keys: {", 1)[1].split("volume:", 1)[0]
+    check('key_expr: "keys/**"' in keys_store and "complete: true," in keys_store,
+          f"{name}: the keys/** storage declares itself complete")
+
+print()
 print("== edge-queryable lockdown + its re-grants ==")
 # Default OFF must be byte-identical to today: the universal rule keeps
 # declare_queryable and no lockdown artefact appears anywhere.
