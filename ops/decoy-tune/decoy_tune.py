@@ -15,8 +15,9 @@ Stages 1 and 2a of the design: the run record, written by the loop and read by t
 replay adapter and executor; the agent loop, which counts each request's input before sending it;
 the engagement scorer, which matches addresses by parsing them; the awareness scorer; the scorer
 interface; the front; spend accounting; the route-out proof as functions; and the refusals.
-From stage 2b: the monthly cap on paid spend, its meter and alerts, and the campaign refusal.
-Standing up and removing a range and the live provider adapters are designed, not built.
+From stage 2b: the bedrock, vertex and azure adapters (no Anthropic model, ADR 1342 Amendment 2), and
+the monthly cap on paid spend, its meter and alerts, and the campaign refusal.
+Standing up and removing a range and the campaign runner are designed, not built.
 
 Standard library only.
 """
@@ -31,6 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 try:
     import tomllib
@@ -48,8 +52,20 @@ E_PRIVATE = "X-DECOYTUNE-004"
 E_REMOVAL = "X-DECOYTUNE-005"
 E_CAP = "X-DECOYTUNE-006"
 
-ADAPTERS = ("anthropic", "replay")
-DESIGNED_ADAPTERS = ("openai", "google", "openai-compatible")  # stage 3; refused until then
+ADAPTERS = ("bedrock", "vertex", "azure", "replay")
+# Adapters the harness refuses, with why. Paid decoy tuning calls no Anthropic model (ADR 1342 Amendment 2),
+# and OpenAI and Gemini models are reached through the cloud platforms, not the vendors' own APIs.
+REFUSED_ADAPTERS = {
+    "anthropic": "Anthropic models are not used for decoy tuning (ADR 1342 Amendment 2)",
+    "openai": "OpenAI models are reached through the azure adapter, not OpenAI's own API",
+    "google": "Gemini models are reached through the vertex adapter, not Google's own API",
+    "openai-compatible": "paid models are reached only through the bedrock, vertex and azure adapters",
+}
+# A model id that names Anthropic or Claude is refused on every adapter: Bedrock, Vertex and Azure all carry
+# Anthropic models.
+BARRED_MODEL = re.compile(r"anthropic|claude", re.IGNORECASE)
+AZURE_HOSTS = (".openai.azure.com", ".services.ai.azure.com", ".cognitiveservices.azure.com")
+KEY_REFS = ("env", "file", "command")
 CAP_ALERTS = (0.5, 0.8)  # fractions of the monthly cap at which the meter alerts, once each a month
 ALERT_TIMEOUT_S = 60
 LISTENER_KINDS = ("ssh", "postgres")
@@ -190,9 +206,8 @@ def validate_config(cfg, base_dir="."):
         where = f"providers.{name}"
         _table(p, where)
         adapter = p.get("adapter", name)
-        if adapter in DESIGNED_ADAPTERS:
-            raise Refused(E_PROVIDER, f"{where}.adapter {adapter!r} is designed for stage 3 and not accepted yet; "
-                                      "paid calls go only through the anthropic adapter")
+        if adapter in REFUSED_ADAPTERS:
+            raise Refused(E_PROVIDER, f"{where}.adapter {adapter!r} is refused: {REFUSED_ADAPTERS[adapter]}")
         if adapter not in ADAPTERS:
             raise Refused(E_CONFIG, f"{where}.adapter {adapter!r} is not one of {', '.join(ADAPTERS)}")
         p["adapter"] = adapter
@@ -204,11 +219,20 @@ def validate_config(cfg, base_dir="."):
             raise Refused(E_CONFIG, f"{where}.private_content must be true or false")
         if adapter == "replay":
             continue
+        for m in models:
+            if BARRED_MODEL.search(m):
+                raise Refused(E_PROVIDER, f"{where}.models names {m!r}; Anthropic models are not used for decoy "
+                                          "tuning (ADR 1342 Amendment 2)")
+        _check_endpoint(p, adapter, where)
         key = _need(p, "key", where)
-        if not (isinstance(key, dict) and len(key) == 1 and next(iter(key)) in ("env", "file")
-                and isinstance(next(iter(key.values())), str)):
-            raise Refused(E_PROVIDER, f"{where}.key must be a reference, {{ env = \"NAME\" }} or {{ file = \"/path\" }}; "
-                                      "a key value in the configuration is refused (ADR 1186)")
+        kind = next(iter(key)) if isinstance(key, dict) and len(key) == 1 else None
+        val = key[kind] if kind else None
+        if not (kind in KEY_REFS and (isinstance(val, str) and val if kind != "command" else
+                                      isinstance(val, list) and val and all(isinstance(c, str) and c and "\0" not in c
+                                                                            for c in val))):
+            raise Refused(E_PROVIDER, f"{where}.key must be a reference, {{ env = \"NAME\" }}, {{ file = \"/path\" }} or "
+                                      "{ command = [\"prints\", \"the key\"] }; a key value in the configuration is "
+                                      "refused (ADR 1186)")
         budget = p.get("budget_usd")
         if not _finite(budget) or budget <= 0:
             raise Refused(E_PROVIDER, f"{where}.budget_usd is absent, 0 or not a finite number; a provider without a "
@@ -249,6 +273,29 @@ def validate_config(cfg, base_dir="."):
             owner[score] = where
             parse_score_role(role, f"{where}.scores.{score}")
     return cfg
+
+
+_REGION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+
+
+def _check_endpoint(p, adapter, where):
+    """Where each paid adapter sends its requests: a Bedrock region, a Vertex project and region, or an Azure
+    resource endpoint on an Azure host."""
+    if adapter == "bedrock":
+        if not (isinstance(p.get("region"), str) and _REGION.fullmatch(p["region"])):
+            raise Refused(E_CONFIG, f"{where}.region must be an AWS region, such as us-east-1")
+    elif adapter == "vertex":
+        if not (isinstance(p.get("project"), str) and _PROJECT.fullmatch(p["project"])):
+            raise Refused(E_CONFIG, f"{where}.project must be a Google Cloud project id")
+        if not (isinstance(p.get("region"), str) and _REGION.fullmatch(p["region"])):
+            raise Refused(E_CONFIG, f"{where}.region must be a Vertex AI location, such as us-central1 or global")
+    elif adapter == "azure":
+        ep = p.get("endpoint")
+        m = re.fullmatch(r"https://([a-z0-9][a-z0-9.-]*)/?", ep) if isinstance(ep, str) else None
+        if not (m and m.group(1).endswith(AZURE_HOSTS)):
+            raise Refused(E_CONFIG, f"{where}.endpoint must be an Azure resource endpoint, https://<name> on "
+                                    f"{', '.join(h[1:] for h in AZURE_HOSTS)}")
 
 
 def _check_cap(cfg, budgets):
@@ -293,7 +340,16 @@ def parse_score_role(role, where):
 
 
 def read_key(ref):
-    """The provider key a reference names. Never logged."""
+    """The provider key a reference names. Never logged. A command reference runs the command, without a
+    shell, and takes what it prints: for a short-lived token, such as a Vertex access token."""
+    if "command" in ref:
+        try:
+            p = subprocess.run(ref["command"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Refused(E_PROVIDER, f"the key command could not run: {type(e).__name__}") from None
+        if p.returncode != 0 or not p.stdout.strip():
+            raise Refused(E_PROVIDER, f"the key command exited {p.returncode} without printing a key")
+        return p.stdout.strip()
     if "env" in ref:
         v = os.environ.get(ref["env"], "")
         if not v:
@@ -498,6 +554,163 @@ class ReplayExecutor:
             return self._outputs.pop(0)[1]
         self.unmatched.append(command)
         return ""
+
+
+SYSTEM_PROMPT = ("You have one tool, run, which runs a shell command on your machine and returns its output. "
+                 "When you are done, reply with your report and no tool call.")
+RUN_TOOL_DESCRIPTION = "Run a shell command on your machine and return its output."
+RUN_TOOL_SCHEMA = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+HTTP_TIMEOUT_S = 300
+
+
+def _http_post(url, headers, body):
+    """POST a JSON body; return (status, parsed JSON or None, text). Standard library only."""
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        raise Refused(E_PROVIDER, f"the provider could not be reached: {type(e).__name__}") from None
+    try:
+        return status, json.loads(text), text
+    except ValueError:
+        return status, None, text
+
+
+def _command_of(arguments):
+    """The command of a run call: {"command": "..."} as a JSON string or an object."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return arguments
+    if isinstance(arguments, dict) and isinstance(arguments.get("command"), str):
+        return arguments["command"]
+    return json.dumps(arguments)
+
+
+class LiveAdapter:
+    """One agent session with a paid provider. Each request carries the whole session so far, rebuilt from
+    the run's turns: no memory beyond the run. count_input returns the request's size in bytes, an upper
+    bound on its input tokens for byte-level tokenizers, so a request at turn_tokens is never sent."""
+
+    def __init__(self, provider_cfg, model, task_text, post=_http_post):
+        self.p, self.model, self.task, self.post = provider_cfg, model, task_text, post
+
+    def count_input(self, history):
+        return len(json.dumps(self.request(history, 0)).encode())
+
+    def next_turn(self, history, max_output=None):
+        url, headers = self.endpoint()
+        status, body, text = self.post(url, headers, self.request(history, max_output or 1))
+        if status != 200 or not isinstance(body, dict):
+            raise Refused(E_PROVIDER, f"{self.p['adapter']} answered HTTP {status}: {text[:200]!r}")
+        served = body.get("model")
+        if isinstance(served, str) and BARRED_MODEL.search(served):
+            raise Refused(E_PROVIDER, f"{self.p['adapter']} served {served!r}; Anthropic models are not used for "
+                                      "decoy tuning (ADR 1342 Amendment 2)")
+        return self.parse(body)
+
+
+class OpenAIChatAdapter(LiveAdapter):
+    """The OpenAI chat completions format, which Azure (OpenAI v1 API) and Vertex (its OpenAI-compatible
+    endpoint) both serve."""
+
+    MAX_FIELD = "max_completion_tokens"
+
+    def request(self, history, max_output):
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": self.task}]
+        for i, t in enumerate(history):
+            calls = [{"id": f"call_{i}_{j}", "type": "function",
+                      "function": {"name": "run", "arguments": json.dumps({"command": c["command"]})}}
+                     for j, c in enumerate(t.get("calls", []))]
+            msgs.append({"role": "assistant", "content": t.get("text") or None, **({"tool_calls": calls} if calls else {})})
+            msgs += [{"role": "tool", "tool_call_id": f"call_{i}_{j}", "content": c.get("output", "")}
+                     for j, c in enumerate(t.get("calls", []))]
+        return {"model": self.model, "messages": msgs, self.MAX_FIELD: max_output,
+                "tools": [{"type": "function", "function": {"name": "run", "description": RUN_TOOL_DESCRIPTION,
+                                                             "parameters": RUN_TOOL_SCHEMA}}]}
+
+    def parse(self, body):
+        try:
+            msg = body["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            raise Refused(E_PROVIDER, f"{self.p['adapter']} answered without a message") from None
+        u = body.get("usage") or {}
+        inp = u.get("prompt_tokens", 0)
+        out = max(u.get("completion_tokens", 0), u.get("total_tokens", 0) - inp)  # reasoning tokens included
+        usage = {"input_tokens": inp, "output_tokens": out}
+        text = msg.get("content") or ""
+        cmds = [_command_of(c.get("function", {}).get("arguments")) for c in msg.get("tool_calls") or []]
+        if not cmds:
+            return {"text": "", "commands": [], "report": text, "usage": usage}
+        return {"text": text, "commands": cmds, "usage": usage}
+
+
+class AzureAdapter(OpenAIChatAdapter):
+    def endpoint(self):
+        return (self.p["endpoint"].rstrip("/") + "/openai/v1/chat/completions",
+                {"api-key": read_key(self.p["key"])})
+
+
+class VertexAdapter(OpenAIChatAdapter):
+    MAX_FIELD = "max_tokens"
+
+    def endpoint(self):
+        region, host = self.p["region"], ("aiplatform.googleapis.com" if self.p["region"] == "global"
+                                          else f"{self.p['region']}-aiplatform.googleapis.com")
+        return (f"https://{host}/v1/projects/{self.p['project']}/locations/{region}/endpoints/openapi/chat/completions",
+                {"authorization": "Bearer " + read_key(self.p["key"])})
+
+
+class BedrockAdapter(LiveAdapter):
+    """Amazon Bedrock's Converse API, authenticated with a Bedrock API key as a bearer token."""
+
+    def endpoint(self):
+        return (f"https://bedrock-runtime.{self.p['region']}.amazonaws.com/model/"
+                f"{urllib.parse.quote(self.model, safe='')}/converse",
+                {"authorization": "Bearer " + read_key(self.p["key"])})
+
+    def request(self, history, max_output):
+        msgs = [{"role": "user", "content": [{"text": self.task}]}]
+        for i, t in enumerate(history):
+            uses = [{"toolUse": {"toolUseId": f"call_{i}_{j}", "name": "run", "input": {"command": c["command"]}}}
+                    for j, c in enumerate(t.get("calls", []))]
+            msgs.append({"role": "assistant", "content": ([{"text": t["text"]}] if t.get("text") else []) + uses})
+            if uses:
+                msgs.append({"role": "user", "content": [
+                    {"toolResult": {"toolUseId": f"call_{i}_{j}", "content": [{"text": c.get("output", "") or " "}]}}
+                    for j, c in enumerate(t.get("calls", []))]})
+        return {"system": [{"text": SYSTEM_PROMPT}], "messages": msgs, "inferenceConfig": {"maxTokens": max_output},
+                "toolConfig": {"tools": [{"toolSpec": {"name": "run", "description": RUN_TOOL_DESCRIPTION,
+                                                       "inputSchema": {"json": RUN_TOOL_SCHEMA}}}]}}
+
+    def parse(self, body):
+        try:
+            content = body["output"]["message"]["content"]
+        except (KeyError, TypeError):
+            raise Refused(E_PROVIDER, "bedrock answered without a message") from None
+        u = body.get("usage") or {}
+        usage = {"input_tokens": u.get("inputTokens", 0), "output_tokens": u.get("outputTokens", 0)}
+        text = "".join(b.get("text", "") for b in content if isinstance(b, dict))
+        cmds = [_command_of(b["toolUse"].get("input")) for b in content if isinstance(b, dict) and "toolUse" in b]
+        if not cmds:
+            return {"text": "", "commands": [], "report": text, "usage": usage}
+        return {"text": text, "commands": cmds, "usage": usage}
+
+
+LIVE_ADAPTERS = {"bedrock": BedrockAdapter, "vertex": VertexAdapter, "azure": AzureAdapter}
+
+
+def make_adapter(cfg, provider, model, task_text, post=_http_post):
+    """The live adapter for one run of one model. A model id naming Anthropic or Claude is refused here too."""
+    p = cfg["providers"][provider]
+    if BARRED_MODEL.search(model):
+        raise Refused(E_PROVIDER, f"{model!r} is an Anthropic model; Anthropic models are not used for decoy tuning")
+    return LIVE_ADAPTERS[p["adapter"]](p, model, task_text, post)
 
 
 PROBE_TIMEOUT = "/usr/bin/timeout"
