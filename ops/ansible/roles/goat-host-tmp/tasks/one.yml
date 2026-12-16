@@ -4,7 +4,7 @@
 # systemd is the same unit and the drop-in reaches it.
 - name: "goat-host-tmp | {{ _dir }} | is it its own mount"
   ansible.builtin.command:
-    cmd: "findmnt -n -o FSTYPE,OPTIONS --mountpoint {{ _dir }}"
+    argv: [findmnt, -n, -o, "FSTYPE,OPTIONS", --mountpoint, "{{ _dir }}"]
   register: _goat_host_tmp_mnt
   changed_when: false
   failed_when: _goat_host_tmp_mnt.rc not in [0, 1]
@@ -62,14 +62,14 @@
 - name: "goat-host-tmp | {{ _dir }} | remount with the options now"
   # A remount changes flags only; files and open handles stay.
   ansible.builtin.command:
-    cmd: "mount -o remount,{{ goat_host_tmp_options | join(',') }} {{ _dir }}"
+    argv: [mount, -o, "remount,{{ goat_host_tmp_options | join(',') }}", "{{ _dir }}"]
   when:
     - _goat_host_tmp_is_mount | bool
     - _goat_host_tmp_dropin is changed
 
 - name: "goat-host-tmp | {{ _dir }} | read the options it has now"
   ansible.builtin.command:
-    cmd: "findmnt -n -o OPTIONS --mountpoint {{ _dir }}"
+    argv: [findmnt, -n, -o, OPTIONS, --mountpoint, "{{ _dir }}"]
   register: _goat_host_tmp_after
   changed_when: false
   failed_when: false
