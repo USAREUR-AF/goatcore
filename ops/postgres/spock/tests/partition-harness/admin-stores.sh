@@ -125,6 +125,8 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
     > "$WORK/netbird-api-tls/openssl.log" 2>&1) \
     || { echo "::error::the NetBird fixture certificate could not be generated"; tail -8 "$WORK/netbird-api-tls/openssl.log"; exit 1; }
   echo '[]' > "$WORK/netbird-api/api/peers"
+  # The console checks /api/users for recovery subjects without a NetBird account.
+  echo '[]' > "$WORK/netbird-api/api/users"
   echo "[{\"id\": \"g-all\", \"name\": \"All\"}, {\"id\": \"g-hold\", \"name\": \"$NB_HOLD_GROUP\"}, {\"id\": \"g-prior\", \"name\": \"$NB_PRIOR_GROUP\"}]" \
     > "$WORK/netbird-api/api/groups"
   : > "$WORK/hold-records/hold-records.jsonl"
@@ -152,6 +154,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="https://$netbird_host:8080" \
       -e SSL_CERT_FILE=/netbird-cert.pem -v "$WORK/netbird-api-tls/cert.pem:/netbird-cert.pem:ro" \
       -e ENROLL_WATCH_NB_TOKEN=partition-harness-netbird-token-not-secret -e ENROLL_WATCH_INTERVAL=24h \
+      -e GOATNET_REBUILD_APPROVERS= \
       -e MEMBERSHIP_AUTHORITY=ungoverned \
       -e HOLD_RECORDS_PATH=/hold-records/hold-records.jsonl -v "$WORK/hold-records:/hold-records:ro" \
       -e TRUSTED_PROXY_HOSTS="$PFX-operator-proxy" \
