@@ -37,5 +37,6 @@ no_lock_file:
   kratos-selfservice-ui: Ory's self-service UI release, patched in its Dockerfile
   oauth2-proxy-surface-upstream-mtls: the oauth2-proxy release, built FIPS in its Dockerfile
   postgres-spock: the PostgreSQL and Spock releases, built in its Dockerfile
+  relay-health-oauth2-proxy-listener-mtls: the oauth2-proxy release, built FIPS in its Dockerfile
   spire: the SPIRE release, built FIPS in its Dockerfile
   spire-agent: the SPIRE release, built FIPS in its Dockerfile
