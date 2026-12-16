@@ -49,8 +49,17 @@
   ansible.builtin.shell:
     cmd: |
       set -o pipefail
+      # One line per package apt would install, upgrade or remove, as
+      # name, action (Inst or Remv), old version, new version; '-' = none.
+      # "Inst <pkg> [<old>] (<new> <origin> [<arch>])", "Inst <pkg> (<new> ...)"
+      # for a new package, "Remv <pkg> [<old>]". Keep in step with main.yml.
       apt-get {{ host_patch_apt_options }} -s full-upgrade \
-        | awk '/^Inst / {print $2 "\t" $3 "\t" $4}' | tr -d '[]('
+        | awk -v OFS='\t' '$1 == "Inst" || $1 == "Remv" {
+            old = "-"; new = "-"; i = 3
+            if ($i ~ /^\[/) { old = $i; i++ }
+            if ($1 == "Inst") new = $i
+            gsub(/\(|\)|\[|\]/, "", old); gsub(/\(|\)|\[|\]/, "", new)
+            print $2, $1, old, new }'
     executable: /bin/bash
   register: host_patch_sim_held
   changed_when: false

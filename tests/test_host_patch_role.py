@@ -11,6 +11,9 @@ safe, so this test reads the task files and checks it:
   match, before its first change to the host; the holds come before the
   upgrade; the evidence is written before the assert that no pin moved.
 - every apt-get call carries host_patch_apt_options (bounded, F-368).
+- the full-upgrade simulation keeps removals (Remv) as well as installs and
+  upgrades, and is the same program in check and apply, so a removal is in
+  what the go is given on and in the reviewed-check comparison.
 - reboot.yml asserts the console rule before it reboots, and runs the health
   gate after.
 - the play runs serial 1 with any_errors_fatal.
@@ -18,6 +21,8 @@ safe, so this test reads the task files and checks it:
 Run: python3 -m pytest tests/test_host_patch_role.py -v
 """
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -120,6 +125,40 @@ class AptIsBounded(unittest.TestCase):
                 text = command_text(t)
                 if re.search(r"apt-get", text):
                     self.assertIn("host_patch_apt_options", text, f"{f.name}: {t['name']}")
+
+
+# Lines in the shape apt-get -s full-upgrade prints them.
+APT_SIM = """\
+Reading package lists...
+Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+Inst linux-image-6.8.0-60-generic (6.8.0-60.63 Ubuntu:24.04/noble-updates [amd64])
+Remv libfoo1 [1.2-1]
+Conf libssl3t64 (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+"""
+
+
+def simulation_awk(name):
+    task = next(t for t in tasks(name)
+                if "-s full-upgrade" in command_text(t))
+    m = re.search(r"awk -v OFS='\\t' '(.*?)'", command_text(task), re.S)
+    if m is None:
+        raise AssertionError(f"{name}: no simulation awk")
+    return m.group(1)
+
+
+@unittest.skipIf(shutil.which("awk") is None, "awk not installed")
+class SimulationKeepsRemovals(unittest.TestCase):
+    def test_check_and_apply_parse_the_same_way(self):
+        self.assertEqual(simulation_awk("main.yml"), simulation_awk("apply.yml"))
+
+    def test_installs_upgrades_and_removals_are_kept(self):
+        out = subprocess.run(["awk", "-v", "OFS=\\t", simulation_awk("main.yml")],
+                             input=APT_SIM, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.splitlines(), [
+            "libssl3t64\tInst\t3.0.13-0ubuntu3.4\t3.0.13-0ubuntu3.5",
+            "linux-image-6.8.0-60-generic\tInst\t-\t6.8.0-60.63",
+            "libfoo1\tRemv\t1.2-1\t-",
+        ])
 
 
 class RebootOrder(unittest.TestCase):

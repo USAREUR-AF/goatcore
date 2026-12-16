@@ -21,12 +21,12 @@ Role: [`ops/ansible/roles/host-patch`](../../ops/ansible/roles/host-patch/). Pla
 
 ## How a host is patched
 
-1. **Check.** `ansible-playbook host-patch.yml -e target=<host>` reads the installed packages, the running kernel and the installed kernel flavours, refreshes the apt lists with bounded timeouts, and simulates `apt-get full-upgrade`. It reports which packages would move, and which pinned packages would move if they were not held. It writes this as `<host>-check-<time>.json` under `host_patch_evidence_dir` on the controller and changes no package.
+1. **Check.** `ansible-playbook host-patch.yml -e target=<host>` reads the installed packages, the running kernel and the installed kernel flavours, refreshes the apt lists with bounded timeouts, and simulates `apt-get full-upgrade`. It reports each package the upgrade would install, upgrade or remove, with its action and both versions, and which pinned packages would move if they were not held. It writes this as `<host>-check-<time>.json` under `host_patch_evidence_dir` on the controller and changes no package.
 2. **Go.** The person who approves host changes reviews that JSON and gives a go for that host, with a reference.
 3. **Apply.** The same play with `host_patch_apply=true`, `host_patch_go=<reference>` and `host_patch_reviewed_check=<the JSON>`. Before it changes anything, apply checks that the reviewed file is for this host and that the upgrade it would make now is the one in the file. A mirror that moved in between makes it refuse, and the check is run again. It then:
    - records the host's health: running containers, failed systemd units, the mesh's management connection;
    - holds every installed package in `host_patch_hold_packages` (`apt-mark hold`, left in place, as `netbird-client-pin` does for netbird);
-   - simulates again with the holds in place and refuses if the result differs from the reviewed upgrade;
+   - simulates again with the holds in place and refuses if the result differs from the reviewed upgrade. A held package whose upgrade would pull in a new package causes such a refusal: the check lists the new package, the held simulation does not, and apply stops before the upgrade;
    - runs `apt-get full-upgrade` with bounded apt timeouts, keeping existing configuration files;
    - writes `<host>-apply-<time>.json`: the go, the kernel before, each package changed, added or removed with both versions, the held versions before and after, and whether a reboot is needed;
    - fails if any held package's version changed or a kernel flavour was added. The record is written first, so a failed run still leaves one.
