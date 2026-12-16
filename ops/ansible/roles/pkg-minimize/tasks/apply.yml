@@ -49,7 +49,7 @@
     mode: "0640"
   become: true
 
-- name: pkg-minimize | mark the keep list manually installed
+- name: pkg-minimize | mark every package that stays manually installed
   ansible.builtin.command:
     argv: "{{ ['apt-mark', 'manual'] + _pm_plan.decision.mark_manual }}"
   become: true
@@ -88,35 +88,25 @@
       keep-list packages gone: {{ _pm_plan.keep_installed | difference(_pm_after.keep_installed) | join(', ') or 'none' }}.
       Stop the rollout here and look at this host.
 
-- name: pkg-minimize | the packages purged on this host before
-  ansible.builtin.slurp:
-    src: "{{ pkg_minimize_state_dir }}/purged.json"
-  become: true
-  failed_when: false
-  register: _pm_purged_raw
-
-- name: pkg-minimize | every package this role has purged here
-  ansible.builtin.set_fact:
-    _pm_purged: >-
-      {{ (((_pm_purged_raw.content | b64decode | from_json) if (_pm_purged_raw.content is defined) else [])
-          + _pm_plan.decision.pin_never_install) | unique | sort }}
-
-- name: pkg-minimize | record them
+- name: pkg-minimize | record every package pinned here (earlier purges and this one)
   ansible.builtin.copy:
-    content: "{{ _pm_purged | to_nice_json }}\n"
+    content: "{{ _pm_plan.decision.pin_never_install | to_nice_json }}\n"
     dest: "{{ pkg_minimize_state_dir }}/purged.json"
     owner: root
     group: root
     mode: "0640"
   become: true
 
+# The pin list is the reviewed decision's: the earlier pins read from this file, less any
+# package now on the keep list (decision.unpin), plus this purge. So a package added to
+# the keep list after it was purged can be installed again by the role that needs it.
 - name: pkg-minimize | a purged package is never installed again
   ansible.builtin.copy:
     content: |
       # Managed by goat's pkg-minimize role. Every package it purged on this host, pinned so
-      # apt never installs it again. To allow one back, take it out of
-      # {{ pkg_minimize_state_dir }}/purged.json and run the role.
-      Package: {{ _pm_purged | join(' ') }}
+      # apt never installs it again. To allow one back, add it to the keep list
+      # (pkg_minimize_keep_extra, with its reason), simulate, review and apply.
+      Package: {{ _pm_plan.decision.pin_never_install | join(' ') }}
       Pin: release *
       Pin-Priority: -1
     dest: "{{ pkg_minimize_pin_file }}"
@@ -124,7 +114,14 @@
     group: root
     mode: "0644"
   become: true
-  when: _pm_purged | length > 0
+  when: _pm_plan.decision.pin_never_install | length > 0
+
+- name: pkg-minimize | no pin file when nothing is pinned
+  ansible.builtin.file:
+    path: "{{ pkg_minimize_pin_file }}"
+    state: absent
+  become: true
+  when: _pm_plan.decision.pin_never_install | length == 0
 
 - name: pkg-minimize | recommended packages stop installing
   ansible.builtin.copy:

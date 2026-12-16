@@ -5,7 +5,7 @@
 #
 # The simulate phase reads the host and writes nothing to it: the plan script runs as
 # the connecting user (no become) from the command line, and calls only dpkg-query,
-# apt-mark showmanual and apt-get -s.
+# apt-mark showmanual and apt-get -s, and reads the role's pin file.
 
 - name: pkg-minimize | the phase is simulate or apply
   ansible.builtin.assert:
@@ -40,6 +40,7 @@
             + (pkg_minimize_keep_extra | map(attribute='name') | list))
            | unique | sort }}
       candidates: "{{ pkg_minimize_purge_groups }}"
+      pin_file: "{{ pkg_minimize_pin_file }}"
 
 - name: pkg-minimize | simulate the purge (reads only)
   ansible.builtin.command:
@@ -79,7 +80,9 @@
     msg:
       - "host: {{ _pm_plan.host.os }}, kernel {{ _pm_plan.host.kernel }}, {{ _pm_plan.host.installed_count }} packages"
       - "purge ({{ _pm_plan.decision.purge | length }}): {{ _pm_plan.decision.purge | map(attribute='package') | join(', ') or 'nothing' }}"
-      - "mark manually installed: {{ _pm_plan.decision.mark_manual | join(', ') or 'nothing' }}"
+      - "mark manually installed: {{ _pm_plan.decision.mark_manual | length }} packages (every one not purged; listed in the report)"
+      - "pinned never to install: {{ _pm_plan.decision.pin_never_install | join(', ') or 'nothing' }}"
+      - "pins dropped, now on the keep list: {{ _pm_plan.decision.unpin | join(', ') or 'none' }}"
       - "refusals: {{ _pm_plan.refusals | join(' | ') or 'none' }}"
       - "report: {{ pkg_minimize_report_dir }}/{{ inventory_hostname }}-{{ _pm_plan.sha256[:12] }}.json"
       - "to apply after review: -e pkg_minimize_phase=apply -e pkg_minimize_approved_sha256={{ _pm_plan.sha256 }} --limit {{ inventory_hostname }}"

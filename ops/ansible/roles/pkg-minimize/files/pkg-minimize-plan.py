@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """pkg-minimize-plan.py — what package removal would do on this host, and whether it may.
 
-Runs on the host, reads only: dpkg-query, apt-mark showmanual and `apt-get -s purge
---no-auto-remove` (the exact command the apply phase runs, simulated). It writes
-nothing and takes no apt lock.
+Runs on the host, reads only: dpkg-query, apt-mark showmanual, the role's pin file and
+`apt-get -s purge --no-auto-remove` (the exact command the apply phase runs,
+simulated). It writes nothing and takes no apt lock.
 
 Input (JSON on stdin):
   keep        [pattern, ...]   always-kept + diagnostic + role-installed + host extras
   candidates  {group: [pattern, ...]}   the purge groups
+  pin_file    path                    the role's apt pin file (absent before the first apply)
 Patterns are shell globs on the package name without its architecture.
 
 Output (JSON on stdout): the host's state, the decision and its sha256. The decision
 is what a person reviews and approves: the packages purged (with versions), the
-keep-list packages to mark manually installed, and the pins written. The hash covers
+packages marked manually installed (every installed package not purged, so no later
+`apt autoremove` takes what the purged packages pulled in), the packages pinned
+(earlier purges and this one) and the earlier pins dropped because the package is now
+on the keep list (`unpin`, so a role can install it again). The hash covers
 only the decision, so the same host in the same state gives the same hash, and any
 change to the host's packages gives a new one, which must be reviewed again.
 
@@ -71,7 +75,21 @@ def parse_simulation(stdout):
     return taken, installs
 
 
-def plan(spec, installed, manual, simulate):
+def pinned_packages(path):
+    """The package names on the Package: line of the role's own pin file."""
+    try:
+        with open(path) as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return set()
+    names = set()
+    for line in text.splitlines():
+        if line.startswith("Package:"):
+            names.update(line.split(":", 1)[1].split())
+    return names
+
+
+def plan(spec, installed, manual, simulate, pinned=frozenset()):
     keep_pat = spec.get("keep", [])
     groups = spec.get("candidates", {})
     refusals = []
@@ -105,17 +123,22 @@ def plan(spec, installed, manual, simulate):
     if installs:
         refusals.append(f"the purge would install or upgrade: {', '.join(sorted(installs))}")
 
+    # Every installed package that stays is marked manual: a later `apt autoremove`
+    # (mgmt-host-baseline.yml runs one) then takes nothing this review did not name.
+    staying = {p["name"] for p in installed.values()} - named_names
+    unpin = sorted(n for n in pinned if matches(n, keep_pat))
     decision = {
         "purge": [{"package": f, "version": p["version"], "group": p["group"]}
                   for f, p in sorted(named.items())],
-        "mark_manual": sorted(set(keep_installed) - manual),
-        "pin_never_install": sorted(named_names),
+        "mark_manual": sorted(staying - manual),
+        "pin_never_install": sorted((set(pinned) - set(unpin)) | named_names),
+        "unpin": unpin,
         "install_recommends": False,
     }
     digest = hashlib.sha256(json.dumps(decision, sort_keys=True, separators=(",", ":"))
                             .encode()).hexdigest()
     return {
-        "schema": "goat-pkg-minimize-plan/v1",
+        "schema": "goat-pkg-minimize-plan/v2",
         "decision": decision,
         "sha256": digest,
         "refusals": refusals,
@@ -150,7 +173,8 @@ def main():
         return run(["apt-get", "-s", "-o", "Debug::NoLocking=1", "purge", "--no-auto-remove",
                     "-y", *pkgs])
 
-    out = plan(spec, installed, manual, simulate)
+    pinned = pinned_packages(spec["pin_file"]) if spec.get("pin_file") else set()
+    out = plan(spec, installed, manual, simulate, pinned)
     out["host"] = host_state(installed)
     json.dump(out, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")

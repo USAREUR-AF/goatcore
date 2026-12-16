@@ -28,8 +28,10 @@ def test_clean_purge_names_only_its_groups():
                         sim(["Purg byobu [5.1]", "Purg tmux [3.4]", "Conf x"]))
     assert out["refusals"] == []
     assert [p["package"] for p in out["decision"]["purge"]] == ["byobu", "tmux"]
-    assert out["decision"]["mark_manual"] == ["openssh-server"]
+    # every package that stays, kept or not, unless already manual
+    assert out["decision"]["mark_manual"] == ["openssh-server", "vim-tiny"]
     assert out["decision"]["pin_never_install"] == ["byobu", "tmux"]
+    assert out["decision"]["unpin"] == []
     assert out["decision"]["install_recommends"] is False
 
 
@@ -89,3 +91,37 @@ def test_parse_simulation():
     taken, installs = plan_mod.parse_simulation(
         "Reading...\nPurg a [1]\nRemv b:amd64 [2]\nInst c (3)\nConf c (3)\n")
     assert taken == {"a", "b"} and installs == {"c"}
+
+
+def test_what_a_purged_meta_pulled_in_is_marked_manual():
+    # ubuntu-server is purged; what it pulled in (auto-installed) stays and is marked
+    # manual, so a later apt autoremove cannot take it unreviewed.
+    spec = {"keep": [], "candidates": {"dependants": ["ubuntu-server"]}}
+    out = plan_mod.plan(spec, pkgs("ubuntu-server", "lvm2", "openssh-server"), {"openssh-server"},
+                        sim(["Purg ubuntu-server [1.539]"]))
+    assert out["refusals"] == []
+    assert out["decision"]["mark_manual"] == ["lvm2"]
+
+
+def test_earlier_pins_stay_and_a_pin_now_kept_is_dropped():
+    pinned = {"nano", "tmux", "byobu"}
+    spec = dict(SPEC, keep=SPEC["keep"] + ["tmux"], candidates={"radios": ["bluez"]})
+    out = plan_mod.plan(spec, pkgs("bluez", "curl"), set(), sim(["Purg bluez [5]"]), pinned)
+    assert out["refusals"] == []
+    assert out["decision"]["unpin"] == ["tmux"]
+    assert out["decision"]["pin_never_install"] == ["bluez", "byobu", "nano"]
+
+
+def test_a_dropped_pin_changes_the_hash():
+    a = plan_mod.plan(SPEC, pkgs("curl"), set(), sim([]), {"tmux"})
+    spec = dict(SPEC, keep=SPEC["keep"] + ["tmux"])
+    b = plan_mod.plan(spec, pkgs("curl"), set(), sim([]), {"tmux"})
+    assert a["decision"]["pin_never_install"] == ["tmux"] and b["decision"]["unpin"] == ["tmux"]
+    assert a["sha256"] != b["sha256"]
+
+
+def test_pinned_packages_reads_the_role_pin_file(tmp_path):
+    f = tmp_path / "goat-pkg-minimize.pref"
+    f.write_text("# Managed by goat\nPackage: byobu tmux\nPin: release *\nPin-Priority: -1\n")
+    assert plan_mod.pinned_packages(str(f)) == {"byobu", "tmux"}
+    assert plan_mod.pinned_packages(str(tmp_path / "absent")) == set()

@@ -14,8 +14,10 @@ name: pkg-minimize
 on:
   pull_request:
     paths:
-      # A role that adds a package must add it to the keep list.
+      # A role or playbook that adds a package must add it to the keep list.
       - 'ops/ansible/roles/**'
+      - 'ops/ansible/*.yml'
+      - 'ops/ansible/tasks/**'
       - 'ops/ansible/pkg-minimize.yml'
       - 'ops/ci/pkg-minimize-keep-list.py'
       - '.github/workflows/pkg-minimize.yml'
