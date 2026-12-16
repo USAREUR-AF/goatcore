@@ -46,7 +46,15 @@ PINS = {
         },
         "republisher": {
             "rollback": "pin-revert",
-            "mitigation": {"exposure": "mesh", "switch": "route-off", "route": "fed-out"},
+            "mitigation": {"exposure": "mesh", "switch": "feature-off", "setting": "fed_out_enabled"},
+        },
+        "docs": {
+            "rollback": "pin-revert",
+            "mitigation": {"exposure": "mesh", "switch": "route-off", "route": "goat-docs.yml"},
+        },
+        "bad-route": {
+            "rollback": "pin-revert",
+            "mitigation": {"exposure": "mesh", "switch": "route-off", "route": "../goat-docs.yml"},
         },
         "collector": {"rollback": "pin-revert", "mitigation": {"exposure": "none"}},
         "bare-port": {"rollback": "pin-revert",
@@ -88,7 +96,9 @@ def run(env, *extra, component="zenoh-router", hosts="localhost"):
            "-e", f"goat_mitigate_nft_path={env['bin'] / 'goat-mitigate-nft'}",
            "-e", "goat_mitigate_install_nft=false",
            "-e", f"goat_mitigate_systemctl={env['bin'] / 'systemctl'}",
-           "-e", "goat_mitigate_become=false"]
+           "-e", "goat_mitigate_become=false",
+           "-e", f"goat_mitigate_route_dir={env['tmp'] / 'dynamic'}",
+           "-e", f"goat_mitigate_route_keep_dir={env['tmp'] / 'kept'}"]
     if component is not None:
         cmd += ["-e", f"goat_mitigate_component={component}"]
     if hosts is not None:
@@ -141,7 +151,8 @@ def test_stop_switch_stops_then_starts_the_unit(env):
 
 @needs_ansible
 @pytest.mark.parametrize("component, words", [
-    ("republisher", "route-off"),
+    ("republisher", "feature-off"),
+    ("bad-route", "without a directory part"),
     ("collector", "exposure: none"),
     ("unstanza", "no mitigation: stanza"),
     ("not-a-component", "not in"),
@@ -207,3 +218,30 @@ def test_a_run_without_a_row_writes_no_ledger(env):
     r, _ = run(env, "--tags", "mitigate-throw", "-e", f"goat_mitigate_ledger_dir={ledger}")
     assert r.returncode == 0, r.stdout + r.stderr
     assert not ledger.exists()
+
+
+@needs_ansible
+def test_route_off_moves_the_dynamic_file_out_and_back(env):
+    dynamic = env["tmp"] / "dynamic"
+    dynamic.mkdir()
+    (dynamic / "goat-docs.yml").write_text("http: {}\n")
+    (dynamic / "other.yml").write_text("http: {}\n")
+    r, _ = run(env, "--tags", "mitigate-throw", component="docs")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (dynamic / "goat-docs.yml").exists()
+    assert (env["tmp"] / "kept" / "goat-docs.yml").read_text() == "http: {}\n"
+    assert (dynamic / "other.yml").exists()
+    r, _ = run(env, "--tags", "mitigate-throw", component="docs")
+    assert r.returncode == 0, "a second throw finds the route already off: " + r.stdout
+    r, _ = run(env, "--tags", "mitigate-lift", component="docs")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (dynamic / "goat-docs.yml").read_text() == "http: {}\n"
+    assert not (env["tmp"] / "kept" / "goat-docs.yml").exists()
+
+
+@needs_ansible
+def test_route_off_refuses_a_route_not_deployed_on_the_host(env):
+    (env["tmp"] / "dynamic").mkdir()
+    r, _ = run(env, "--tags", "mitigate-throw", component="docs")
+    assert r.returncode != 0
+    assert "the route is not deployed here" in r.stdout

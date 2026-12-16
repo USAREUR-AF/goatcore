@@ -17,6 +17,37 @@
   changed_when: (_goat_mitigate_nft.stdout_lines | last | default('')) == 'changed'
   when: goat_mitigate_stanza.switch == 'firewall-close'
 
+# route-off moves the component's Traefik dynamic file out of the watched directory, so Traefik
+# drops its router; the file is kept to put back on the lift. A deploy of the component while
+# the switch is thrown renders the file again, and so undoes the switch.
+- name: "The directory that keeps routes taken off"
+  ansible.builtin.file:
+    path: "{{ goat_mitigate_route_keep_dir }}"
+    state: directory
+    mode: "0750"
+  when: goat_mitigate_stanza.switch == 'route-off'
+
+- name: "Take the route {{ goat_mitigate_stanza.route | default('') }} off"
+  ansible.builtin.command:
+    argv: [mv, -f, "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}", "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}"]
+    removes: "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}"
+  when: goat_mitigate_stanza.switch == 'route-off'
+
+- name: "The route {{ goat_mitigate_stanza.route | default('') }} is off and kept"
+  ansible.builtin.stat:
+    path: "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}"
+  register: _goat_mitigate_kept
+  when: goat_mitigate_stanza.switch == 'route-off'
+
+- name: "Refuse a route that is in neither place"
+  ansible.builtin.assert:
+    that: [_goat_mitigate_kept.stat.exists]
+    fail_msg: >-
+      {{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }} is not on this host, and no
+      copy is kept in {{ goat_mitigate_route_keep_dir }}: the route is not deployed here.
+    quiet: true
+  when: goat_mitigate_stanza.switch == 'route-off'
+
 # mask --runtime --now stops the unit and refuses any start of it (a play, a dependency)
 # until the lift unmasks it or the host reboots; a reboot lifts the switch.
 - name: "Stop and mask {{ goat_mitigate_stanza.service | default('') }} until the lift or a reboot"

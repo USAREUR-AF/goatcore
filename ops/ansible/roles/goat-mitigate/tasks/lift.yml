@@ -6,6 +6,12 @@
   changed_when: (_goat_mitigate_nft.stdout_lines | last | default('')) == 'changed'
   when: goat_mitigate_stanza.switch == 'firewall-close'
 
+- name: "Put the route {{ goat_mitigate_stanza.route | default('') }} back"
+  ansible.builtin.command:
+    argv: [mv, -f, "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}", "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}"]
+    removes: "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}"
+  when: goat_mitigate_stanza.switch == 'route-off'
+
 - name: "Unmask {{ goat_mitigate_stanza.service | default('') }}"
   ansible.builtin.command:
     argv: ["{{ goat_mitigate_systemctl }}", unmask, --runtime, "{{ goat_mitigate_stanza.service }}"]

@@ -36,15 +36,16 @@
   ansible.builtin.assert:
     that:
       - goat_mitigate_stanza.exposure | default('') != 'none'
-      - goat_mitigate_stanza.switch | default('') in ['firewall-close', 'stop']
+      - goat_mitigate_stanza.switch | default('') in ['firewall-close', 'stop', 'route-off']
       - goat_mitigate_stanza.switch != 'firewall-close' or (goat_mitigate_stanza.ports | default([]) | length > 0)
       - goat_mitigate_stanza.switch != 'stop' or (goat_mitigate_stanza.service | default('') | length > 0)
+      - goat_mitigate_stanza.switch != 'route-off' or (goat_mitigate_stanza.route | default('') | string | length > 0)
     fail_msg: >-
       {{ goat_mitigate_component }} declares
       {{ 'exposure: none, so it has no switch to throw' if goat_mitigate_stanza.exposure | default('') == 'none'
          else 'switch: ' ~ (goat_mitigate_stanza.switch | default('(none)')) }}.
-      This play throws firewall-close (with ports) and stop (with service); route-off,
-      feature-off and credential-revoke are designed, not built
+      This play throws firewall-close (with ports), stop (with service) and route-off (with
+      route); feature-off and credential-revoke are designed, not built
       (docs/design/rapid-vulnerability-response.md section 2).
     quiet: true
 
@@ -64,3 +65,15 @@
       {{ goat_mitigate_component }} declares ports {{ _goat_mitigate_bad_ports | join(', ') }}:
       write each as <number>/tcp or <number>/udp, as goat-mitigate-nft takes them.
     quiet: true
+
+# route-off moves one file of Traefik's dynamic directory; a path could move any file.
+- name: A route-off route is the plain name of a file in Traefik's dynamic directory
+  ansible.builtin.assert:
+    that:
+      - goat_mitigate_stanza.route | string is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - goat_mitigate_stanza.route | string is not search('[^A-Za-z0-9._-]')
+    fail_msg: >-
+      {{ goat_mitigate_component }} declares route {{ goat_mitigate_stanza.route }}: name a file
+      of Traefik's dynamic directory, without a directory part.
+    quiet: true
+  when: goat_mitigate_stanza.switch == 'route-off'

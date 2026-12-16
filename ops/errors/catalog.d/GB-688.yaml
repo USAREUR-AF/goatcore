@@ -1,10 +1,10 @@
 code: GB-688
 tool: goatbuilder
 title: goatbuilder mitigate refused to throw or lift a component's switch
-what: "goatbuilder mitigate throws a component's mitigation switch on every goatnet it runs on, through the play its mitigation: stanza in ops/pins/fleet-pins.yaml names, and --lift reopens it (ADR 1340 decision 2). It refused before any host was changed: --reason or --ack is missing; the component is not in the pin file, declares no mitigation: stanza, declares exposure: none, or declares a switch that is designed but not built (route-off, feature-off, credential-revoke); its stanza names no ports or service for its switch, a port not written <number>/tcp or <number>/udp, no play or tags, or no verify command; the component runs on no goatnet; --lift found no open record under ops/release/mitigations/; or a record there could not be read."
+what: "goatbuilder mitigate throws a component's mitigation switch on every goatnet it runs on, through the play its mitigation: stanza in ops/pins/fleet-pins.yaml names, and --lift reopens it (ADR 1340 decision 2). It refused before any host was changed: --reason or --ack is missing; the component is not in the pin file, declares no mitigation: stanza, declares exposure: none, or declares a switch that is designed but not built (feature-off, credential-revoke); its stanza names no ports, service or route for its switch, a route with a directory part, a port not written <number>/tcp or <number>/udp, no play or tags, or no verify command; the component runs on no goatnet; --lift found no open record under ops/release/mitigations/; or a record there could not be read."
 causes:
   - "the component has no mitigation: stanza yet"
-  - "the stanza's switch is route-off, feature-off or credential-revoke, which this command does not throw"
+  - "the stanza's switch is feature-off or credential-revoke, which this command does not throw"
   - "--lift for a component whose switch was never thrown, or whose record was not committed to this checkout"
 fixes:
   - "add the component's mitigation: stanza to ops/pins/fleet-pins.yaml, with exposure, switch, its ports or service, play, degrades and verify; check it with ops/ci/check-mitigation-stanzas.py"

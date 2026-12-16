@@ -183,7 +183,7 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// The switch a component's stanza declares, for a throw or a lift, or why this command
-/// cannot throw it. Only `firewall-close` and `stop` are built.
+/// cannot throw it. `firewall-close`, `stop` and `route-off` are built.
 pub fn switch(name: &str, comp: &Value, lift: bool) -> std::result::Result<Switch, String> {
     let Some(m) = comp.get("mitigation").and_then(Value::as_object) else {
         return Err(format!("{name} declares no mitigation: stanza in {PINS} (ADR 1340 decision 1), so there is no switch to throw"));
@@ -220,10 +220,22 @@ pub fn switch(name: &str, comp: &Value, lift: bool) -> std::result::Result<Switc
             }
             unit
         }
+        "route-off" => {
+            let route = s("route");
+            let plain = route
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-');
+            if route.is_empty() || !plain || route.starts_with('.') {
+                return Err(format!(
+                    "{name} declares route {route:?}: name a file of Traefik's dynamic directory, without a directory part"
+                ));
+            }
+            route
+        }
         "" => return Err(format!("{name}'s stanza declares no switch")),
         other => {
             return Err(format!(
-                "{name} declares switch: {other}, which is designed, not built; this command throws firewall-close and stop (docs/design/rapid-vulnerability-response.md section 2)"
+                "{name} declares switch: {other}, which is designed, not built; this command throws firewall-close, stop and route-off (docs/design/rapid-vulnerability-response.md section 2)"
             ))
         }
     };
@@ -864,7 +876,7 @@ mod tests {
             c["mitigation"][k] = v;
             switch("c", &c, false).unwrap_err()
         };
-        assert!(with("switch", json!("route-off")).contains("designed, not built"));
+        assert!(with("switch", json!("feature-off")).contains("designed, not built"));
         assert!(with("exposure", json!("none")).contains("exposure: none"));
         assert!(with("ports", json!([7447])).contains("declares ports 7447: write each as"));
         assert!(with("ports", json!(["http/tcp", "7447/tcp"])).contains("declares ports http/tcp:"));
@@ -880,6 +892,22 @@ mod tests {
         assert!(switch("x", &json!({"rollback": "pin-revert"}), false)
             .unwrap_err()
             .contains("declares no mitigation: stanza"));
+    }
+
+    #[test]
+    fn route_off_takes_a_plain_file_name_only() {
+        let docs = |route: Value| {
+            json!({"mitigation": {"exposure": "mesh", "switch": "route-off", "route": route,
+                "play": {"playbook": "mitigate.yml", "throw": ["t"], "lift": ["l"]},
+                "verify": "test ! -e /etc/traefik/dynamic/goat-docs.yml"}})
+        };
+        assert_eq!(switch("goat-docs", &docs(json!("goat-docs.yml")), false).unwrap().target, "goat-docs.yml");
+        for bad in [json!("../goat-docs.yml"), json!("/etc/passwd"), json!(".hidden"), json!(""), json!("a b")] {
+            assert!(
+                switch("goat-docs", &docs(bad.clone()), false).unwrap_err().contains("without a directory part"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

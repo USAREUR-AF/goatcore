@@ -12,6 +12,10 @@ goat_mitigate_pins_file: "{{ playbook_dir }}/../pins/fleet-pins.yaml"
 goat_mitigate_nft_path: /usr/local/sbin/goat-mitigate-nft
 goat_mitigate_install_nft: true
 
+# route-off: Traefik's dynamic directory, and where a route taken off is kept until the lift.
+goat_mitigate_route_dir: "{{ traefik_dynamic_dir | default('/etc/traefik/dynamic') }}"
+goat_mitigate_route_keep_dir: /var/lib/goat/mitigate/routes
+
 # stop: the systemctl the switch calls.
 goat_mitigate_systemctl: systemctl
 
