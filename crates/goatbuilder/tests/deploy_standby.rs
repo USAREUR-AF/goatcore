@@ -209,6 +209,11 @@ fn without_replicated_standby_a_host_with_no_row_is_not_converged_and_nothing_is
     let out = w.verify();
     let t = text(&out);
     assert_ne!(out.status.code(), Some(0), "{t}");
-    assert!(t.contains("NOT converged — ledger tail: NO_LEDGER"), "{t}");
+    assert!(
+        t.contains(&format!(
+            "NOT converged — ledger tail: {B} | CHANGED | rc=0 | (stdout) NO_LEDGER"
+        )),
+        "{t}"
+    );
     assert!(!w.probed());
 }
