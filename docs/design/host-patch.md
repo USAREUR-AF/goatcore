@@ -30,6 +30,7 @@ Role: [`ops/ansible/roles/host-patch`](../../ops/ansible/roles/host-patch/). Pla
    - runs `apt-get full-upgrade` with bounded apt timeouts, keeping existing configuration files;
    - writes `<host>-apply-<time>.json`: the go, the kernel before, each package changed, added or removed with both versions, the held versions before and after, and whether a reboot is needed;
    - fails if any held package's version changed or a kernel flavour was added. The record is written first, so a failed run still leaves one.
+   - when no reboot is needed, runs the health gate described under Reboot straight away, so the next host waits for this one either way.
 4. **Reboot**, only when `/var/run/reboot-required` exists. A Raspberry Pi, or a host whose encrypted root `/etc/crypttab` does not unlock by TPM2, waits for a passphrase at its console. The role reboots such a host only with `host_patch_console_attended=true`. Otherwise it fails with the reboot owed and the host still up. After the reboot the role waits until every container that ran before runs again, no unit has failed that had not failed before, and the mesh shows the state it had before. Then it writes `<host>-reboot-<time>.json` with the kernel before and after.
 
 The play runs with `serial: 1` and `any_errors_fatal`, so a host that fails any step stops the run before the next host starts. `target` must name hosts, and apply refuses a target that resolves to more than one host, because a go is given per host.

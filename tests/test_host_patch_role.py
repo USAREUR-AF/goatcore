@@ -11,9 +11,10 @@ safe, so this test reads the task files and checks it:
   match, before its first change to the host; the holds come before the
   upgrade; the evidence is written before the assert that no pin moved.
 - every apt-get call carries host_patch_apt_options (bounded, F-368).
-- the full-upgrade simulation keeps removals (Remv) as well as installs and
+- the full-upgrade simulation keeps removals (Remv, Purg) as well as installs and
   upgrades, and is the same program in check and apply, so a removal is in
   what the go is given on and in the reviewed-check comparison.
+- apply runs the health gate after the upgrade whether or not the host reboots.
 - reboot.yml asserts the console rule before it reboots, and runs the health
   gate after.
 - the play runs serial 1 with any_errors_fatal.
@@ -118,6 +119,17 @@ class ApplyOrder(unittest.TestCase):
         self.assertLess(evidence, pin)
 
 
+    def test_health_gate_after_the_upgrade_with_or_without_reboot(self):
+        pin = index(self.t, lambda t: module_of(t) == "assert"
+                    and "host_patch_held_after" in str(t["ansible.builtin.assert"]["that"]), "pin assert")
+        reboot = index(self.t, lambda t: t.get("ansible.builtin.include_tasks") == "reboot.yml", "reboot")
+        health = index(self.t, lambda t: t.get("ansible.builtin.include_tasks") == "health.yml"
+                       and t.get("vars", {}).get("host_patch_health_stage") == "after", "health after")
+        self.assertEqual(self.t[reboot]["when"], "host_patch_reboot_needed | bool")
+        self.assertEqual(self.t[health]["when"], "not (host_patch_reboot_needed | bool)")
+        self.assertLess(pin, health)
+
+
 class AptIsBounded(unittest.TestCase):
     def test_every_apt_get_carries_the_options(self):
         for f in sorted((ROLE / "tasks").glob("*.yml")):
@@ -133,6 +145,7 @@ Reading package lists...
 Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
 Inst linux-image-6.8.0-60-generic (6.8.0-60.63 Ubuntu:24.04/noble-updates [amd64])
 Remv libfoo1 [1.2-1]
+Purg libbar2 [2.0-3]
 Conf libssl3t64 (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
 """
 
@@ -158,6 +171,7 @@ class SimulationKeepsRemovals(unittest.TestCase):
             "libssl3t64\tInst\t3.0.13-0ubuntu3.4\t3.0.13-0ubuntu3.5",
             "linux-image-6.8.0-60-generic\tInst\t-\t6.8.0-60.63",
             "libfoo1\tRemv\t1.2-1\t-",
+            "libbar2\tPurg\t2.0-3\t-",
         ])
 
 
