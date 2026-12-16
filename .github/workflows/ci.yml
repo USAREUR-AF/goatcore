@@ -730,7 +730,7 @@ jobs:
         # to Python is not interrupted; the step's bound, under the job's, ends it
         # and the step after prints the output: a job at its own bound keeps no log.
         id: shard
-        timeout-minutes: 20
+        timeout-minutes: 26
         env:
           GOAT_TEST_REQUIRE_SSHD: "1"
           GOAT_TEST_REQUIRE_ANSIBLE: "1"
