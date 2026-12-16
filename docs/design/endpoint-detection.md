@@ -361,7 +361,7 @@ A finding whose tag verifies but whose provenance does not match is tag misuse: 
 | Section | Content |
 |---|---|
 | Run | Run id, starter, window, the manifest's signature check |
-| Expected | For each host and scenario: seen or missed at each hop the scenario names, with the time each hop was reached, and the page hop as not expected when the scenario's rule is `detect-only` or its severity is below high; or not run, with the sensor or query the host lacks |
+| Expected | For each host and scenario: seen or missed at each hop the scenario names, with the time each hop was reached; the page hop is given for each rule the scenario expects, and as not expected for a rule that is `detect-only` or whose severity is below high; or not run, with the sensor or query the host lacks |
 | Real | Every finding and every tagged event in the window that did not match, each with the reason it did not match |
 
 A missed hop is a defect against the part that dropped it.
