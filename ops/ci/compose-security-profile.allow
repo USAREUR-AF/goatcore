@@ -9,7 +9,6 @@
 # needs a reason the file cannot carry a profile yet.
 #
 # Seeded 2026-12-16 from the tree as it stood: every compose file with a service.
-ops/ansible/roles/audit-subscriber/templates/docker-compose.yml.j2
 ops/ansible/roles/consistency-console/templates/docker-compose.aggregate.yml.j2
 ops/ansible/roles/consistency-console/templates/docker-compose.yml.j2
 ops/ansible/roles/consistency-health/templates/docker-compose.yml.j2

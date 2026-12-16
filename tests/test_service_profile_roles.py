@@ -47,6 +47,10 @@ CONVERTED = {
         "fabric_health_identity_source": "spire",
         "fabric_health_spiffe_helper_image": "registry.example/spiffe-helper@sha256:" + "2" * 64,
     }),
+    "audit-subscriber": ("docker-compose.yml.j2", {
+        "site_id": "test",
+        "audit_subscriber_image": "registry.example/audit-subscriber@sha256:" + "1" * 64,
+    }),
 }
 
 PLAY = """\
