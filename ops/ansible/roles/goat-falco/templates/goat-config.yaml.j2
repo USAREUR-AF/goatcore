@@ -2,14 +2,10 @@
 # Merged over /etc/falco/falco.yaml (its config_files names this directory).
 engine:
   kind: modern_ebpf
-# goat's rules only: every output names the fields goat-edr's Falco adapter
-# reads (crates/goat-edr/src/falco.rs).
-rules_files:
-{% for f in goat_falco_rules_files %}
-  - {{ f }}
-{% endfor %}
-# config.d appends to falco.yaml's lists, so the package's default rules files
-# still load. Every rule is off but those tagged goat.
+# Falco reads one rules file, goat's pack ({{ goat_falco_rules_path }}): the unit's
+# drop-in ({{ goat_falco_unit_dropin }}) sets rules_files on Falco's command line,
+# since config.d can only add to falco.yaml's list. Every rule is off but those
+# tagged goat.
 rules:
   - disable:
       rule: "*"
