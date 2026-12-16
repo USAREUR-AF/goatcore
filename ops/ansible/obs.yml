@@ -301,6 +301,23 @@
       register: _registry_wal_rules_before
       when: portal_store | default('sqlite') == 'postgres'
 
+    - name: Check for an existing Prometheus rules directory
+      ansible.builtin.stat:
+        path: "{{ compose_dest_dir }}/prometheus/rules"
+      register: audit_rules_directory
+
+    # Copy this rule first so an isolated change reloads Prometheus without
+    # restarting it for unrelated files in the tree sync.
+    - name: Stage audit rules and activate changes
+      ansible.builtin.copy:
+        src: "{{ compose_src_dir }}/prometheus/rules/audit-subscriber.yml"
+        dest: "{{ compose_dest_dir }}/prometheus/rules/audit-subscriber.yml"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart obs prometheus
+      when: audit_rules_directory.stat.isdir | default(false)
+
     - name: Sync compose tree (docker-compose.yml + prometheus/ + grafana/)
       ansible.builtin.copy:
         src: "{{ compose_src_dir }}/"
