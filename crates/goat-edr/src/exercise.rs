@@ -323,8 +323,10 @@ impl RunLedger {
     /// counts as admitted only once that write is synced, so a last line without
     /// its newline is a write cut short, never an admission: it is cut off, not
     /// read as an id, before the new id is written. The ledger's directory is
-    /// synced after the write too, so a ledger created by this claim is still
-    /// found by its name after a crash and the id cannot be admitted again.
+    /// synced before anything is read or written, so a ledger this claim
+    /// created is still found by its name after a crash and no id in it can be
+    /// admitted again; a ledger whose directory cannot be synced admits nothing
+    /// and consumes no id.
     fn claim(&self, run_id: &str) -> Result<bool> {
         let ctx = || format!("ledger {}", self.path.display());
         let mut f = OpenOptions::new()
@@ -334,6 +336,9 @@ impl RunLedger {
             .open(&self.path)
             .with_context(ctx)?;
         f.lock().with_context(ctx)?;
+        File::open(ledger_dir(&self.path))
+            .and_then(|d| d.sync_all())
+            .with_context(ctx)?;
         let mut held = String::new();
         f.read_to_string(&mut held).with_context(ctx)?;
         let whole = held.rfind('\n').map_or(0, |i| i + 1);
@@ -345,7 +350,6 @@ impl RunLedger {
         }
         f.write_all(format!("{run_id}\n").as_bytes())
             .and_then(|()| f.sync_all())
-            .and_then(|()| File::open(ledger_dir(&self.path))?.sync_all())
             .with_context(ctx)?;
         Ok(true)
     }
@@ -602,6 +606,27 @@ mod tests {
             Path::new("/var/lib/x")
         );
         assert_eq!(ledger_dir(Path::new("runs")), Path::new("."));
+    }
+
+    #[test]
+    fn a_ledger_whose_directory_cannot_be_synced_admits_nothing_and_consumes_no_id() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs");
+        std::fs::write(&path, "").unwrap();
+        // Search and write, but no read: the directory cannot be opened.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o300)).unwrap();
+        let openable = File::open(dir.path()).is_ok(); // true only for a privileged user
+        let claimed = RunLedger::new(&path).claim("run-a");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let held = std::fs::read_to_string(&path).unwrap();
+        if openable {
+            assert!(claimed.unwrap());
+            assert_eq!(held, "run-a\n");
+        } else {
+            assert!(claimed.is_err());
+            assert_eq!(held, "");
+        }
     }
 
     #[test]
