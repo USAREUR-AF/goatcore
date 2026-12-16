@@ -1278,3 +1278,41 @@ def test_an_answer_without_usage_is_charged_its_ceiling_and_stops_the_run(name, 
     expect = dt.call_cost_usd({"input_tokens": ceiling_in, "output_tokens": max_out}, PRICES)
     assert meter.usd == [pytest.approx(expect)] and expect > 0
     assert led.spent[name] == pytest.approx(expect)
+
+
+def _refused_run(name, body, monkeypatch):
+    """Runs one turn of the loop on an answer; returns the refusal, the meter's charges, the ledger, the ceiling
+    and the commands run."""
+    monkeypatch.setenv("DT_LIVE_KEY", "k")
+    cfg = dt.validate_config(live_cfg(name))
+    adapter = dt.make_adapter(cfg, name, cfg["providers"][name]["models"][0], "Task.", post=FakePost((200, body, "")))
+    meter = Charged()
+    led = dt.Ledger(cfg, meter=meter)
+    ceiling_in = adapter.count_input([])
+    ran = []
+    with pytest.raises(dt.Refused) as e:
+        dt.run_loop(adapter, lambda c: ran.append(c) or "", LIMITS, name, led)
+    ceiling = dt.call_cost_usd({"input_tokens": ceiling_in, "output_tokens": LIMITS["turn_tokens"] - ceiling_in}, PRICES)
+    return e.value, meter, led, ceiling, ran
+
+
+@pytest.mark.parametrize("name", ["azure", "vertex"])
+@pytest.mark.parametrize("model", ["missing", None, "", "  ", 5, ["gpt-5.4"]])
+def test_an_openai_format_answer_that_does_not_name_its_model_stops_the_run(name, model, monkeypatch):
+    body = dict(openai_answer("x", ["ls"])[1])
+    if model == "missing":
+        del body["model"]
+    else:
+        body["model"] = model
+    err, meter, led, ceiling, ran = _refused_run(name, body, monkeypatch)
+    assert err.code == dt.E_PROVIDER and "model" in str(err)
+    assert ran == [] and meter.usd == [pytest.approx(ceiling)] and ceiling > 0
+    assert led.spent[name] == pytest.approx(ceiling)
+
+
+@pytest.mark.parametrize("name", ["azure", "vertex"])
+def test_an_answer_from_a_barred_model_is_charged_its_ceiling_before_the_run_stops(name, monkeypatch):
+    body = dict(openai_answer("x", ["ls"], model="claude-x")[1])
+    err, meter, led, ceiling, ran = _refused_run(name, body, monkeypatch)
+    assert err.code == dt.E_PROVIDER and "claude-x" in str(err)
+    assert ran == [] and meter.usd == [pytest.approx(ceiling)]
