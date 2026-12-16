@@ -45,6 +45,8 @@ MAP_FORM = re.compile(r"""^\s*(["']?)GODEBUG\1\s*:(?P<v>.*?)\s*(?:\s#.*)?$""")
 NOT_LITERAL = ("$", "{{", "{%")
 ENV_NAME = re.compile(r"(^|.*\.)env(\..*)?$")
 INPUTS = ROOT / "ops/ci/python-job-inputs.txt"
+# A list-form GODEBUG value in the tree, whole: group 1 is `- GODEBUG=`, group 2 the value.
+LIST_VALUE = re.compile(r"""(^\s*-\s*GODEBUG=)([^\s#"']+)""", re.M)
 SETS_GODEBUG = re.compile(r"(?<![A-Za-z0-9_])GODEBUG[\"']?\s*[=:]")
 
 
@@ -192,8 +194,10 @@ class ComposeGodebugIsLiteral(unittest.TestCase):
                          "a name this test reads is not in %s" % INPUTS.relative_to(ROOT))
 
     def test_the_godebug_lines_in_the_tree_are_read(self):
-        # Each compose file that sets GODEBUG today is scanned, and its value
-        # replaced by an interpolation is refused.
+        # Each compose file that sets GODEBUG today is scanned, and its value,
+        # whole, replaced by an interpolation or by nothing is refused. The
+        # value is taken whole: a file may carry more than multipathtcp=0
+        # (`GODEBUG=multipathtcp=0,fips140=only`).
         for rel in ("ops/compose/mgmt-host/docker-compose.yml",
                     "ops/compose/relay-health-standalone/docker-compose.public.yml",
                     "ops/netbird-loadtest/stack/compose.yml"):
@@ -202,9 +206,15 @@ class ComposeGodebugIsLiteral(unittest.TestCase):
             text = p.read_text()
             self.assertIn("GODEBUG=multipathtcp=0", text, rel)
             self.assertEqual(refusals(text), [], rel)
-            bad = text.replace("GODEBUG=multipathtcp=0", "GODEBUG=${SIGNAL_GODEBUG:-multipathtcp=0}")
+            bad = LIST_VALUE.sub(r"\1${SIGNAL_GODEBUG:-\2}", text)
+            self.assertNotEqual(bad, text, rel)
             self.assertTrue(refusals(bad), rel)
-            self.assertTrue(refusals(text.replace("GODEBUG=multipathtcp=0", "GODEBUG=")), rel)
+            self.assertTrue(refusals(LIST_VALUE.sub(r"\1", text)), rel)
+
+    def test_a_whole_value_is_replaced(self):
+        line = "      - GODEBUG=multipathtcp=0,fips140=only  # off\n"
+        self.assertEqual(LIST_VALUE.sub(r"\1", line), "      - GODEBUG=  # off\n")
+        self.assertEqual(len(refusals(LIST_VALUE.sub(r"\1", line))), 1)
 
     def test_each_form(self):
         literal = (
