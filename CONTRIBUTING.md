@@ -120,11 +120,11 @@ A change written with an AI agent has four roles ([ADR 1334](docs/adr/1334-a-cha
 | Author | the person who directed the work; the organization's GitHub App pushes the commits and opens the pull request |
 | Automated review | CodeQL code scanning |
 | Automated review | CodeRabbit, on public repositories; an in-house reviewer on repositories that hold unpublished security fixes |
-| Approver | a member of the platform team (GitHub team `goat-platform`). Other owners may review, but only a platform team member's approval counts on a pull request the agent App opened. The person who directed the work may approve, except on a path `CODEOWNERS` lists as sensitive (secrets, publishing, signing and the workflows that reach them), where a different platform team member approves |
+| Approver | a code owner (GitHub team `goat-owners`). The person who directed the work may approve, except on a path `CODEOWNERS` lists as sensitive (secrets, publishing, signing and the workflows that reach them), where a different owner approves |
 
 Every commit's author and committer is the person who directed the work, under their GitHub noreply address, with their `Signed-off-by` line and their own signing key. The message may end with the line `(with automated tooling)`. No AI or bot name goes in the author, the committer, a `Co-authored-by` trailer or the message.
 
-Only the platform team member's approval counts. Before you ask for it, fix or answer every CodeQL and CodeRabbit finding in the pull request. An answer says why the finding does not apply or where it is handled.
+Only a code owner's approval counts. Before you ask for it, fix or answer every CodeQL and CodeRabbit finding in the pull request. An answer says why the finding does not apply or where it is handled.
 
 ## Outside contributions
 
