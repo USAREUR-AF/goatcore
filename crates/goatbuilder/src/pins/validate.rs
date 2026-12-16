@@ -342,7 +342,74 @@ pub fn validate(p: &Paths, t: &Table) -> Result<Vec<(String, String)>> {
         return die(null_pins_refusal(&missing));
     }
     check_member_over(t, &member_of)?;
+    check_image_registry(p, t)?;
     Ok(member_of)
+}
+
+// --- ADR 1350: a goatnet's own image registry -------------------------------------
+// Mirrors goat_consistency.resolve.check_image_registry word for word.
+
+/// What a member host needs to reach a non-loopback image_registry: the
+/// docker-engine role's certs.d files (ADR 1350 decision 5).
+const REGISTRY_TRUST_VARS: [&str; 3] = [
+    "docker_engine_image_registry_ca_src",
+    "docker_engine_image_registry_client_cert_src",
+    "docker_engine_image_registry_client_key_src",
+];
+
+/// A goatnet's image_registry holds digests only, and a non-loopback one needs
+/// every member's client-certificate settings.
+pub fn check_image_registry(p: &Paths, t: &Table) -> Result<()> {
+    let mut all_scope: Option<BTreeMap<String, (Value, String)>> = None;
+    for (gn, gspec) in &t.goatnets {
+        let registry = image_registry_of(&t.goatnets, gn);
+        if registry.is_empty() {
+            continue;
+        }
+        let members = members_of(gspec);
+        for (cname, spec) in &t.components {
+            if registry_for(spec, gn).is_none() {
+                continue;
+            }
+            for m in &members {
+                if let (Some(v), _) = resolve(spec, m, gn) {
+                    let v = py_str(&v);
+                    if !is_digest(&v) {
+                        return die(format!("component '{cname}' resolves to '{v}' for '{m}', a tag: goatnet '{gn}' names `image_registry:`, which is filled by digest only. Pin the deviation by digest (@sha256:...)"));
+                    }
+                }
+            }
+        }
+        if registry_is_loopback(&registry) {
+            continue;
+        }
+        if all_scope.is_none() {
+            all_scope = Some(all_scope_vars(p)?);
+        }
+        let all = all_scope.as_ref().unwrap();
+        for m in &members {
+            let scope = scope_vars(p, &p.group_vars().join(m))?;
+            let unset: Vec<&str> = REGISTRY_TRUST_VARS
+                .iter()
+                .copied()
+                .filter(|v| {
+                    !scope
+                        .get(*v)
+                        .or_else(|| all.get(*v))
+                        .and_then(|(val, _)| val.as_str())
+                        .is_some_and(|s| !s.trim().is_empty())
+                })
+                .collect();
+            if !unset.is_empty() {
+                return die(format!(
+                    "goatnet '{gn}' names `image_registry: {registry}`, and member '{m}' sets no {} in {}/{m}/ or group_vars/all.yml: its hosts could not present a client certificate to the registry (docs/design/goat-image-registry.md section 5)",
+                    unset.join(", "),
+                    p.rel(&p.group_vars())
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // --- ADR 1256: a member deviation names the goatnet value it overrides ----------

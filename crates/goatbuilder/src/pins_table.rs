@@ -215,10 +215,12 @@ pub fn table_from_values(
         _ => return die("fleet-pins.yaml: `components:` must be a non-empty mapping".into()),
     };
     for (cname, spec) in &components {
-        if get(spec, OPTED_KEY).is_some() {
-            return die(format!(
-                "component '{cname}': `{OPTED_KEY}:` is not a key a table may set"
-            ));
+        for private in [OPTED_KEY, REGISTRY_KEY] {
+            if get(spec, private).is_some() {
+                return die(format!(
+                    "component '{cname}': `{private}:` is not a key a table may set"
+                ));
+            }
         }
     }
     let lite = match lite()? {
@@ -226,6 +228,7 @@ pub fn table_from_values(
         None => BTreeSet::new(),
     };
     apply_opt_in(&goatnets, &mut components)?;
+    apply_image_registry(&goatnets, &mut components)?;
     // A checkout whose only goatnet is a goatlite (an open-source export) declares
     // none in fleet-pins.yaml and one in the sidecar; the merged table must not be empty.
     if goatnets.is_empty() {
@@ -301,6 +304,101 @@ pub fn apply_opt_in(
         }
     }
     Ok(())
+}
+
+/// A goatnet whose row names `image_registry: <host>[:<port>]/<namespace>` pulls
+/// every image pin from its own registry (ADR 1350; resolve.py
+/// `apply_image_registry`, same words): the pin keeps its fully qualified
+/// upstream name and digest under the namespace. The loader records the
+/// registry on each image component under this key, which no table may write
+/// itself; `resolve` rewrites the value it returns.
+pub const REGISTRY_KEY: &str = "_image_registry";
+
+fn image_registry_ok(reg: &str) -> bool {
+    regex::Regex::new(r"^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+$")
+        .unwrap()
+        .is_match(reg)
+}
+
+/// The `<host>[:<port>]` of an image_registry value: the certs.d directory name.
+pub fn registry_host(registry: &str) -> &str {
+    registry.split('/').next().unwrap_or(registry)
+}
+
+/// Docker reaches a loopback registry over plain HTTP with no certs.d entry.
+pub fn registry_is_loopback(registry: &str) -> bool {
+    let host = registry_host(registry).split(':').next().unwrap_or("");
+    host == "localhost" || host.starts_with("127.")
+}
+
+/// `reference` as `registry` serves it: the fully qualified upstream name and
+/// the digest under the registry's namespace (a Docker Hub short name is
+/// qualified first: `postgres@...` is `docker.io/library/postgres@...`).
+pub fn served_from(reference: &str, registry: &str) -> String {
+    let first = reference.split('/').next().unwrap_or("");
+    let qualified = if !reference.contains('/')
+        || !(first.contains('.') || first.contains(':') || first == "localhost")
+    {
+        if reference.contains('/') {
+            format!("docker.io/{reference}")
+        } else {
+            format!("docker.io/library/{reference}")
+        }
+    } else {
+        reference.to_string()
+    };
+    format!("{registry}/{qualified}")
+}
+
+/// The goatnet's image_registry, or "" when its row names none.
+pub fn image_registry_of(goatnets: &Map<String, Value>, goatnet: &str) -> String {
+    match goatnets.get(goatnet).and_then(|g| get(g, "image_registry")) {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => py_str(v),
+    }
+}
+
+pub fn apply_image_registry(
+    goatnets: &Map<String, Value>,
+    components: &mut Map<String, Value>,
+) -> Result<()> {
+    let mut regs = Map::new();
+    for (gn, gspec) in goatnets {
+        let Some(reg) = get(gspec, "image_registry") else {
+            continue;
+        };
+        match reg.as_str() {
+            Some(r) if image_registry_ok(r) => {
+                regs.insert(gn.clone(), Value::String(r.to_string()));
+            }
+            _ => {
+                return die(format!(
+                    "goatnet '{gn}': `image_registry:` '{}' must be <host>[:<port>]/<namespace>, such as registry.example.internal:5443/goat (docs/design/goat-image-registry.md)",
+                    py_str(reg)
+                ))
+            }
+        }
+    }
+    for spec in components.values_mut() {
+        let image = match get(spec, "artifact_type") {
+            None | Some(Value::Null) => true,
+            Some(v) => v.as_str() == Some("image") || v.as_str() == Some(""),
+        };
+        if let Some(o) = spec.as_object_mut() {
+            o.remove(REGISTRY_KEY);
+            if !regs.is_empty() && image {
+                o.insert(REGISTRY_KEY.into(), Value::Object(regs.clone()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The image_registry `goatnet` serves `spec` from, when it names one.
+pub fn registry_for<'a>(spec: &'a Value, goatnet: &str) -> Option<&'a str> {
+    get(spec, REGISTRY_KEY)
+        .and_then(|m| get(m, goatnet))
+        .and_then(|v| v.as_str())
 }
 
 /// True when `spec` is an opt-in component that `goatnet` did not opt in to.
