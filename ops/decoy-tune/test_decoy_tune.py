@@ -1221,3 +1221,60 @@ def test_a_command_key_reference_prints_the_key(tmp_path):
     dt.validate_config(cfg)
     for bad in ({"command": []}, {"command": "gcloud"}, {"command": ["a", ""]}):
         assert "reference" in refused(live_cfg("vertex", key=bad), dt.E_PROVIDER)
+
+
+@pytest.mark.parametrize("model", [
+    "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3",
+    "arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-120b-1:0",
+    "gpt-oss-120b", "openai/gpt-oss-120b", "US.openai.gpt-oss"])
+def test_a_bedrock_model_must_be_a_plain_id_that_shows_its_vendor(model):
+    cfg = live_cfg("bedrock")
+    cfg["providers"]["bedrock"]["models"] = [model]
+    assert "vendor" in refused(cfg, dt.E_PROVIDER)
+    good = dt.validate_config(live_cfg("bedrock"))
+    with pytest.raises(dt.Refused) as e:
+        dt.make_adapter(good, "bedrock", model, "t", post=FakePost())
+    assert e.value.code == dt.E_PROVIDER
+
+
+@pytest.mark.parametrize("model", ["openai.gpt-oss-120b-1:0", "us.deepseek.r1-v1:0", "global.mistral.large-3",
+                                   "eu.qwen.qwen3-235b-a22b-2507-v1:0"])
+def test_a_plain_bedrock_model_id_is_accepted(model):
+    cfg = live_cfg("bedrock")
+    cfg["providers"]["bedrock"]["models"] = [model]
+    dt.validate_config(cfg)
+
+
+class Charged:
+    def __init__(self):
+        self.usd = []
+
+    def _held(self):
+        pass
+
+    def charge(self, provider, usd):
+        self.usd.append(usd)
+
+
+@pytest.mark.parametrize("name,usage", [("bedrock", None), ("bedrock", {"inputTokens": 5}),
+                                        ("azure", None), ("azure", {"prompt_tokens": 5}),
+                                        ("vertex", {"prompt_tokens": "5", "completion_tokens": 1})])
+def test_an_answer_without_usage_is_charged_its_ceiling_and_stops_the_run(name, usage, monkeypatch):
+    monkeypatch.setenv("DT_LIVE_KEY", "k")
+    cfg = dt.validate_config(live_cfg(name))
+    status, body, text = (bedrock_answer if name == "bedrock" else openai_answer)("x", ["ls"])
+    body = dict(body)
+    del body["usage"]
+    if usage is not None:
+        body["usage"] = usage
+    adapter = dt.make_adapter(cfg, name, cfg["providers"][name]["models"][0], "Task.", post=FakePost((status, body, text)))
+    meter = Charged()
+    led = dt.Ledger(cfg, meter=meter)
+    ceiling_in = adapter.count_input([])
+    max_out = LIMITS["turn_tokens"] - ceiling_in
+    with pytest.raises(dt.Refused) as e:
+        dt.run_loop(adapter, lambda c: "", LIMITS, name, led)
+    assert e.value.code == dt.E_PROVIDER and "usage" in str(e.value)
+    expect = dt.call_cost_usd({"input_tokens": ceiling_in, "output_tokens": max_out}, PRICES)
+    assert meter.usd == [pytest.approx(expect)] and expect > 0
+    assert led.spent[name] == pytest.approx(expect)
