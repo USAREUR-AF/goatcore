@@ -117,10 +117,10 @@ A change written with an AI agent has four roles ([ADR 1334](docs/adr/1334-a-cha
 
 | Role | Who |
 |---|---|
-| Author | the person who directed the work; the organization's GitHub App pushes the commits and opens the pull request |
+| Author | the person who directed the work, who opens the pull request (ADR 1334, Amendment 1); the organization's GitHub App may push the commits |
 | Automated review | CodeQL code scanning |
 | Automated review | CodeRabbit, on public repositories; an in-house reviewer on repositories that hold unpublished security fixes |
-| Approver | a code owner (GitHub team `goat-owners`). The person who directed the work may approve, except on a path `CODEOWNERS` lists as sensitive (secrets, publishing, signing and the workflows that reach them), where a different owner approves |
+| Approver | a code owner (GitHub team `goat-owners`) other than the person who opened the pull request, since GitHub refuses that person's approval. On a path `CODEOWNERS` lists as sensitive (secrets, publishing, signing and the workflows that reach them), the approving owner is also not an author or committer of any of its commits |
 
 Every commit's author and committer is the person who directed the work, under their GitHub noreply address, with their `Signed-off-by` line and their own signing key. The message may end with the line `(with automated tooling)`. No AI or bot name goes in the author, the committer, a `Co-authored-by` trailer or the message.
 
