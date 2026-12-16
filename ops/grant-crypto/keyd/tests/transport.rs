@@ -829,3 +829,37 @@ fn a_core_storage_that_comes_up_while_the_query_is_in_flight_is_not_read_as_free
     let e = answer.expect_err("a core storage that was not asked must not read as free");
     assert!(e.to_string().contains("core storage"), "{e}");
 }
+
+#[test]
+fn the_core_storage_withdrawn_while_the_query_is_in_flight_is_an_error() {
+    let port: u16 = 47471;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, _) = minted("rs", 1);
+    let core = core_storage(&router, None);
+    // Another complete queryable over the set holds each query open for a
+    // while, then finishes with no answer.
+    let _slow = other_queryable(port, |q| {
+        let q = q.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(q);
+        });
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    // The core storage and its status are routed when the query is sent and
+    // go away before it ends.
+    let gone = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(core);
+    });
+    let answer = publisher.holds("keys/rs/1");
+    gone.join().expect("withdraw thread");
+    let e = answer.expect_err("a core storage gone when the query ends must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
+}
