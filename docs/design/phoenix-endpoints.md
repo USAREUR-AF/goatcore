@@ -37,8 +37,8 @@ A JSON file, signed beside it as `<FILE>.sig` with
 It is read as every rebuild record is ([`phoenix-root-of-trust.md`](phoenix-root-of-trust.md) §5): the
 signature must verify for the recorder against `goatnet_rebuild_approvers` in this namespace (the
 extract's site group, `group_vars/<site>_hosts`, else `group_vars/all`, as the import reads it; a file of
-either that cannot be read or parsed refuses the check (GB-676) rather than letting a lower file's older
-list stand; a site that is not a
+either that cannot be read or parsed, or a group directory that is there and cannot be listed, refuses the
+check (GB-676) rather than letting a lower file's older list stand; a site that is not a
 plain name of letters, digits, `-` and `_` is refused with GB-242, as is an extract whose `goatnet` is
 not `--env`), and
 `env`, `scope` and `compromised_since` must be this eviction's, with `time` after `compromised_since`.
@@ -62,8 +62,8 @@ not `--env`), and
 | `tpm_quote` | never yet: quote verification is designed, not built | held: "attestation is not built" |
 
 `goatnet_known_good_media` is a list in `group_vars/all`, each `{name, sha256}`, read from the files in
-Ansible's precedence; a `group_vars/all` file that cannot be read or parsed refuses the check (GB-676)
-rather than letting a lower file's older list stand; an entry of another
+Ansible's precedence; a `group_vars/all` file that cannot be read or parsed, or a `group_vars/all/`
+directory that cannot be listed, refuses the check (GB-676) rather than letting a lower file's older list stand; an entry of another
 shape refuses the run (GB-676). An empty or missing list accepts no fresh install.
 
 Every record accepted: exit 0. Any record held: refused with GB-676 (exit 1), naming each held machine.

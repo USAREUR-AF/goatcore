@@ -51,9 +51,9 @@ pub struct Verdict {
 }
 
 /// A key's value in a group's files, read in group_value's precedence,
-/// highest first. A file that cannot be read or parsed is an error: skipping
-/// it, as group_value does, could fall through to an older value in a lower
-/// file.
+/// highest first. A file that cannot be read or parsed, or a group directory
+/// that cannot be listed, is an error: skipping it, as group_value does, could
+/// fall through to an older value in a lower file.
 fn group_value_strict(
     repo: &Path,
     group: &str,
@@ -64,13 +64,24 @@ fn group_value_strict(
         gv.join(format!("{group}.yml")),
         gv.join(format!("{group}.yaml")),
     ];
-    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
-        let mut more: Vec<_> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
-            .collect();
-        more.sort();
-        files.extend(more);
+    // The group's directory is optional; one that is there and cannot be
+    // listed, or an entry that cannot be read, refuses: a file it hides
+    // could hold the value that overrides a lower one.
+    let dir = gv.join(group);
+    match std::fs::read_dir(&dir) {
+        Ok(rd) => {
+            let mut more = Vec::new();
+            for e in rd {
+                let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+                if p.extension().is_some_and(|x| x == "yml" || x == "yaml") {
+                    more.push(p);
+                }
+            }
+            more.sort();
+            files.extend(more);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
     }
     for f in files.iter().rev() {
         let t = match std::fs::read_to_string(f) {
@@ -1011,5 +1022,35 @@ mod tests {
             );
             assert!(format!("{e:#}").contains(says), "{what}: {e:#}");
         }
+    }
+
+    /// A group directory that is there but cannot be listed refuses the
+    /// check; it never falls through to the group's .yml file.
+    #[test]
+    fn a_group_directory_that_cannot_be_listed_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, sha) = tree(&ana, &ana_pub, &media_list());
+        let gv = t.path().join("ops/ansible/group_vars");
+        // zagros_b_hosts is a file, so listing it as a directory fails.
+        std::fs::write(gv.join("zagros_b_hosts"), "").unwrap();
+        std::fs::write(
+            gv.join("zagros_b_hosts.yml"),
+            format!("goatnet_rebuild_approvers:\n- handle: ana\n  ssh_key: \"{ana_pub}\"\n"),
+        )
+        .unwrap();
+        let files = [signed(
+            d.path(),
+            "ok.json",
+            &record(&sha, "f00", "fresh_install", MEDIA),
+            &ana,
+        )];
+        let e = verdicts(t.path(), &opts(&files, &x), since()).unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+            "GB-676",
+            "{e:#}"
+        );
+        assert!(format!("{e:#}").contains("zagros_b_hosts"), "{e:#}");
     }
 }
