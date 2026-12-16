@@ -117,7 +117,7 @@
       vars:
         _was: "{{ (ghcr_docker_config.content | default('') | b64decode | from_json) if (ghcr_docker_config.content | default('') | length > 0) else {} }}"
         _helper: "{{ _helper_path | basename | regex_replace('^docker-credential-', '') }}"
-        _cfg: "{{ _was | combine({'credHelpers': (_was.credHelpers | default({})) | combine({'ghcr.io': _helper}), 'auths': (_was.auths | default({})) | dict2items | rejectattr('key', 'in', ['ghcr.io', 'https://ghcr.io']) | list | items2dict}) }}"
+        _cfg: "{{ _was | combine({'credHelpers': (_was.credHelpers | default({})) | combine({'ghcr.io': _helper}), 'auths': (_was.auths | default({})) | dict2items | rejectattr('key', 'match', '^(https?:\\/\\/)?ghcr\\.io\\/?$') | list | items2dict}) }}"
 
 # Inspect an explicitly configured, independently verified PRIVATE target.
 # Public targets can succeed anonymously, and a skipped probe establishes no

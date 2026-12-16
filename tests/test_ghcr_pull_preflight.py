@@ -361,12 +361,14 @@ class Behaviour(unittest.TestCase):
 
     def test_a_stored_ghcr_login_is_removed_and_other_logins_kept(self):
         before = {"auths": {"ghcr.io": {"auth": "b2xk"}, "https://ghcr.io": {"auth": "b2xk"},
+                            "http://ghcr.io/": {"auth": "b2xk"},
+                            "ghcr.io.example.org": {"auth": "eDp5"},
                             "registry.example.org": {"auth": "eDp5"}},
                   "credHelpers": {"registry.example.org": "pass"}, "credsStore": "secretservice"}
         p, calls, paused = self.run_play("ok", minted="ghs_minted0", docker_config=json.dumps(before))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.docker_config(), {
-            "auths": {"registry.example.org": {"auth": "eDp5"}},
+            "auths": {"ghcr.io.example.org": {"auth": "eDp5"}, "registry.example.org": {"auth": "eDp5"}},
             "credHelpers": {"registry.example.org": "pass", "ghcr.io": "goat"},
             "credsStore": "secretservice"})
         self.assertNotIn("b2xk", p.stdout + p.stderr, "the host's stored logins are never printed")
