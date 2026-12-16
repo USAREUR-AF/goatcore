@@ -432,6 +432,12 @@
   # restart handlers separately to pick up kratos.yaml / hydra.yaml
   # changes without a full recreate.
 
+# Hydra joins pair-hydra--management-a, which Compose creates on the up below
+# when the host has none yet. Refused here, before the first write to the Kratos
+# and Hydra databases, so a refused host is left as it was.
+- name: Refuse a host that routes the per-service network range
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/frontdoor-range-guard.yml"
+
 # psql inside postgres-a reaches the server over its local socket as the postgres OS user,
 # which peer authentication admits as any role (ops/postgres/spock/conf/pg_hba.conf: local all
 # all peer map=postgres-a-local; ops/postgres/spock/README.md, "Sign-in on the Unix socket"): no
@@ -571,11 +577,6 @@
     - kratos
     - hydra
   changed_when: true
-
-# Hydra joins pair-hydra--management-a; Compose creates it on this up when the
-# host has none yet.
-- name: Refuse a host that routes the per-service network range
-  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/frontdoor-range-guard.yml"
 
 - name: Bring up Kratos + Hydra + selfservice-ui long-running services
   ansible.builtin.command:
