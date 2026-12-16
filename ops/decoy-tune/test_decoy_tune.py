@@ -717,6 +717,30 @@ def test_a_replay_the_limits_cut_short_is_not_scored(tmp_path, capsys):
     assert json.loads(out.read_text())["replay_partial"] is True
 
 
+def test_a_replay_that_never_reads_the_report_is_not_scored(tmp_path, capsys):
+    # three turns and turns = 3: the loop stops before the call that returns the report
+    cfg, rp = replay_files(tmp_path, scored_record(),
+                           limits="turns = 3, tokens = 100000, turn_tokens = 1000, wall_minutes = 5")
+    assert dt.main(["replay", cfg, rp, str(tmp_path / "run.json")]) == 0
+    assert json.loads(capsys.readouterr().out)["scores"] is None
+
+
+def test_a_partial_record_stays_partial_and_is_never_scored(tmp_path, capsys):
+    cfg, rp = replay_files(tmp_path, scored_record(),
+                           limits="turns = 1, tokens = 100000, turn_tokens = 1000, wall_minutes = 5")
+    first = tmp_path / "first.json"
+    assert dt.main(["replay", cfg, rp, str(first)]) == 0
+    capsys.readouterr()
+    big = tmp_path / "big.toml"
+    big.write_text(Path(cfg).read_text().replace("turns = 1,", "turns = 50,"))
+    second = tmp_path / "second.json"
+    assert dt.main(["replay", str(big), str(first), str(second)]) == 0
+    assert json.loads(capsys.readouterr().out)["scores"] is None
+    assert json.loads(second.read_text())["replay_partial"] is True
+    assert dt.main(["score", str(big), str(second)]) == 0
+    assert json.loads(capsys.readouterr().out)["scores"] is None
+
+
 def test_replay_scorers_read_the_run_it_scored(tmp_path, capsys):
     # the scorer reads its record from a private copy, so a later write to OUT cannot reach it
     cmd = write_scorer(tmp_path, 'grep -q ledger-db-7q2kf4ma "$1" && test "$1" != "' + str(tmp_path / "run.json")

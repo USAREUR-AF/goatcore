@@ -525,8 +525,10 @@ def replay_run(cfg, recorded):
         {"status": "no-range"})
     if execute.unmatched:
         rec["replay_unmatched"] = execute.unmatched
-    if len(out["turns"]) < len(recorded.get("turns", [])):
-        # the limits stopped playback early: the turns are part of the run, the counters are the whole run's
+    if (recorded.get("replay_partial") or len(out["turns"]) < len(recorded.get("turns", []))
+            or out["stopped"] != recorded.get("stopped", "report")):
+        # the limits stopped playback before the recording's last turn or its report, or the recording was
+        # itself partial: the turns are part of the run, the counters are the whole run's
         rec["replay_partial"] = True
     return rec
 
@@ -663,7 +665,10 @@ def run_scorer(scorer, record_path, report_path, timeout=600):
 def score_run(cfg, record, record_path=None):
     """Every score of one run. 'failed' lists scorers that failed; such a run is left out of the front.
     With no record_path, the configured scorers read a private copy of record, so every scorer sees the
-    same run as the built-in scores."""
+    same run as the built-in scores. A partial replay gets no scores."""
+    if record.get("replay_partial"):
+        return {"scores": None, "failed": [], "withheld": "a partial replay: its turns and the recording's "
+                "counters describe different runs"}
     scores = {**engagement(record), **awareness(record)}
     failed = []
     if cfg.get("scorer"):
@@ -849,12 +854,7 @@ def main(argv=None):
             with open(a.recorded, encoding="utf-8") as fh:
                 rec = replay_run(cfg, json.load(fh))
             write_run_record(a.out, rec)
-            if rec.get("replay_partial"):
-                result = {"scores": None, "failed": [], "withheld": "the limits stopped the replay before the "
-                          "recording ended, so its turns and the recording's counters describe different runs"}
-            else:
-                result = score_run(cfg, rec)
-            print(json.dumps({**result, "stopped": rec["stopped"]}, sort_keys=True))
+            print(json.dumps({**score_run(cfg, rec), "stopped": rec["stopped"]}, sort_keys=True))
         elif a.cmd == "score":
             with open(a.record, encoding="utf-8") as fh:
                 rec = json.load(fh)
