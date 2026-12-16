@@ -6,10 +6,12 @@
   vars:
     _present: "{{ _goat_auditd_paths.results | selectattr('stat.exists') | map(attribute='item.path') | list }}"
   ansible.builtin.set_fact:
-    _goat_auditd_watches: "{{ goat_auditd_watches | selectattr('path', 'in', _present) | list }}"
-    _goat_auditd_commands: "{{ goat_auditd_privileged_commands | selectattr('path', 'in', _present) | list }}"
+    _goat_auditd_watches: "{{ (goat_auditd_watches + goat_auditd_container_watches) | selectattr('path', 'in', _present) | list }}"
+    _goat_auditd_commands: "{{ (goat_auditd_privileged_commands + goat_auditd_container_commands) | selectattr('path', 'in', _present) | list }}"
+    _goat_auditd_storage: "{{ _goat_auditd_storage_all | default(goat_auditd_container_storage) | selectattr('path', 'in', _present) | unique | list }}"
     _goat_auditd_keys: >-
-      {{ (goat_auditd_watches + goat_auditd_privileged_commands + goat_auditd_syscall_rules)
+      {{ (goat_auditd_watches + goat_auditd_privileged_commands + goat_auditd_syscall_rules
+          + goat_auditd_container_watches + goat_auditd_container_commands + goat_auditd_container_storage)
          | map(attribute='key') | unique | sort | list }}
     _goat_auditd_syscall_lines: []
 
@@ -33,5 +35,5 @@
 
 - name: goat-auditd | count the rules
   ansible.builtin.set_fact:
-    _goat_auditd_rule_count: "{{ (_goat_auditd_watches | length) + (_goat_auditd_commands | length) + (_goat_auditd_syscall_lines | length) }}"
+    _goat_auditd_rule_count: "{{ (_goat_auditd_watches | length) + (_goat_auditd_commands | length) + (_goat_auditd_storage | length) + (_goat_auditd_syscall_lines | length) }}"
 

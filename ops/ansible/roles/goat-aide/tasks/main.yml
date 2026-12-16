@@ -1,0 +1,38 @@
+---
+# ops/ansible/roles/goat-aide — install AIDE and goat's rules; the daily check.
+# The database is built by tasks/init.yml, last (host-security-services.yml).
+
+- name: goat-aide | install AIDE
+  ansible.builtin.apt:
+    name: "{{ goat_aide_packages }}"
+    state: present
+
+- name: goat-aide | read the Docker daemon configuration, if there is one
+  ansible.builtin.slurp:
+    src: "{{ goat_aide_docker_daemon_json }}"
+  register: _goat_aide_daemon_json
+  failed_when: false
+
+- name: goat-aide | the stores this host leaves out
+  ansible.builtin.include_tasks: excludes.yml
+
+- name: goat-aide | goat's rules
+  ansible.builtin.template:
+    src: 99_goat.j2
+    dest: "{{ goat_aide_conf_dir }}/99_goat"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: goat-aide | the configuration parses
+  ansible.builtin.command:
+    cmd: aide --config-check --config /etc/aide/aide.conf
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: goat-aide | the daily check runs
+  ansible.builtin.systemd:
+    name: "{{ goat_aide_timer }}"
+    enabled: true
+    state: started

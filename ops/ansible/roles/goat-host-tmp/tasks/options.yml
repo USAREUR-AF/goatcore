@@ -1,0 +1,15 @@
+---
+# Pure: from _dir and findmnt's answer (_goat_host_tmp_mnt), the unit name,
+# whether the directory is its own mount, and the options its drop-in carries
+# (its current ones, with dev/suid/exec dropped and goat_host_tmp_options added).
+# tests/render.yml runs this file against fixtures.
+- name: "goat-host-tmp | {{ _dir }} | unit name, mount state"
+  ansible.builtin.set_fact:
+    _goat_host_tmp_unit: "{{ (_dir | regex_replace('^/', '') | replace('/', '-')) ~ '.mount' }}"
+    _goat_host_tmp_is_mount: "{{ _goat_host_tmp_mnt.rc == 0 }}"
+
+- name: "goat-host-tmp | {{ _dir }} | drop-in options"
+  vars:
+    _current: "{{ _goat_host_tmp_mnt.stdout.split()[1].split(',') if _goat_host_tmp_is_mount | bool else [] }}"
+  ansible.builtin.set_fact:
+    _goat_host_tmp_mount_options: "{{ (_current | reject('in', ['dev', 'suid', 'exec']) | list) + (goat_host_tmp_options | reject('in', _current) | list) }}"
