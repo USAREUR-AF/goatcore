@@ -238,8 +238,16 @@ func (s *Server) machineTargetGate(next http.HandlerFunc) http.HandlerFunc {
 			if action, ok := machineProposalRoutes[r.Pattern]; ok && s.Onboard != nil {
 				pr := onboardPrincipalFromCtx(r.Context())
 				if pr.IsOperator && perPersonOperatorKeyVr6w(r) {
-					if p, err := s.Onboard.GetProposal(r.Context(), r.PathValue("id")); err == nil && s.personTierRankVr6w(r, p, nil) >= platformTier {
-						s.emitAuditWithInviteToken(r, Actor{Email: pr.Handle}, action, p.ID, "", nil, nil, false, "refused", perPersonTierRefusal)
+					id := r.PathValue("id")
+					p, err := s.Onboard.GetProposal(r.Context(), id)
+					if err != nil && !errors.Is(err, onboardstore.ErrNotFound) {
+						// No person to rank: refuse rather than pass unchecked.
+						s.emitAuditWithInviteToken(r, Actor{Email: pr.Handle}, action, id, "", nil, nil, false, "refused", "could not load the proposal to check its person's tier")
+						onboardError(w, http.StatusServiceUnavailable, "get_error", "could not load the proposal to check its person's tier")
+						return
+					}
+					if err == nil && s.personTierRankVr6w(r, p, nil) >= platformTier {
+						s.emitAuditWithInviteToken(r, Actor{Email: pr.Handle}, action, id, "", nil, nil, false, "refused", perPersonTierRefusal)
 						onboardError(w, http.StatusForbidden, "forbidden", perPersonTierRefusal)
 						return
 					}

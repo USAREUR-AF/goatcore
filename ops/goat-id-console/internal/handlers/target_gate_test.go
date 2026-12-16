@@ -494,6 +494,27 @@ func TestTierCeiling_githubCleanupAboveTier(t *testing.T) {
 	}
 }
 
+// The proposal tier fence refuses when it cannot read the proposal: a store
+// error answers 503 for every proposal route, and an unknown id passes to the
+// handler, which finds nothing to act on.
+func TestTierCeiling_proposalReadErrorRefuses(t *testing.T) {
+	s, _ := tgKeyServer(t)
+	dev := tgProposal(t, s, "dev-read-error", onboardstore.ProposalOnboarded, "developer", "{}")
+	if w := tgAPI(t, s, http.MethodPost, "k-casey", "/api/onboard/proposals/no-such-id/offboard-github-prepare", `{}`); w.Code == http.StatusForbidden || w.Code == http.StatusServiceUnavailable {
+		t.Fatalf("unknown proposal: gate answered %d %s", w.Code, w.Body.String())
+	}
+	if err := s.Onboard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for route := range machineProposalRoutes {
+		path := strings.Replace(strings.TrimPrefix(route, "POST "), "{id}", dev.ID, 1)
+		w := tgAPI(t, s, http.MethodPost, "k-casey", path, `{"outcome":"success","summary":"done"}`)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "get_error") {
+			t.Fatalf("%s with the store unreadable: %d %s", route, w.Code, w.Body.String())
+		}
+	}
+}
+
 // r4 F2: a per-person key reads no platform-tier person's mesh keys.
 func TestTierCeiling_proposalReadsRedactAboveTier(t *testing.T) {
 	s, _ := tgKeyServer(t)

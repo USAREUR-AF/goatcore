@@ -59,7 +59,8 @@ proposal lock, closes the queue and returns the recorded repository and
 numeric account bindings, including older bindings. Preparation and the finish
 report carry the access cut's ceiling: a per-person operator key may do
 neither for a person at the platform tier, by the proposal or by their
-identity; a service key may.
+identity; a service key may. A per-person key is refused while the console
+cannot read the record.
 The workstation removes matching invitations and direct grants and reads back
 every bound account.
 Include each recorded repository's organization in the sweep configuration.
