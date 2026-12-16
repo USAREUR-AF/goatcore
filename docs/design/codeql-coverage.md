@@ -72,7 +72,7 @@ it to choose the matrix:
 
 | Language | Inputs |
 |---|---|
-| Go | `*.go`, `go.mod`, `go.sum`, `go.work`, the C and assembly a cgo package compiles (`*.c`, `*.h`, `*.s`), `signal-server/proto/` (the job generates bindings from it), and the two local actions the job runs (`setup-go-main-cache`, `apt-failover`) |
+| Go | `*.go`, `go.mod`, `go.sum`, `go.work`, the C and assembly a cgo package compiles (`*.c`, `*.h`, `*.s`), every HTML file (`*.html`, `*.htm`, `*.xhtml`, `*.xht`: the extractor stores them for `html/template`), `signal-server/proto/` (the job generates bindings from it), and the two local actions the job runs (`setup-go-main-cache`, `apt-failover`) |
 | Python | `*.py`, `*.pyi`, scripts named without `.py` whose first line is a `python` shebang, and every YAML file |
 | JavaScript/TypeScript | script and markup files (`*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.tsx`, `*.vue`, `*.html` and the rest the extractor reads), `package.json`, `tsconfig.json`, and every YAML file |
 | Actions | `.github/workflows/`, `.github/actions/` |

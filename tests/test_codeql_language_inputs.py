@@ -69,7 +69,7 @@ class CodeqlLanguageInputs(unittest.TestCase):
     def test_actions_rust_go(self):
         self.assert_inputs("actions", tracked(".github/workflows/*", ".github/actions/*"))
         self.assert_inputs("rust", tracked("*.rs", "*Cargo.toml", "*Cargo.lock"))
-        self.assert_inputs("go", tracked("*.go", "*go.mod", "*go.sum"))
+        self.assert_inputs("go", tracked("*.go", "*go.mod", "*go.sum", "*.html"))
 
     def test_test_directories_stay_out_of_source_languages(self):
         for lang in ("python", "javascript-typescript"):

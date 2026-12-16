@@ -61,8 +61,9 @@ INPUTS = {
     # Go builds every module under the tracer: its sources, module files, the
     # C a cgo package compiles, the proto files signal-server's bindings are
     # generated from, and the two local actions the job runs before the build.
+    # The Go extractor also stores every HTML file (html/template templates).
     "go": {
-        "suffixes": (".go", ".c", ".h", ".s", ".S"),
+        "suffixes": (".go", ".c", ".h", ".s", ".S", ".html", ".htm", ".xhtml", ".xht"),
         "names": ("go.mod", "go.sum", "go.work", "go.work.sum"),
         "prefixes": ("signal-server/proto/", ".github/actions/setup-go-main-cache/",
                      ".github/actions/apt-failover/"),
@@ -239,6 +240,8 @@ def self_test() -> int:
         ("a Go file", ["ops/enrollment/main.go"], ["go"]),
         ("go.sum", ["signal-server/go.sum"], ["go"]),
         ("signal-server's proto", ["signal-server/proto/x.proto"], ["go"]),
+        ("an HTML template is read by Go and JavaScript", ["ops/goat-id-console/web/index.html"],
+         ["go", "javascript-typescript"]),
         ("a TypeScript file", ["ops/goat-id-console/web/src/a.tsx"], ["javascript-typescript"]),
         ("package.json", ["ops/x/package.json"], ["javascript-typescript"]),
         ("a .rs file", ["relay/src/main.rs"], ["rust"]),
