@@ -251,3 +251,5 @@ The grant form keeps the entered values and focuses the first marked control.
 `goat access grant` and `goat access revoke` preserve the portal code,
 recovery, and field paths in stderr. On a server fault, the response exposes
 a request ID so an operator can report it without sharing their credentials.
+The page shows a fixed sentence, the recovery and that request ID, never the
+response's detail; the server logs the cause against the request ID.

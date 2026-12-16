@@ -181,7 +181,7 @@ async function loadGrants() {
         await api(`/api/access/grants/${encodeURIComponent(id)}/revoke`, { method: "POST", body: "{}" });
         await loadGrants();
       } catch (e) {
-        if (e.status >= 500 && !e.recovery) {
+        if (e.status >= 500) {
           e.message = "The portal could not confirm the revocation. Refresh the grants and check its status.";
         }
         const error = document.createElement("span");

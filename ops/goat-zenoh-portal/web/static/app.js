@@ -86,11 +86,9 @@ export async function readResponse(res) {
     if (status === 401) throw refuse("Authentication failed. Check your API key.", "auth");
     if (status === 403) throw refuse(detail || "Permission denied.", "permission");
     if (status === 429) throw refuse("Too many requests. Wait and retry.", "rate-limit");
-    if (status >= 500) {
-      const message = problem.recovery ? (detail || "The portal could not complete the request.")
-        : "The portal is having trouble. Please retry.";
-      throw refuse(message, "server");
-    }
+    // A server fault never shows the body's text; the recovery and the
+    // request id travel with the error for the page to show.
+    if (status >= 500) throw refuse("The portal is having trouble. Please retry.", "server");
     throw refuse(detail || `Request failed (HTTP ${status}).`, "request");
   }
   if (malformed) throw new ApiError("The portal returned an invalid response. Please retry.", status, "response");
