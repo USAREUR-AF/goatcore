@@ -84,7 +84,9 @@ RUN test "$(cat "$(go env GOROOT)/lib/fips140/certified.txt")" = "v1.0.0-c2097c7
 # With GOAT_TLS_CLIENT_CA_FILE and GOAT_TLS_CLIENT_SPIFFE_IDS both set: TLS 1.3,
 # a client certificate chaining to that bundle (read again when it changes) and
 # carrying one listed SPIFFE ID as its only URI SAN; one without the other
-# refuses start. Unset, no client certificate is asked for, as upstream.
+# refuses start, and so do both with no CertFile and CertKey listener (checked
+# when the management command starts, management/cmd/management.go). Unset, no
+# client certificate is asked for, as upstream.
 # tests/fips-probe.sh checks each part on the image.
 RUN git apply --verbose /build/patches/fips-listener-tls.patch
 RUN CGO_ENABLED=1 go test -count=1 -run '^TestServiceUser' ./management/cmd/ \

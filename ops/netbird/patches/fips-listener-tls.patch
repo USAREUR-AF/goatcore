@@ -1,5 +1,21 @@
+diff --git a/management/cmd/management.go b/management/cmd/management.go
+index 8723d30..81afa91 100644
+--- a/management/cmd/management.go
++++ b/management/cmd/management.go
+@@ -136,6 +136,11 @@ var (
+ 			}
+ 			agentnetworkpricing.StartReloader(ctx, agentnetworkpricing.ReloadInterval)
+ 
++			// goat: client-certificate variables checked before the server is built (goat_tls.go).
++			if err := server.GoatCheckClientAuthConfig(config); err != nil {
++				return err
++			}
++
+ 			srv := newServer(&server.Config{
+ 				NbConfig:                    config,
+ 				DNSDomain:                   dnsDomain,
 diff --git a/management/internals/server/boot.go b/management/internals/server/boot.go
-index 5c9a894..fb4ba7f 100644
+index 109d043..3b675be 100644
 --- a/management/internals/server/boot.go
 +++ b/management/internals/server/boot.go
 @@ -451,22 +451,8 @@ func (s *BaseServer) AccessLogsManager() accesslogs.Manager {
@@ -29,10 +45,10 @@ index 5c9a894..fb4ba7f 100644
  func unaryInterceptor(
 diff --git a/management/internals/server/goat_tls.go b/management/internals/server/goat_tls.go
 new file mode 100644
-index 0000000..c07a8ac
+index 0000000..265653c
 --- /dev/null
 +++ b/management/internals/server/goat_tls.go
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,344 @@
 +package server
 +
 +// goat (ADR 1302 decisions 2 and 10, ADR 1305 decision 1): the TLS listener
@@ -48,24 +64,29 @@ index 0000000..c07a8ac
 +//     GOAT_TLS_CLIENT_SPIFFE_IDS (comma-separated SPIFFE IDs), set together:
 +//     TLS 1.3 only, a client certificate that chains to the bundle is
 +//     required, and its only URI SAN must be a listed ID. The bundle is read
-+//     again when it changes. One without the other refuses start. Unset, the
-+//     listener asks for no client certificate, as upstream builds it.
++//     again when it changes. One without the other refuses start, and so do
++//     both when management serves no listener from CertFile and CertKey
++//     (checked by GoatCheckClientAuthConfig when the management command
++//     starts, before the server is built). Unset, the listener asks for no
++//     client certificate, as upstream builds it.
 +//
 +// The same config serves the HTTP and gRPC listener and the gRPC listener on
 +// the legacy port 33073.
 +
 +import (
++	"bytes"
 +	"crypto/tls"
 +	"crypto/x509"
 +	"encoding/pem"
 +	"errors"
 +	"fmt"
-+	"net/url"
 +	"os"
 +	"sort"
 +	"strings"
 +	"sync"
 +	"time"
++
++	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 +)
 +
 +const (
@@ -185,6 +206,34 @@ index 0000000..c07a8ac
 +	reported string
 +}
 +
++// GoatCheckClientAuthConfig runs when the management command starts, before
++// the server is built: one of the two variables without the other refuses
++// start, and so do both when the configuration serves no listener from
++// HttpConfig.CertFile and CertKey (no certificate, or Let's Encrypt), where no
++// client certificate would be asked for. A TLS config injected by an embedder
++// through server.Config is not visible here; an embedder that injects one
++// owns its client authentication.
++func GoatCheckClientAuthConfig(cfg *nbconfig.Config) error {
++	h := cfg.HttpConfig
++	certListener := h != nil && h.LetsEncryptDomain == "" && h.CertFile != "" && h.CertKey != ""
++	return goatCheckClientAuthEnv(certListener)
++}
++
++// goatCheckClientAuthEnv refuses one variable without the other, and both
++// when certListener is false.
++func goatCheckClientAuthEnv(certListener bool) error {
++	caFile, idList := os.Getenv(goatClientCAFileEnv), os.Getenv(goatClientIDsEnv)
++	switch {
++	case caFile == "" && idList == "":
++		return nil
++	case caFile == "" || idList == "":
++		return fmt.Errorf("%s and %s are set together or not at all", goatClientCAFileEnv, goatClientIDsEnv)
++	case !certListener:
++		return fmt.Errorf("%s and %s are set, but management serves no listener from HttpConfig.CertFile and CertKey to require a client certificate on", goatClientCAFileEnv, goatClientIDsEnv)
++	}
++	return nil
++}
++
 +func goatClientAuthFromEnv(caFile, idList string) (*goatClientAuth, error) {
 +	if caFile == "" && idList == "" {
 +		return nil, nil
@@ -216,21 +265,35 @@ index 0000000..c07a8ac
 +	return strings.Join(ids, ", ")
 +}
 +
++// goatCheckSPIFFEID accepts a SPIFFE ID in the SPIFFE standard's form: a
++// trust domain of lowercase letters, digits, '.', '-' and '_', and a path of
++// one or more segments of letters, digits, '.', '-' and '_', none empty, "."
++// or "..". Percent-encoding, a port, user info, a query and a fragment are
++// refused, so a listed ID compares equal to the URI SAN of a valid certificate.
 +func goatCheckSPIFFEID(s string) error {
-+	u, err := url.Parse(s)
-+	switch {
-+	case s == "":
++	if s == "" {
 +		return errors.New("empty entry")
-+	case err != nil:
-+		return err
-+	case u.Scheme != "spiffe" || u.Host == "" || u.Port() != "" || u.User != nil:
++	}
++	rest, ok := strings.CutPrefix(s, "spiffe://")
++	if !ok {
 +		return errors.New("not spiffe://<trust domain>/<path>")
-+	case u.Path == "" || u.Path == "/" || strings.HasSuffix(u.Path, "/"):
++	}
++	td, path, ok := strings.Cut(rest, "/")
++	if td == "" || strings.Trim(td, "abcdefghijklmnopqrstuvwxyz0123456789.-_") != "" {
++		return errors.New("trust domain is not lowercase letters, digits, '.', '-' and '_'")
++	}
++	if !ok || path == "" {
 +		return errors.New("no workload path")
-+	case u.RawQuery != "" || u.Fragment != "" || strings.Contains(s, "#") || strings.Contains(s, "?"):
-+		return errors.New("query or fragment")
-+	case u.String() != s:
-+		return errors.New("not in canonical form")
++	}
++	for _, seg := range strings.Split(path, "/") {
++		switch {
++		case seg == "":
++			return errors.New("empty path segment")
++		case seg == "." || seg == "..":
++			return errors.New("dot path segment")
++		case strings.Trim(seg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "":
++			return fmt.Errorf("path segment %q is not letters, digits, '.', '-' and '_'", seg)
++		}
 +	}
 +	return nil
 +}
@@ -246,15 +309,19 @@ index 0000000..c07a8ac
 +	}
 +	pool := x509.NewCertPool()
 +	n := 0
-+	for rest := data; ; {
-+		var b *pem.Block
-+		b, rest = pem.Decode(rest)
-+		if b == nil {
-+			if strings.TrimSpace(string(rest)) != "" {
-+				return nil, goatFileStamp{}, errors.New("text that is not a PEM block")
-+			}
-+			break
++	// pem.Decode skips text before a block and a malformed block before a
++	// good one, so each block must start where the last ended and be the only
++	// BEGIN line in what Decode consumed: a damaged entry refuses the whole
++	// bundle and the previous one stays in use.
++	for rest := bytes.TrimLeft(data, " \t\r\n"); len(rest) > 0; rest = bytes.TrimLeft(rest, " \t\r\n") {
++		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
++			return nil, goatFileStamp{}, fmt.Errorf("after certificate %d, text that is not a PEM block", n)
 +		}
++		b, next := pem.Decode(rest)
++		if b == nil || bytes.Count(rest[:len(rest)-len(next)], []byte("-----BEGIN ")) != 1 {
++			return nil, goatFileStamp{}, fmt.Errorf("certificate %d: a malformed PEM block", n+1)
++		}
++		rest = next
 +		if b.Type != "CERTIFICATE" {
 +			return nil, goatFileStamp{}, fmt.Errorf("a %s block; only CERTIFICATE blocks belong in the bundle", b.Type)
 +		}
@@ -328,10 +395,10 @@ index 0000000..c07a8ac
 +}
 diff --git a/management/internals/server/goat_tls_test.go b/management/internals/server/goat_tls_test.go
 new file mode 100644
-index 0000000..5e534b9
+index 0000000..54a0d2a
 --- /dev/null
 +++ b/management/internals/server/goat_tls_test.go
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,369 @@
 +package server
 +
 +import (
@@ -350,6 +417,8 @@ index 0000000..5e534b9
 +	"strings"
 +	"testing"
 +	"time"
++
++	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 +)
 +
 +const (
@@ -500,7 +569,9 @@ index 0000000..5e534b9
 +			t.Errorf("%q: want refusal, got %v", c, err)
 +		}
 +	}
-+	for _, bad := range []string{"https://x/y", "spiffe://zagros.example", "spiffe://zagros.example/", "spiffe://z:1/x", "spiffe://zagros.example/x?y", goatTDTraefik + ","} {
++	for _, bad := range []string{"https://x/y", "spiffe://zagros.example", "spiffe://zagros.example/", "spiffe://z:1/x", "spiffe://zagros.example/x?y", goatTDTraefik + ",",
++		"spiffe://zagros.example/%74raefik", "spiffe://zagros.example/a/../traefik", "spiffe://zagros.example//traefik",
++		"spiffe://zagros.example/./traefik", "spiffe://Zagros.example/traefik", "spiffe://zagros.example/x#y"} {
 +		if _, err := goatLoadTLSConfig(f.cert, f.key, f.bundle, bad); err == nil {
 +			t.Errorf("%q: want refusal", bad)
 +		}
@@ -646,5 +717,54 @@ index 0000000..5e534b9
 +	}
 +	if got := serverSerial(); got.Cmp(second) != 0 {
 +		t.Fatalf("missing key file must keep the last pair: %v", got)
++	}
++}
++
++func TestGoatTLSEnvCheckedAtCommandStart(t *testing.T) {
++	certs := &nbconfig.HttpServerConfig{CertFile: "/c.pem", CertKey: "/k.pem"}
++	letsEncrypt := &nbconfig.HttpServerConfig{CertFile: "/c.pem", CertKey: "/k.pem", LetsEncryptDomain: "mgmt.example"}
++	cases := []struct {
++		ca, ids string
++		http    *nbconfig.HttpServerConfig
++		refuse  bool
++	}{
++		{"", "", nil, false},
++		{"", "", certs, false},
++		{"/b.pem", "", certs, true},
++		{"", goatTDTraefik, certs, true},
++		{"/b.pem", goatTDTraefik, nil, true},
++		{"/b.pem", goatTDTraefik, &nbconfig.HttpServerConfig{}, true},
++		{"/b.pem", goatTDTraefik, letsEncrypt, true},
++		{"/b.pem", goatTDTraefik, certs, false},
++	}
++	for _, c := range cases {
++		t.Setenv(goatClientCAFileEnv, c.ca)
++		t.Setenv(goatClientIDsEnv, c.ids)
++		if err := GoatCheckClientAuthConfig(&nbconfig.Config{HttpConfig: c.http}); (err != nil) != c.refuse {
++			t.Errorf("%+v: err=%v", c, err)
++		}
++	}
++}
++
++func TestGoatTLSBundleRefusesDamagedBlock(t *testing.T) {
++	f := goatNewFixture(t)
++	other := goatNewCA(t, "spire-other")
++	both := append(append([]byte{}, f.ca.pem...), other.pem...)
++	goatWrite(t, f.bundle, both)
++	if _, _, err := goatReadCABundle(f.bundle); err != nil {
++		t.Fatalf("two-CA bundle: %v", err)
++	}
++	damaged := append([]byte{}, f.ca.pem...)
++	damaged[len("-----BEGIN CERTIFICATE-----\n")+5] = '*'
++	for name, data := range map[string][]byte{
++		"damaged first block, good second": append(damaged, other.pem...),
++		"text before the first block":      append([]byte("junk\n"), both...),
++		"text between blocks":              append(append(append([]byte{}, f.ca.pem...), []byte("junk\n")...), other.pem...),
++		"text after the last block":        append(append([]byte{}, both...), []byte("junk\n")...),
++	} {
++		goatWrite(t, f.bundle, data)
++		if _, _, err := goatReadCABundle(f.bundle); err == nil {
++			t.Errorf("%s: want refusal", name)
++		}
 +	}
 +}
