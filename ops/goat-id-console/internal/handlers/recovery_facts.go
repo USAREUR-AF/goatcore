@@ -128,17 +128,21 @@ func (s *Server) netbirdHTTP() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second}
 }
 
-// netbirdRoleRank orders NetBird roles, so the highest match counts.
+// netbirdRoleRank orders NetBird roles, so the highest match counts. A role
+// other than these four (network_admin, billing_admin, or one NetBird adds
+// later) ranks highest, so it is never dropped for a lower one.
 func netbirdRoleRank(r string) int {
 	switch r {
-	case "owner":
-		return 4
-	case "admin":
-		return 3
-	case "auditor":
-		return 2
+	case "":
+		return 0
 	case "user":
 		return 1
+	case "auditor":
+		return 2
+	case "admin":
+		return 3
+	case "owner":
+		return 4
 	}
-	return 0
+	return 5
 }

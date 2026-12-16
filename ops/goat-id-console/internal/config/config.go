@@ -735,6 +735,12 @@ func envIntOr(k string, fallback int) int {
 	return n
 }
 
+// bareAddress reports whether m is one complete address with no display name.
+func bareAddress(m string) bool {
+	a, err := mail.ParseAddress(m)
+	return err == nil && a.Name == "" && a.Address == m
+}
+
 // RebuildApprover is one entry of goatnet_rebuild_approvers.
 type RebuildApprover struct {
 	Handle string
@@ -753,7 +759,7 @@ func ParseRebuildApprovers(v string) ([]RebuildApprover, error) {
 		}
 		h, m, ok := strings.Cut(e, "=")
 		h, m = strings.TrimSpace(h), strings.TrimSpace(m)
-		if !ok || h == "" || !strings.Contains(m, "@") {
+		if !ok || h == "" || !bareAddress(m) {
 			return nil, fmt.Errorf("GOATNET_REBUILD_APPROVERS: %q is not handle=email", e)
 		}
 		out = append(out, RebuildApprover{Handle: h, Email: m})

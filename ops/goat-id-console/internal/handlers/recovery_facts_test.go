@@ -24,7 +24,11 @@ func TestNetbirdUserRole(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"email":"owner@example.org","role":"owner"},
 			{"id":"kratos-id-7","email":"","role":"admin"},
 			{"email":"svc@example.org","role":"admin","is_service_user":true},
-			{"email":"user@example.org","role":"user"}]`))
+			{"email":"user@example.org","role":"user"},
+			{"email":"net@example.org","role":"user"},
+			{"email":"net@example.org","role":"network_admin"},
+			{"email":"net@example.org","role":"admin"},
+			{"email":"billing@example.org","role":"billing_admin"}]`))
 	}))
 	defer nb.Close()
 	s := &Server{Cfg: &config.Config{NotifyMgmtURL: nb.URL, EnrollWatchToken: "nb-token"}}
@@ -41,6 +45,9 @@ func TestNetbirdUserRole(t *testing.T) {
 		{"kratos-id-7", "someone@example.org", "admin", true},
 		// The highest role of every match counts.
 		{"kratos-id-7", "user@example.org", "admin", true},
+		// A role outside the four ranks highest: it is never dropped.
+		{"", "net@example.org", "network_admin", true},
+		{"", "billing@example.org", "billing_admin", true},
 	} {
 		if role, ok := s.netbirdUserRole(ctx, tc.id, tc.email); role != tc.role || ok != tc.ok {
 			t.Fatalf("%s/%s: got %q %v, want %q %v", tc.id, tc.email, role, ok, tc.role, tc.ok)
