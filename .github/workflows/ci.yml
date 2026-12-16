@@ -890,7 +890,8 @@ jobs:
     # Tests whose subject this tree does not carry (a goatnet's own scripts)
     # skip themselves by name and run wherever that subject is present.
     needs: changes
-    # On a pull request or queue entry that touches its inputs (see `changes`).
+    # On a pull request or queue entry that touches its inputs, and on every
+    # push to main (see `changes`).
     if: needs.changes.outputs.bats == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -1163,3 +1164,58 @@ jobs:
           case " ${RESULTS} " in
             *" failure "*|*" cancelled "*) echo "::error title=ci-result::a CI job failed or was cancelled"; exit 1 ;;
           esac
+
+  # The full set runs on main once per push, and the merge queue runs only the
+  # jobs each entry's inputs need, so a job the queue skipped can first fail
+  # here, after the merge. A red push run opens one issue for the code owners of
+  # this workflow, or comments on the one already open; a green one closes it
+  # (docs/design/ci-discipline.md, "Merge queue").
+  report:
+    needs: ci-result
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read  # the run's failed jobs, by name
+      issues: write
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.ci-result.result }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ github.sha }}
+      TITLE: "CI's full set is red on main"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: CODEOWNERS
+      - name: open, update or close the issue
+        run: |
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ "$RESULT" = success ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "Green again at $SHA: $RUN_URL"
+            exit 0
+          fi
+          # A run cancelled whole (by hand) has no result to report.
+          [ "$RESULT" != cancelled ] || exit 0
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- \(.name): \(.conclusion)"') ||
+            failed="(the run's jobs could not be read)"
+          # The last CODEOWNERS line whose pattern is * or a leading directory of this workflow.
+          owners=$(awk -v f=.github/workflows/ci.yml '
+            !/^#/ && NF > 1 { p = $1; sub(/^\//, "", p)
+              if (p == "*" || index(f, p) == 1) { $1 = ""; o = $0 } }
+            END { sub(/^ +/, "", o); print o }' CODEOWNERS)
+          body="ci.yml's full set ended $RESULT on main at $SHA: $RUN_URL
+          ${failed}
+          The merge queue runs only the jobs each entry's inputs need; this push run is the first full run of the entries it carries.
+          Owners: ${owners:-none in CODEOWNERS}"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

@@ -164,6 +164,24 @@ class RustByInputs(unittest.TestCase):
         self.assertEqual((o["code"], o["rust"]), ("false", "none"), self.doc_not_listed)
 
 
+class PushReport(unittest.TestCase):
+    """A red push run on main is reported: the queue runs only what an entry's
+    inputs need, so the push run is the first full run of what it carries."""
+
+    def test_report_follows_ci_result_on_a_push_to_main_only(self):
+        job = yaml.safe_load(CI.read_text())["jobs"]["report"]
+        self.assertEqual(job["needs"], "ci-result")
+        self.assertIn("always()", job["if"])
+        self.assertIn("github.event_name == 'push'", job["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+        self.assertEqual(job["permissions"].get("issues"), "write")
+
+    def test_report_opens_comments_and_closes_one_issue(self):
+        run = "\n".join(s.get("run", "") for s in yaml.safe_load(CI.read_text())["jobs"]["report"]["steps"])
+        for want in ("gh issue create", "gh issue comment", "gh issue close", '[ "$RESULT" = success ]'):
+            self.assertIn(want, run)
+
+
 class ListIsCurrent(unittest.TestCase):
     def test_the_committed_list_is_what_rust_inputs_derives(self):
         r = subprocess.run(["python3", str(ROOT / "ops/ci/rust-inputs.py"), "--check"], capture_output=True, text=True)

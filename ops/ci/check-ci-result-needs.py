@@ -21,6 +21,8 @@ OUTSIDE = {
     "ci-result": "the result job itself",
     "rust": "runs only on a push to main, compiling without testing, to save the cache "
             "rust-build restores (docs/design/ci-discipline.md, \"The rust job in shards\")",
+    "report": "runs after ci-result on a push to main and reports its result as an issue; "
+              "it decides nothing (docs/design/ci-discipline.md, \"Merge queue\")",
 }
 
 
