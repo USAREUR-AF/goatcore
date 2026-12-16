@@ -40,7 +40,7 @@ def problems(ci: dict) -> list[str]:
 
 
 def self_test() -> int:
-    base = {"jobs": {"changes": {}, "rust": {},
+    base = {"jobs": {"changes": {}, "rust": {}, "report": {},
                      "python-tests-shards": {"strategy": {"matrix": {"shard": [1, 2, 3]}}},
                      "ci-result": {"if": "always()", "needs": ["changes", "python-tests-shards"]}}}
     cases = [
