@@ -1,0 +1,4 @@
+utc,commit,trigger,runner,cpu_model,transport,flows,metric,value,unit,tls_mode,baseline,change_pct,verdict
+2026-12-16T11:47:56Z,c4b69e8a4b82d3f8d5cb34a3c8d496e743b33fc7,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,1,throughput,213.6,Mbit/s,kernel,,,baseline 0/10
+2026-12-16T11:47:56Z,c4b69e8a4b82d3f8d5cb34a3c8d496e743b33fc7,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,8,throughput,512.6,Mbit/s,kernel,,,baseline 0/10
+2026-12-16T11:47:56Z,c4b69e8a4b82d3f8d5cb34a3c8d496e743b33fc7,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,8,peak_rss,11204.0,KiB,kernel,,,baseline 0/10
