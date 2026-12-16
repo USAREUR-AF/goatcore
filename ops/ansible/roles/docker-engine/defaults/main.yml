@@ -104,7 +104,8 @@ docker_engine_insecure_registries: []
 # takes no-new-privileges when it is next recreated; icc and userland-proxy apply
 # at the host's next reboot (tasks/runtime-settings.yml).
 docker_engine_runtime_hardening: false
-# Containers keep running while dockerd restarts or upgrades.
+# Containers keep running while dockerd restarts or upgrades. Required while
+# docker_engine_runtime_hardening is on: the role refuses to run without it.
 docker_engine_live_restore: true
 # Every container starts with no_new_privs: a process cannot gain privileges by
 # executing a set-user-ID or file-capability binary. A container that relies on

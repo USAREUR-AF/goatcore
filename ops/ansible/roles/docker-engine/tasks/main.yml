@@ -40,6 +40,20 @@
 
 # Before anything is written: which running containers the runtime settings
 # change, so a check run (--check --diff) shows them beside the daemon.json diff.
+# The runtime settings restart dockerd; only live-restore keeps containers
+# running through that restart, so the switch refuses to run without it.
+- name: Refuse the runtime settings without live-restore
+  ansible.builtin.assert:
+    that:
+      - docker_engine_live_restore | bool
+    fail_msg: >-
+      docker_engine_runtime_hardening is on and docker_engine_live_restore is off.
+      The runtime settings restart dockerd, and without live-restore that restart
+      stops every container. Set docker_engine_live_restore true, or turn
+      docker_engine_runtime_hardening off. Nothing was changed.
+    quiet: true
+  when: docker_engine_runtime_hardening | bool
+
 - name: Report the running containers the runtime settings affect
   ansible.builtin.include_tasks: runtime-settings-report.yml
   when: docker_engine_runtime_hardening | bool

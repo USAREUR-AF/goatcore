@@ -131,6 +131,14 @@ class Order(unittest.TestCase):
                       "Enable + start docker.service"):
             self.assertLess(n.index(guard), apply_, guard)
 
+    def test_the_switch_refuses_to_run_without_live_restore(self):
+        n = names(MAIN)
+        guard = "Refuse the runtime settings without live-restore"
+        self.assertLess(n.index(guard), n.index("Report the running containers the runtime settings affect"))
+        t = task(MAIN, guard)
+        self.assertEqual(t["ansible.builtin.assert"]["that"], ["docker_engine_live_restore | bool"])
+        self.assertEqual(t["when"], "docker_engine_runtime_hardening | bool")
+
     def test_reload_and_its_check_come_before_the_restart(self):
         n = names(APPLY)
         reload_ = n.index("Runtime settings | reload dockerd so live-restore is in force before the restart")

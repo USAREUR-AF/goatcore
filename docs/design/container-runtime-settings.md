@@ -15,7 +15,7 @@ With `docker_engine_runtime_hardening: true` in a host's vars, the role adds fou
 | `icc` | `docker_engine_icc` | `false` | containers on Docker's default bridge cannot reach each other; a compose project's own network is not affected |
 | `userland-proxy` | `docker_engine_userland_proxy` | `false` | published ports are forwarded by the kernel, not by a `docker-proxy` process per port |
 
-Off, `daemon.json` is byte-identical to what the role wrote before the switch, and the role's restart handler behaves as before. The switch is turned on one host at a time.
+Off, `daemon.json` is byte-identical to what the role wrote before the switch, and the role's restart handler behaves as before. The switch is turned on one host at a time. With the switch on, `docker_engine_live_restore` must stay `true`: the role restarts dockerd to apply the settings, and only live-restore keeps containers running through that restart, so the role refuses to run without it.
 
 ## Before anything is written
 
