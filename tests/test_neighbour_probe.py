@@ -403,3 +403,29 @@ def test_a_body_that_stalls_after_the_status_line_is_judged_by_the_status():
     finally:
         probe.TIMEOUT = old
         srv.close()
+
+
+def test_a_status_line_then_stalled_headers_is_judged_by_the_status():
+    srv, url = _raw_http_server(b"HTTP/1.1 401 Unauthorized\r\nX-Half: ", 3)
+    old, probe.TIMEOUT = probe.TIMEOUT, 0.5
+    try:
+        r = one({"kind": "http", "url": url + "/api/peers", "reached_status": "any", "refused_if": ["timeout"]})
+        assert r["result"] == "reached" and r["evidence"].startswith("401"), r
+        r = one({"kind": "http", "url": url + "/api/peers", "refused_if": ["timeout"]})
+        assert r["result"] == "refused" and r["evidence"].startswith("401"), r
+    finally:
+        probe.TIMEOUT = old
+        srv.close()
+
+
+def test_a_timeout_before_any_status_line_is_still_the_rows_to_judge():
+    srv, url = _raw_http_server(b"", 3)
+    old, probe.TIMEOUT = probe.TIMEOUT, 0.5
+    try:
+        a = {"kind": "http", "url": url + "/api/peers", "reached_status": "any"}
+        assert one(a)["result"] == "unsettled"
+        r = one({**a, "refused_if": ["timeout"]})
+        assert r["result"] == "refused" and "timeout" in r["evidence"], r
+    finally:
+        probe.TIMEOUT = old
+        srv.close()

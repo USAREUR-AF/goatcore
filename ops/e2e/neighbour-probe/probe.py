@@ -98,6 +98,17 @@ def _status_reached(status, a):
     return status in want if want else 200 <= status < 300
 
 
+class _StatusFirst(http.client.HTTPResponse):
+    """Keeps the status line as soon as it is read, so headers or a body that stall
+    after it do not turn the answer into a network error."""
+    status_line = None
+
+    def _read_status(self):
+        version, status, reason = super()._read_status()
+        self.status_line = (status, reason.strip())
+        return version, status, reason
+
+
 def attempt_http(a):
     from urllib.parse import urlsplit
     u = urlsplit(a["url"])
@@ -106,24 +117,32 @@ def attempt_http(a):
     if u.scheme == "https":
         import ssl
         kw["context"] = ssl._create_unverified_context()  # the probe asks whether the door opens, not who answers
+    seen = []
     try:
         c = cls(u.hostname, u.port, **kw)
+        c.response_class = lambda *x, **k: seen.append(_StatusFirst(*x, **k)) or seen[-1]
         body = a.get("body")
         c.request(a.get("method", "GET"), (u.path or "/") + (("?" + u.query) if u.query else ""),
                   body=body.encode() if isinstance(body, str) else body, headers=a.get("headers", {}))
         r = c.getresponse()
     except OSError as e:
-        raise _net_error(a, f"{a.get('method', 'GET')} {a['url']}", e)
-    # The status line and headers came back: the door answered. A body that stalls or
-    # breaks off after them does not turn that answer into a network error.
-    try:
-        first = r.read(200).decode("utf-8", "replace").splitlines()[:1]
-    except OSError as e:
-        first = [f"(body not read: {e})"]
-    line = f"{r.status} {r.reason}: {first[0] if first else ''}"
-    if r.status == 404 and not a.get("reached_status"):
+        if not (seen and seen[-1].status_line):
+            raise _net_error(a, f"{a.get('method', 'GET')} {a['url']}", e)
+        # The status line came back, then the headers stalled or broke off: the door
+        # answered, and the status decides.
+        status, reason = seen[-1].status_line
+        first = [f"(headers not read: {e})"]
+    else:
+        status, reason = r.status, r.reason
+        # A body that stalls or breaks off after the headers does not either.
+        try:
+            first = r.read(200).decode("utf-8", "replace").splitlines()[:1]
+        except OSError as e:
+            first = [f"(body not read: {e})"]
+    line = f"{status} {reason}: {first[0] if first else ''}"
+    if status == 404 and not a.get("reached_status"):
         raise Unsettled(line)
-    if _status_reached(r.status, a):
+    if _status_reached(status, a):
         return line
     raise Refused(line)
 
