@@ -1384,7 +1384,9 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             .iter()
             .filter_map(|g| want(repo, g, &r.var))
             .collect();
-        for row in crate::preflight::image_attestation_rows(repo, o.component, &refs) {
+        // Report-only until enforced (preflight::IMAGE_ATTESTATIONS_ENFORCED): a row
+        // that does not verify warns and passes, so it never stops the deploy.
+        for row in crate::preflight::image_attestation_report(repo, o.component, &refs) {
             let held = row.ok;
             let detail = row.detail.clone();
             checks.push(row);

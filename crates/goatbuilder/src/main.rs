@@ -1203,8 +1203,9 @@ pub enum Cmd {
     /// Hidden: each digest a component's rollout on a goatnet deploys, held to
     /// its provenance and SBOM attestations (ADR 1324 decision 12), for
     /// ops/scripts/deploy-component.sh, so both avenues run one implementation
-    /// (preflight::image_attestation_rows). One line per digest, `ok <detail>`
-    /// or `refused <detail>`; exit 1 when any is refused.
+    /// (preflight::image_attestation_report). One line per digest, `ok <detail>`,
+    /// `warning <detail>` (report-only: did not verify, not enforced) or
+    /// `refused <detail>`; exit 1 when any is refused.
     #[command(hide = true, name = "image-attestations")]
     ImageAttestations {
         component: String,
@@ -2596,9 +2597,16 @@ fn main() {
                 .filter_map(|g| push::want(&repo, g, &r.var))
                 .collect();
             let mut refused = false;
-            for row in preflight::image_attestation_rows(&repo, component, &refs) {
+            for row in preflight::image_attestation_report(&repo, component, &refs) {
                 refused |= !row.ok;
-                println!("{} {}", if row.ok { "ok" } else { "refused" }, row.detail);
+                let word = if !row.ok {
+                    "refused"
+                } else if row.detail.starts_with(preflight::REPORT_ONLY_WARNING) {
+                    "warning"
+                } else {
+                    "ok"
+                };
+                println!("{word} {}", row.detail);
             }
             std::process::exit(i32::from(refused));
         }

@@ -168,7 +168,7 @@ scan needs.
 |---|---|---|
 | `goatbuilder update`, `goatbuilder update verify-release` | for each asset it installs or verifies: a provenance attestation and an SBOM attestation, signed under the same identity checks as the `SHA256SUMS` signature (gate row E4 checks 1–6), whose subject is the asset's SHA-256 | designed (PR-D) |
 | goat-get serving deploy (gate row E4) | the same, by running `goatbuilder update verify-release` (`ops/ansible/roles/goat-get/tasks/goatbuilder.yml`) | designed (PR-D) |
-| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | `deploy` and `preflight` built, reading attestations from GitHub's API only. A deviation value is held to the `source_commit` recorded beside it (ADR 1318 decision 7, section 6); no pin tool writes that field yet (designed: `goatbuilder pins` `edit_set_deviation` and `ops/scripts/rc.sh` `set_deviation`), so a deviation of an attested image is refused until one does. Reading an image's attestations from ADR 1317's offline bundle is designed, not built; a deploy with no route to GitHub is refused (GB-680). `verify` designed |
+| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | report-only in `deploy` and `preflight` (built): a digest whose attestations do not verify, or cannot be read, is a warning, and the deploy goes on (`preflight::IMAGE_ATTESTATIONS_ENFORCED`). Refusing it is designed, in its own change, once every such pin names an attested image (below). Attestations are read from GitHub's API only. A deviation value is held to the `source_commit` recorded beside it (ADR 1318 decision 7, section 6); no pin tool writes that field yet (designed: `goatbuilder pins` `edit_set_deviation` and `ops/scripts/rc.sh` `set_deviation`), so a deviation of an attested image warns until one does. Reading an image's attestations from ADR 1317's offline bundle is designed, not built; with no route to GitHub the row warns (GB-680). `verify` designed |
 
 The verifier is the attestation reader goatbuilder already uses for `release` components
 (`crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`; `goatbuilder-build-targets.md`
@@ -182,7 +182,7 @@ read from GitHub's attestation API by digest (for an image: `crates/goatbuilder/
 `ops/errors/catalog.d/`, naming the artifact, its digest and which attestation failed.
 
 Verification without network access to GitHub reads the same attestations from ADR 1317's offline
-bundle: built for release assets; designed, not built, for images, which until then are refused
+bundle: built for release assets; designed, not built, for images, whose rows until then warn
 (GB-680) where GitHub cannot be reached.
 
 **Which identity.** Every certificate names GitHub Actions as issuer and a repository in
@@ -212,8 +212,8 @@ missing file is a refusal, never a reason to verify the old way.
 - An image: the pin's `image_workflow` and `image_repository`, in the pins file of the goatcore commit
   the deployment runs, and the attesting repositories compiled into goatbuilder (first
   `USAREUR-AF/goatcore`). Every pin that names an `image_workflow` in an attesting repository is checked;
-  there is no cut-off by build date. PR-D's verifier ships only
-  after every such pin on `main` names an attested image (PR-C3 re-pins three; `netbird-mgmt` is attested when the ADR 1303 upgrade pins its 0.85 build)
+  there is no cut-off by build date. The image check ships report-only (built): it warns and never
+  stops a deploy. It refuses, in its own change (designed), only after every such pin on `main` names an attested image (PR-C3 re-pins three; `netbird-mgmt` is attested when the ADR 1303 upgrade pins its 0.85 build)
   and no row in goatcore or an overlay carries `exempt`, and the CI check (section 6) refuses
   `image_workflow: null` on a pin whose image a goatcore workflow pushes.
 
@@ -249,8 +249,8 @@ Of the 38 pins that name an `image_workflow` on `main` (counted at `8a85f15e`):
 
 The re-pin change fills the 22 and adds `image_repository` to the 16; PR-C3 re-pins the 3, fills
 `netbird-mgmt`, and turns the rule on: all 35 pinned rows carry a `source_commit`. `netbird-mgmt` is the
-one pinned image with no attestations; PR-D's verifier ships after the ADR 1303 upgrade pins an attested
-build (section 5).
+one pinned image with no attestations; the image check is enforced only after the ADR 1303 upgrade pins an
+attested build (section 5).
 
 **`exempt`.** A row that cannot yet name an attested build carries `exempt` in place of
 `source_commit`:
@@ -265,8 +265,8 @@ The check refuses an `exempt` that lacks either key or has any other, and an `ex
 none: one that names its `source_commit` or pins no image, unless it is an overlay row that
 `--upstream-pins` requires to carry `exempt` (below). A role's
 `image-needs.yml` entry on an exempt row is refused, since there is no commit to check it against.
-`exempt` lifts only this check; PR-D's verifier still refuses the row's image at deploy time, so every
-exemption is resolved before the verifier ships (section 5).
+`exempt` lifts only this check; once the image check is enforced it refuses the row's image at deploy
+time, so every exemption is resolved before enforcement turns on (section 5).
 
 **An overlay's pins.** An overlay runs the same check on its own `ops/pins/fleet-pins.yaml` and history,
 from the assembled goatcore tree:
@@ -331,6 +331,10 @@ Its tests are `tests/test_built_vs_pinned.py`.
 | Built vs pinned | the hourly comparison of each pin with its image's newest attested build on `main`, and its one tracking issue (section 6) | `ops/ci/check-built-vs-pinned.py`, `.github/workflows/built-vs-pinned.yml`, `tests/test_built_vs_pinned.py` | built |
 | Deviations | the check holds each deviation value's `source_commit` to its row's rules (section 6) | `ops/ci/check-pin-source-commits.py`, `tests/test_pin_source_commits.py` | designed |
 | PR-D | the verifier accepts the SBOM predicate; `update`, `verify-release`, E4 and `deploy` require both | `crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`, the deploy preflight, `ops/errors/catalog.d/` | designed |
+| PR-D images, report-only | `deploy` and `preflight` check each deployed digest's provenance and SBOM and warn on one that does not verify; `deploy-component.sh` the same through `goatbuilder image-attestations` | `crates/goatbuilder/src/preflight.rs`, `push.rs`, `update/image_attestation.rs`, `ops/scripts/deploy-component.sh` | built |
+| Image enforcement | `IMAGE_ATTESTATIONS_ENFORCED` set, so a row that does not verify refuses the deploy (GB-678, GB-680); after every attested pin names an attested image and no row carries `exempt` | `crates/goatbuilder/src/preflight.rs`, `ops/errors/catalog.d/GB-678.yaml`, `GB-680.yaml` | designed |
+| Deviation writer | the pin tools that set a deviation write its `source_commit` beside its `value` (ADR 1318 decision 7) | `crates/goatbuilder/src/pins/edit.rs`, `ops/scripts/rc.sh` | designed |
+| Images offline | images' attestations read from ADR 1317's offline bundle | `crates/goatbuilder/src/update/image_attestation.rs` | designed |
 | PR-E | the CI check of section 6 | `ops/ci/check-release-attestations.py`, `.github/workflows/docs-guards.yml` or its own workflow | designed |
 
 Shared files, agreed between the three raise-the-bar items that change release tooling: this item owns

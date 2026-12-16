@@ -519,7 +519,7 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
                 }
             }
             // Each deployed digest's attestations (ADR 1324 decision 12).
-            checks.extend(image_attestation_rows(repo, o.component, &refs));
+            checks.extend(image_attestation_report(repo, o.component, &refs));
             // Deploy-time secrets gate (#2011), reused from the plan.
             if p.secrets_missing.is_empty() {
                 checks.push(ok(
@@ -581,6 +581,47 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
     checks
 }
 
+/// Whether a pinned image's attestations stop a deploy (ADR 1324 decision 12).
+/// Report-only for now: a row that does not verify warns and the deploy goes
+/// on. Enforcement turns on in its own change, once every pin that names an
+/// `image_workflow` in an attesting repository pins an attested image
+/// (docs/design/sbom-and-provenance.md section 5).
+pub const IMAGE_ATTESTATIONS_ENFORCED: bool = false;
+
+/// The detail a row that did not verify carries while the check is report-only.
+pub const REPORT_ONLY_WARNING: &str =
+    "WARNING, report-only (ADR 1324 decision 12 is not enforced yet; the deploy goes on)";
+
+/// The attestation rows `preflight`, `deploy` and the `image-attestations` verb
+/// act on: [`image_attestation_rows`] as they are when the check is enforced;
+/// while it is report-only, each FAIL or UNKNOWN row becomes a passing row whose
+/// detail leads with [`REPORT_ONLY_WARNING`] and keeps the code and the fix.
+pub fn image_attestation_report(repo: &Path, component: &str, refs: &[String]) -> Vec<Check> {
+    report_only(
+        image_attestation_rows(repo, component, refs),
+        IMAGE_ATTESTATIONS_ENFORCED,
+    )
+}
+
+fn report_only(rows: Vec<Check>, enforced: bool) -> Vec<Check> {
+    if enforced {
+        return rows;
+    }
+    rows.into_iter()
+        .map(|c| {
+            if c.ok {
+                c
+            } else {
+                Check {
+                    ok: true,
+                    detail: format!("{REPORT_ONLY_WARNING}: {}", c.detail),
+                    ..c
+                }
+            }
+        })
+        .collect()
+}
+
 /// The attestation rows of a rollout (ADR 1324 decision 12;
 /// docs/design/sbom-and-provenance.md section 5): for a component whose pin
 /// names an `image_workflow` in an attesting repository, each digest `refs`
@@ -588,7 +629,8 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
 /// identity. One row per digest: ok, FAIL (GB-678: missing or not verifying;
 /// a digest with no recorded `source_commit`, see [`recorded_source_commits`]),
 /// or UNKNOWN (GB-680: the attestation API could not be read). No rows
-/// for a component that is not held. `deploy` refuses unless every row is ok.
+/// for a component that is not held. While the check is report-only
+/// ([`IMAGE_ATTESTATIONS_ENFORCED`]), callers act on [`image_attestation_report`].
 pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> Vec<Check> {
     const NAME: &str = "preflight/image-attestations";
     let Ok(text) = std::fs::read_to_string(repo.join("ops/pins/fleet-pins.yaml")) else {
@@ -1061,6 +1103,61 @@ pub fn run_mock(mut fixture: crate::verbs::Fixture, env: &str, component: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows() -> Vec<Check> {
+        vec![
+            ok(
+                "preflight/image-attestations",
+                "a@sha256:1: provenance and SBOM verify".into(),
+            ),
+            fail(
+                "preflight/image-attestations",
+                "GB-678: a@sha256:2: no provenance attestation".into(),
+                Some("re-pin".into()),
+            ),
+            unknown(
+                "preflight/image-attestations",
+                "GB-680: a@sha256:3: offline".into(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn report_only_warns_and_never_fails_a_row() {
+        let r = report_only(rows(), false);
+        assert!(r.iter().all(|c| c.ok), "{r:?}");
+        assert_eq!(r[0].detail, "a@sha256:1: provenance and SBOM verify");
+        assert!(
+            r[1].detail.starts_with(REPORT_ONLY_WARNING)
+                && r[1].detail.contains("GB-678: a@sha256:2"),
+            "{}",
+            r[1].detail
+        );
+        assert_eq!(r[1].fix.as_deref(), Some("re-pin"));
+        assert!(
+            r[2].detail.starts_with(REPORT_ONLY_WARNING)
+                && r[2].detail.contains("UNKNOWN — GB-680"),
+            "{}",
+            r[2].detail
+        );
+    }
+
+    #[test]
+    fn enforced_rows_keep_their_verdicts() {
+        let r = report_only(rows(), true);
+        assert_eq!(
+            r.iter().map(|c| c.ok).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert!(!r[1].detail.contains(REPORT_ONLY_WARNING));
+    }
+
+    #[test]
+    fn the_check_is_report_only() {
+        // ADR 1324 decision 12 is enforced in its own change, once every attested
+        // pin names an attested image (sbom-and-provenance.md section 5).
+        const { assert!(!IMAGE_ATTESTATIONS_ENFORCED) };
+    }
 
     #[test]
     fn a_deviation_value_is_held_to_the_source_commit_recorded_beside_it() {

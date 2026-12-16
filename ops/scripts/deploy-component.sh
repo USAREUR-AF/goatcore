@@ -433,8 +433,9 @@ fi
 # --- a pinned image's attestations (ADR 1324 decision 12, GB-678) -------------------
 # Each digest the rollout deploys carries a provenance and an SBOM attestation
 # under its pin's identity. Checked by goatbuilder's image-attestations verb, the
-# code goatbuilder deploy runs, so both avenues refuse in the same words. A pin
-# that names no image_workflow is not held.
+# code goatbuilder deploy runs, so both avenues decide alike. Report-only for now:
+# the verb answers `warning` for a digest that does not verify and exits 0, and
+# the deploy goes on. A pin that names no image_workflow is not held.
 IMAGE_WF="$(printf '%s' "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("image_workflow", False))')"
 if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
   GOATBUILDER_BIN="${GOATBUILDER_BIN:-goatbuilder}"
@@ -446,6 +447,9 @@ if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
     [ -n "$_att_refused" ] || _att_refused="$GOATBUILDER_BIN image-attestations answered: $_att"
   else
     printf '%s\n' "$_att" | sed -n 's/^ok //p' | while IFS= read -r _l; do note "attestations verified: $_l"; done
+    # Report-only (ADR 1324 decision 12 not enforced yet): a digest that did not
+    # verify is named, and the deploy goes on, as goatbuilder deploy does.
+    printf '%s\n' "$_att" | sed -n 's/^warning //p' | while IFS= read -r _l; do note "goatbuilder-warning: attestations: $_l"; done
   fi
   if [ -n "$_att_refused" ]; then
     _line="GB-678 REFUSE — $_att_refused"
