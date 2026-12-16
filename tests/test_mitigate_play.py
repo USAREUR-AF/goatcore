@@ -52,6 +52,8 @@ PINS = {
                       "mitigation": {"exposure": "mesh", "switch": "firewall-close", "ports": [7447]}},
         "named-port": {"rollback": "pin-revert",
                        "mitigation": {"exposure": "mesh", "switch": "firewall-close", "ports": ["7447/tcp", "http/tcp"]}},
+        "newline-port": {"rollback": "pin-revert",
+                         "mitigation": {"exposure": "mesh", "switch": "firewall-close", "ports": ["7447/tcp\n"]}},
         "unstanza": {"rollback": "pin-revert"},
     }
 }
@@ -78,7 +80,9 @@ def env(tmp_path):
 
 
 def run(env, *extra, component="zenoh-router", hosts="localhost"):
-    cmd = ["ansible-playbook", "-i", "localhost,", "-c", "local", str(PLAY),
+    # target-a is a second name for this machine: a refusal must stop the play on a target
+    # host as well as on localhost, where the stanza is read.
+    cmd = ["ansible-playbook", "-i", "localhost,target-a,", "-c", "local", str(PLAY),
            "-e", f"goat_mitigate_pins_file={env['pins']}",
            "-e", f"goat_mitigate_nft_path={env['bin'] / 'goat-mitigate-nft'}",
            "-e", "goat_mitigate_install_nft=false",
@@ -142,6 +146,7 @@ def test_stop_switch_stops_then_starts_the_unit(env):
     ("not-a-component", "not in"),
     ("bare-port", "write each as <number>/tcp or <number>/udp"),
     ("named-port", "declares ports http/tcp"),
+    ("newline-port", "write each as <number>/tcp or <number>/udp"),
 ])
 def test_what_the_play_cannot_throw_stops_it(env, component, words):
     r, calls = run(env, "--tags", "mitigate-throw", component=component)
@@ -165,3 +170,18 @@ def test_the_play_passes_syntax_check():
     r = subprocess.run(["ansible-playbook", "--syntax-check", "-i", "localhost,", str(PLAY)],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@needs_ansible
+@pytest.mark.parametrize("component", ["named-port", "republisher", "collector"])
+def test_a_refusal_stops_the_play_on_a_target_host_too(env, component):
+    r, calls = run(env, "--tags", "mitigate-throw", component=component, hosts="target-a")
+    assert r.returncode != 0
+    assert calls == [], r.stdout
+
+
+@needs_ansible
+def test_a_good_stanza_throws_on_a_target_host(env):
+    r, calls = run(env, "--tags", "mitigate-throw", hosts="target-a")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls == ["goat-mitigate-nft throw zenoh-router 7447/tcp 7448/tcp"]
