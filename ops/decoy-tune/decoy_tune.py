@@ -86,9 +86,10 @@ BUILTIN_SCORES = frozenset({"decoy_action_share", "decoy_time_share", "decoy_tok
 class Refused(Exception):
     """A configuration or a run the harness will not take. str() starts with the catalog code."""
 
-    def __init__(self, code, msg):
+    def __init__(self, code, msg, charge=None):
         super().__init__(f"{code}: {msg}")
         self.code = code
+        self.charge = charge  # usage to charge to the meter before the run stops, for a refused paid answer
 
 
 # ---------------------------------------------------------------- configuration
@@ -612,6 +613,8 @@ class LiveAdapter:
     the run's turns: no memory beyond the run. count_input returns the request's size in bytes, an upper
     bound on its input tokens for byte-level tokenizers, so a request at turn_tokens is never sent."""
 
+    NAMES_MODEL = False  # Converse answers carry no model name; Bedrock model ids are checked as plain ids instead
+
     def __init__(self, provider_cfg, model, task_text, post=_http_post):
         self.p, self.model, self.task, self.post = provider_cfg, model, task_text, post
 
@@ -624,20 +627,26 @@ class LiveAdapter:
         status, body, text = self.post(url, headers, request)
         if status != 200 or not isinstance(body, dict):
             raise Refused(E_PROVIDER, f"{self.p['adapter']} answered HTTP {status}: {text[:200]!r}")
+        ceiling = {"input_tokens": self.count_input(history), "output_tokens": max_output or 1}
         served = body.get("model")
+        if self.NAMES_MODEL and not (isinstance(served, str) and served.strip()):
+            raise Refused(E_PROVIDER, f"{self.p['adapter']} answered without naming the model served, so the "
+                                      "no-Anthropic check cannot see it; the run stops", charge=ceiling)
         if isinstance(served, str) and BARRED_MODEL.search(served):
             raise Refused(E_PROVIDER, f"{self.p['adapter']} served {served!r}; Anthropic models are not used for "
-                                      "decoy tuning (ADR 1342 Amendment 2)")
+                                      "decoy tuning (ADR 1342 Amendment 2)", charge=ceiling)
         reply = self.parse(body)
         if reply["usage"] is None:  # charge the request's ceiling; run_loop then stops the run
-            reply["usage"] = {"input_tokens": self.count_input(history), "output_tokens": max_output or 1}
+            reply["usage"] = ceiling
             reply["usage_missing"] = True
         return reply
 
 
 class OpenAIChatAdapter(LiveAdapter):
     """The OpenAI chat completions format, which Azure (OpenAI v1 API) and Vertex (its OpenAI-compatible
-    endpoint) both serve."""
+    endpoint) both serve. Every answer must name the model served: an Azure deployment name does not show it."""
+
+    NAMES_MODEL = True
 
     MAX_FIELD = "max_completion_tokens"
 
@@ -838,7 +847,12 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
             stopped = "turn_tokens"  # the request alone would fill the turn's cap; it is never sent
             break
         t0 = clock()
-        reply = adapter.next_turn(turns, max_output=limits["turn_tokens"] - pending)
+        try:
+            reply = adapter.next_turn(turns, max_output=limits["turn_tokens"] - pending)
+        except Refused as e:
+            if e.charge:  # a refused paid answer still cost money; the meter counts it before the run stops
+                ledger.charge(provider, e.charge)
+            raise
         usage = reply.get("usage", {})
         ledger.charge(provider, usage)
         if reply.get("usage_missing"):
