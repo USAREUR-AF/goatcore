@@ -6,7 +6,7 @@
 # port to a container C on docker0, as Docker does; an outside peer P scans H.
 #
 # Throwing a component's switch closes its ports to P, the published port included;
-# loopback and the container on docker0 still reach them; a second throw changes nothing;
+# loopback still reaches them and the container on docker0 does not; a second throw changes nothing;
 # a second component's rules are separate; lifting one component reopens only its ports,
 # and lifting the last removes the table. Bad input is refused before nft is touched.
 #
@@ -125,7 +125,7 @@ log "== throw zenoh-router: 7447/tcp and the published 9000/tcp"
 sw changed throw zenoh-router 7447/tcp 9000/tcp
 check "outside peer"        inp 198.51.100.10 198.51.100.1 "tcp/8000 udp/5353"
 check "loopback"            inh 127.0.0.1     127.0.0.1    "tcp/7447 tcp/8000 udp/5353" tcp:7447,8000
-check "container on docker0" inc 10.99.0.2    10.99.0.1    "tcp/7447 tcp/8000 udp/5353" tcp:7447,8000
+check "container on docker0" inc 10.99.0.2    10.99.0.1    "tcp/8000 udp/5353" tcp:7447,8000
 sw unchanged throw zenoh-router 7447/tcp 9000/tcp
 n="$(inh nft list chain inet goat_mitigate prerouting | grep -c 'goat_mitigate:zenoh-router')"
 if [ "$n" = 2 ]; then log "PASS  a second throw adds no rule (2)"

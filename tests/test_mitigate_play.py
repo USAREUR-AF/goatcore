@@ -3,7 +3,8 @@
 The play reads one component's `mitigation:` stanza from a pin file and throws or
 lifts its switch: `--tags mitigate-throw` or `--tags mitigate-lift`, never both, and
 nothing without a tag. `firewall-close` runs `goat-mitigate-nft` with the stanza's
-ports; `stop` stops the named systemd unit and `--tags mitigate-lift` starts it. A
+ports; `stop` stops and masks the named systemd unit until the lift or a reboot, and
+`--tags mitigate-lift` unmasks and starts it. A
 switch the play does not carry yet, a component without a stanza, an `exposure: none`
 stanza or a missing variable stops the play before any host is changed.
 
@@ -124,7 +125,9 @@ def test_stop_switch_stops_then_starts_the_unit(env):
     assert r.returncode == 0, r.stdout + r.stderr
     r, calls = run(env, "--tags", "mitigate-lift", component="example-web")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert calls == ["systemctl stop example-web.service", "systemctl start example-web.service"]
+    assert calls == ["systemctl mask --runtime --now example-web.service",
+                     "systemctl unmask --runtime example-web.service",
+                     "systemctl start example-web.service"]
 
 
 @needs_ansible

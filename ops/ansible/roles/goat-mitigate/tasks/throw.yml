@@ -17,8 +17,10 @@
   changed_when: (_goat_mitigate_nft.stdout_lines | last | default('')) == 'changed'
   when: goat_mitigate_stanza.switch == 'firewall-close'
 
-- name: "Stop {{ goat_mitigate_stanza.service | default('') }}"
+# mask --runtime --now stops the unit and refuses any start of it (a play, a dependency)
+# until the lift unmasks it or the host reboots; a reboot lifts the switch.
+- name: "Stop and mask {{ goat_mitigate_stanza.service | default('') }} until the lift or a reboot"
   ansible.builtin.command:
-    argv: ["{{ goat_mitigate_systemctl }}", stop, "{{ goat_mitigate_stanza.service }}"]
+    argv: ["{{ goat_mitigate_systemctl }}", mask, --runtime, --now, "{{ goat_mitigate_stanza.service }}"]
   changed_when: true
   when: goat_mitigate_stanza.switch == 'stop'

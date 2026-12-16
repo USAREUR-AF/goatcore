@@ -11,8 +11,9 @@
 # The rules live in a table of their own, inet goat_mitigate, whose chain hooks prerouting
 # at priority raw: ahead of Docker's DNAT, so a port a container publishes is closed as well
 # as a host listener. A rule drops every packet to its port that arrives on any interface
-# but loopback and Docker's bridges (docker0, br-*), whatever its connection state, so open
-# sessions are cut as well as new ones refused. Each rule carries the comment
+# but loopback, Docker's bridges included, whatever its connection state, so open sessions
+# are cut as well as new ones refused; a container reaches a thrown port no more than a
+# peer outside does. Each rule carries the comment
 # goat_mitigate:<component>. Lifting the last component's rules deletes the table.
 #
 # throw and lift print "changed" or "unchanged" as their last line. Bad arguments exit 2
@@ -77,7 +78,7 @@ throw() {
   for h in $(handles "$c"); do script+="delete rule $FAMILY $TABLE $CHAIN handle $h
 "; done
   for p in $(printf '%s\n' "$@" | sort -u); do
-    script+="add rule $FAMILY $TABLE $CHAIN iifname != \"lo\" iifname != \"docker0\" iifname != \"br-*\" ${p#*/} dport ${p%/*} drop comment \"$(tag "$c")\"
+    script+="add rule $FAMILY $TABLE $CHAIN iifname != \"lo\" ${p#*/} dport ${p%/*} drop comment \"$(tag "$c")\"
 "
   done
   printf '%s' "$script" | "$NFT" -f -

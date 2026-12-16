@@ -6,6 +6,12 @@
   changed_when: (_goat_mitigate_nft.stdout_lines | last | default('')) == 'changed'
   when: goat_mitigate_stanza.switch == 'firewall-close'
 
+- name: "Unmask {{ goat_mitigate_stanza.service | default('') }}"
+  ansible.builtin.command:
+    argv: ["{{ goat_mitigate_systemctl }}", unmask, --runtime, "{{ goat_mitigate_stanza.service }}"]
+  changed_when: true
+  when: goat_mitigate_stanza.switch == 'stop'
+
 - name: "Start {{ goat_mitigate_stanza.service | default('') }}"
   ansible.builtin.command:
     argv: ["{{ goat_mitigate_systemctl }}", start, "{{ goat_mitigate_stanza.service }}"]
