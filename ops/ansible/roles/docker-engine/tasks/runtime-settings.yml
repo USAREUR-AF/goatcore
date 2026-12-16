@@ -24,14 +24,27 @@
   register: docker_engine_rt_info_before
   changed_when: false
   check_mode: false
+  # A check run on a host whose dockerd is not running yet (Docker is installed by
+  # this run) reports that below instead of failing; a real run needs the daemon.
+  failed_when: docker_engine_rt_info_before.rc != 0 and not ansible_check_mode
+
+- name: Runtime settings | report that a check run found no running dockerd
+  ansible.builtin.debug:
+    msg: >-
+      dockerd is not running, so this check run cannot read its settings. A real
+      run starts it, applies the runtime settings and restarts it.
+  when:
+    - ansible_check_mode
+    - docker_engine_rt_info_before.rc != 0
 
 - name: Runtime settings | decide whether dockerd must restart
   vars:
-    _info: "{{ docker_engine_rt_info_before.stdout | from_json }}"
+    _info: "{{ (docker_engine_rt_info_before.stdout | from_json) if docker_engine_rt_info_before.rc == 0 else {} }}"
   ansible.builtin.set_fact:
     docker_engine_rt_restart_due: >-
       {{ (docker_engine_daemon_json_written is changed)
-         or ((_info.LiveRestoreEnabled | bool) != (docker_engine_live_restore | bool))
+         or (docker_engine_rt_info_before.rc != 0)
+         or ((_info.LiveRestoreEnabled | default(false) | bool) != (docker_engine_live_restore | bool))
          or (('name=no-new-privileges' in (_info.SecurityOptions | default([])))
              != (docker_engine_no_new_privileges | bool)) }}
 

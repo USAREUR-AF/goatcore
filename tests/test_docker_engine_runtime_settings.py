@@ -29,7 +29,7 @@ DEFAULTS = ROLE / "defaults/main.yml"
 OFF_TASK = "Render /etc/docker/daemon.json (data-root + log bounds)"
 ON_TASK = "Render /etc/docker/daemon.json (data-root + log bounds + runtime settings)"
 HARDENING_BLOCK = re.compile(
-    r"\{%- if docker_engine_runtime_hardening \| bool %\}.*?\{%- endif %\}", re.S
+    r"\n\s*\{%- if docker_engine_runtime_hardening \| bool %\}.*?\{%- endif %\}", re.S
 )
 
 
@@ -151,6 +151,19 @@ class Order(unittest.TestCase):
         verify = task(APPLY, "Runtime settings | assert the running daemon reports every setting")
         self.assertFalse(any("icc" in c for c in verify["ansible.builtin.assert"]["that"]))
 
+
+    def test_a_check_run_without_a_running_dockerd_does_not_fail(self):
+        read = task(APPLY, "Runtime settings | read the running daemon")
+        self.assertIs(read["check_mode"], False)
+        self.assertEqual(read["failed_when"],
+                         "docker_engine_rt_info_before.rc != 0 and not ansible_check_mode")
+        due = task(APPLY, "Runtime settings | decide whether dockerd must restart")
+        self.assertIn("rc == 0 else {}", due["vars"]["_info"])
+        self.assertIn("docker_engine_rt_info_before.rc != 0",
+                      due["ansible.builtin.set_fact"]["docker_engine_rt_restart_due"])
+        for t in tasks(APPLY):
+            if "docker_engine_rt_info_after" in str(t) or "docker_engine_rt_live_restore" in str(t):
+                self.assertIn("ansible_check_mode", str(t.get("when", "")), t["name"])
 
 FAKE_DOCKER = """#!/bin/sh
 case "$1" in
