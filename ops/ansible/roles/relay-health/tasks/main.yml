@@ -1315,7 +1315,9 @@
   register: relay_health_proxy_ping
   until: relay_health_proxy_ping.rc == 0
   changed_when: false
-  failed_when: false
+  # A used-up until loop fails the task whatever failed_when says; the summary
+  # reports the gate on 4180, so the run goes on.
+  ignore_errors: true
   when:
     - not (relay_health_standalone | bool)
     - relay_health_oauth2_proxy_listener_plain | bool
@@ -1334,11 +1336,19 @@
     - relay_metrics_ingest_enabled | default(true) | bool
 
 # The 4443 listener cannot start without its SVID, so a missing one fails the
-# run here, before the ledger row is promoted.
-- name: relay-health | the gate's SVID is written (its mutual-TLS listener needs it)
-  ansible.builtin.wait_for:
-    path: "{{ relay_health_oauth2_proxy_svid_dir }}/svid.pem"
-    timeout: 60
+# run here, before the ledger row is promoted. The svid directory outlives a
+# switch-off, so a file that is there is not enough: the certificate must be
+# in date. The gate reloads a rotated SVID, so once the helper has written a
+# current one it is the one served; an expired file left from before fails
+# the run when the helper cannot replace it.
+- name: relay-health | the gate's SVID is written and in date (its mutual-TLS listener needs it)
+  ansible.builtin.command:
+    argv: [openssl, x509, -noout, -checkend, "0", -in, "{{ relay_health_oauth2_proxy_svid_dir }}/svid.pem"]
+  register: relay_health_oauth2_proxy_svid_current
+  changed_when: false
+  retries: 20
+  delay: 3
+  until: relay_health_oauth2_proxy_svid_current.rc == 0
   when: relay_health_oauth2_proxy_listener_mtls | bool
 
 - name: relay-health | the gate is running with its mutual-TLS listener
