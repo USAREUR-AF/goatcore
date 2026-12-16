@@ -47,3 +47,13 @@
       feature-off and credential-revoke are designed, not built
       (docs/design/rapid-vulnerability-response.md section 2).
     quiet: true
+
+- name: Every port is written as <number>/tcp or <number>/udp
+  ansible.builtin.assert:
+    that:
+      - goat_mitigate_stanza.ports | default([]) | map('string') | reject('match', '^[0-9]{1,5}/(tcp|udp)$') | list | length == 0
+    fail_msg: >-
+      {{ goat_mitigate_component }} declares ports
+      {{ goat_mitigate_stanza.ports | default([]) | map('string') | reject('match', '^[0-9]{1,5}/(tcp|udp)$') | join(', ') }}:
+      write each as <number>/tcp or <number>/udp, as goat-mitigate-nft takes them.
+    quiet: true

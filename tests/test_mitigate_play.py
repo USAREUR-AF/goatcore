@@ -48,6 +48,10 @@ PINS = {
             "mitigation": {"exposure": "mesh", "switch": "route-off", "route": "fed-out"},
         },
         "collector": {"rollback": "pin-revert", "mitigation": {"exposure": "none"}},
+        "bare-port": {"rollback": "pin-revert",
+                      "mitigation": {"exposure": "mesh", "switch": "firewall-close", "ports": [7447]}},
+        "named-port": {"rollback": "pin-revert",
+                       "mitigation": {"exposure": "mesh", "switch": "firewall-close", "ports": ["7447/tcp", "http/tcp"]}},
         "unstanza": {"rollback": "pin-revert"},
     }
 }
@@ -136,6 +140,8 @@ def test_stop_switch_stops_then_starts_the_unit(env):
     ("collector", "exposure: none"),
     ("unstanza", "no mitigation: stanza"),
     ("not-a-component", "not in"),
+    ("bare-port", "write each as <number>/tcp or <number>/udp"),
+    ("named-port", "declares ports http/tcp"),
 ])
 def test_what_the_play_cannot_throw_stops_it(env, component, words):
     r, calls = run(env, "--tags", "mitigate-throw", component=component)
