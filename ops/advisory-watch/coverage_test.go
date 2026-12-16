@@ -13,8 +13,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The repository this test reads: the checkout the module sits in.
-const repoRoot = "../.."
+// What this test reads outside the module, each listed in ops/ci/go-job-inputs.txt so a change
+// to it runs the go job on a pull request: the pin file and the image workflows. It also walks
+// the whole checkout for lock-file names (repoRoot); a new lock file outside the listed paths is
+// judged when the go job runs on main and in the merge queue, where it always runs.
+const (
+	pinsFile    = "../../ops/pins/fleet-pins.yaml"
+	sourcesYAML = "sources.yaml"
+)
+
+var workflowsDir = filepath.Join("..", "..", ".github", "workflows")
+
+// repoRoot is the checkout the module sits in, two directories up from the test.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Dir(filepath.Dir(wd))
+}
 
 var contextRe = regexp.MustCompile(`(?m)^\s*context:\s*["']?([^"'\s]+)`)
 
@@ -29,9 +47,9 @@ func TestEveryComponentBuiltHereIsWatched(t *testing.T) {
 			ImageWorkflow string `yaml:"image_workflow"`
 		} `yaml:"components"`
 	}
-	readYAML(t, pinsPath, &pins)
+	readYAML(t, pinsFile, &pins)
 	var src sourcesFile
-	readYAML(t, sourcesPath, &src)
+	readYAML(t, sourcesYAML, &src)
 
 	known := map[string]bool{}
 	for name := range pins.Components {
@@ -50,14 +68,14 @@ func TestEveryComponentBuiltHereIsWatched(t *testing.T) {
 		claimed[c] = true
 	}
 
-	locks := lockFiles(t)
+	locks := lockFiles(t, repoRoot(t))
 	var missing []string
 	for name, comp := range pins.Components {
 		wf := comp.ImageWorkflow
 		if wf == "" || wf == "null" {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(repoRoot, wf))
+		body, err := os.ReadFile(filepath.Join(workflowsDir, strings.TrimPrefix(wf, ".github/workflows/")))
 		if err != nil {
 			continue // built in another repository
 		}
@@ -102,10 +120,10 @@ func builtBy(name string, contexts, locks []string, known map[string]bool, overr
 	return false
 }
 
-func lockFiles(t *testing.T) []string {
+func lockFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
-	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -116,7 +134,7 @@ func lockFiles(t *testing.T) []string {
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(repoRoot, p)
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
@@ -134,7 +152,7 @@ func lockFiles(t *testing.T) []string {
 
 func readYAML(t *testing.T, rel string, v any) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+	b, err := os.ReadFile(rel)
 	if err != nil {
 		t.Fatal(err)
 	}
