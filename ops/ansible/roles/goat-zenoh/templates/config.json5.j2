@@ -1360,6 +1360,26 @@
         permission: "allow",
         key_exprs: ["keys/**"],
       },
+      // infra-keyd-q-storage-status / infra-keyd-r-storage-status: before it
+      // publishes a generation, grant-keyd reads the storage status of the
+      // router it is connected to, to confirm the router's storage covering the
+      // release-set is running. Its query comes in and the router's reply goes
+      // out, nothing else; only the storage manager's per-storage status, not
+      // `@/*/router/**`.
+      {
+        id: "infra-keyd-q-storage-status",
+        messages: ["query"],
+        flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["@/*/router/status/plugins/storage_manager/storages/*"],
+      },
+      {
+        id: "infra-keyd-r-storage-status",
+        messages: ["reply"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["@/*/router/status/plugins/storage_manager/storages/*"],
+      },
 
       // ntp-health-pub republisher (ADR 1036/1037, F-184) writes ONLY the
       // per-host signed-attestation sub-namespace ops/time/attest/** — the
@@ -2272,7 +2292,7 @@
 {% if grant_keyd_standby | default(false) | bool %}
       { rules: ["trial-peer-r-all", "trial-peer-deliver-all"], subjects: ["infra-keyd"] },
 {% else %}
-      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-keys", "infra-w-keys-interest"], subjects: ["infra-keyd"] },
+      { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-keys", "infra-w-keys-interest", "infra-keyd-q-storage-status", "infra-keyd-r-storage-status"], subjects: ["infra-keyd"] },
 {% endif %}
       { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-attest", "infra-w-time-attest-interest"], subjects: ["infra-ntp-health-pub"] },
       { rules: ["trial-peer-r-all", "trial-peer-deliver-all", "infra-w-time-health", "infra-w-time-health-interest"], subjects: ["infra-time-health"] },

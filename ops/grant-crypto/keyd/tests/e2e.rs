@@ -46,6 +46,27 @@ fn client_connect(port: u16) -> Config {
     c
 }
 
+// The router's storage status for its `keys/**` storage, as the storage
+// manager reports it below the router's own admin space.
+fn storage_status(router: &zenoh::Session) -> zenoh::query::Queryable<()> {
+    let at = format!(
+        "@/{}/router/status/plugins/storage_manager/storages/keys",
+        router.zid()
+    );
+    router
+        .declare_queryable(at.clone())
+        .callback(move |q| {
+            let _ = q
+                .reply(
+                    at.clone(),
+                    r#"{"key_expr":"keys/**","volume":{"id":"memory"}}"#,
+                )
+                .wait();
+        })
+        .wait()
+        .expect("declare storage status")
+}
+
 #[test]
 fn daemon_publishes_a_bundle_the_declared_member_opens() {
     let port: u16 = 47449;
@@ -72,6 +93,7 @@ fn daemon_publishes_a_bundle_the_declared_member_opens() {
         .callback(|_query| {})
         .wait()
         .expect("declare storage");
+    let _status = storage_status(&consumer);
 
     // A cert directory: the declared member `coalition-air/a` (secret retained), and
     // an outsider that is NOT declared.
@@ -209,6 +231,7 @@ fn daemon_publishes_with_validated_svids() {
         .callback(|_query| {})
         .wait()
         .expect("declare storage");
+    let _status = storage_status(&consumer);
 
     // The daemon over the validated-SVID source.
     let validator = SvidValidator::new(domain, bundle);

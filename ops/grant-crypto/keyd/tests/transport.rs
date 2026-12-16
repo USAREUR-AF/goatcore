@@ -197,6 +197,28 @@ fn own_check(svc: &KeyService) -> OwnBundleCheck {
     Box::new(move |b| verify_bundle(b, &vk).is_ok())
 }
 
+// The router's storage status for one storage, as the storage manager
+// reports it below the router's own admin space: a JSON object carrying the
+// storage's key expression.
+fn storage_status(
+    router: &zenoh::Session,
+    name: &str,
+    key_expr: &'static str,
+) -> zenoh::query::Queryable<()> {
+    let at = format!(
+        "@/{}/router/status/plugins/storage_manager/storages/{name}",
+        router.zid()
+    );
+    router
+        .declare_queryable(at.clone())
+        .callback(move |q| {
+            let status = format!(r#"{{"key_expr":"{key_expr}","volume":{{"id":"memory"}}}}"#);
+            let _ = q.reply(at.clone(), status).wait();
+        })
+        .wait()
+        .expect("declare storage status")
+}
+
 #[test]
 fn holds_answers_whether_storage_has_the_topic() {
     let port: u16 = 47452;
@@ -217,6 +239,7 @@ fn holds_answers_whether_storage_has_the_topic() {
         })
         .wait()
         .expect("declare queryable");
+    let _status = storage_status(&router, "keys", "keys/**");
     let publisher = ZenohBundlePublisher::connect(client_connect(port))
         .expect("connect")
         .with_own_bundle_check(own_check(&svc));
@@ -289,6 +312,7 @@ fn storage_slower_than_the_deadline_is_not_read_as_free() {
         })
         .wait()
         .expect("declare queryable");
+    let _status = storage_status(&router, "keys", "keys/**");
     let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
     std::thread::sleep(Duration::from_millis(1500));
 
@@ -320,6 +344,7 @@ fn a_complete_storage_for_the_asked_release_set_answers() {
         })
         .wait()
         .expect("declare queryable");
+    let _status = storage_status(&router, "keys-rs", "keys/rs/**");
     let publisher = ZenohBundlePublisher::connect(client_connect(port))
         .expect("connect")
         .with_own_bundle_check(own_check(&svc));
@@ -341,6 +366,7 @@ fn a_storage_for_another_release_set_only_is_not_read_as_storage_answering() {
         .callback(|_query| {})
         .wait()
         .expect("declare queryable");
+    let _status = storage_status(&router, "keys-other", "keys/other/**");
     let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
     std::thread::sleep(Duration::from_millis(1500));
 
@@ -396,12 +422,14 @@ fn other_queryable(
 }
 
 // The core storage on the router: complete over keys/**, holding `held` (a
-// topic and its payload) and answering every other key with nothing.
+// topic and its payload) and answering every other key with nothing, and the
+// router's storage status listing it.
 fn core_storage(
     router: &zenoh::Session,
     held: Option<(&'static str, Vec<u8>)>,
-) -> zenoh::query::Queryable<()> {
-    router
+) -> (zenoh::query::Queryable<()>, zenoh::query::Queryable<()>) {
+    let status = storage_status(router, "keys", "keys/**");
+    let storage = router
         .declare_queryable("keys/**")
         .complete(true)
         .callback(move |query| {
@@ -412,7 +440,8 @@ fn core_storage(
             }
         })
         .wait()
-        .expect("declare core storage")
+        .expect("declare core storage");
+    (storage, status)
 }
 
 #[test]
@@ -544,6 +573,7 @@ fn the_core_storage_answering_what_does_not_verify_is_an_error() {
         })
         .wait()
         .expect("declare core storage");
+    let _status = storage_status(&router, "keys", "keys/**");
     let publisher = ZenohBundlePublisher::connect(client_connect(port))
         .expect("connect")
         .with_own_bundle_check(own_check(&svc));
@@ -621,4 +651,181 @@ fn with_no_router_stored_bundles_are_not_read() {
         .stored("rs")
         .expect_err("a session with no router must not read stored bundles");
     assert!(e.to_string().contains("connected to no router"), "{e}");
+}
+
+#[test]
+fn the_core_storage_withdrawn_while_another_complete_queryable_is_routed_is_an_error() {
+    let port: u16 = 47465;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, bundles) = minted("rs", 1);
+    let core = core_storage(&router, None);
+    // Another complete queryable over the set, answering with a replay of
+    // this key service's own bundle.
+    let replay = bundles[0].clone();
+    let _other = other_queryable(port, move |q| {
+        let _ = q.reply(q.key_expr().clone(), replay.clone()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!publisher.holds("keys/rs/1").expect("ask storage"));
+
+    // The core storage goes away; the other queryable stays routed.
+    drop(core);
+    std::thread::sleep(Duration::from_millis(500));
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("with the core storage gone, no answer must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
+}
+
+#[test]
+fn with_no_core_storage_another_complete_queryable_is_not_read_as_free() {
+    let port: u16 = 47466;
+    let _router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, _) = minted("rs", 1);
+    let _silent = other_queryable(port, |_q| {});
+    let _refusing = other_queryable(port, |q| {
+        let _ = q.reply_err(b"refused".to_vec()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("another queryable alone must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
+}
+
+#[test]
+fn a_storage_status_from_another_session_is_ignored() {
+    let port: u16 = 47467;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, _) = minted("rs", 1);
+    // Another session answers on the router's storage status key and offers a
+    // complete queryable over the set.
+    let (other, _q) = other_queryable(port, |_q| {});
+    let at = format!(
+        "@/{}/router/status/plugins/storage_manager/storages/keys",
+        router.zid()
+    );
+    let _status = other
+        .declare_queryable(at.clone())
+        .callback(move |q| {
+            let _ = q
+                .reply(
+                    at.clone(),
+                    r#"{"key_expr":"keys/**","volume":{"id":"memory"}}"#,
+                )
+                .wait();
+        })
+        .wait()
+        .expect("declare status");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("a status answer from another session must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
+    assert!(publisher.storage_answers_ignored() > 0);
+}
+
+#[test]
+fn a_core_storage_for_another_release_set_only_is_not_read_as_free() {
+    let port: u16 = 47468;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, _) = minted("rs", 1);
+    let _core = router
+        .declare_queryable("keys/other/**")
+        .complete(true)
+        .callback(|_q| {})
+        .wait()
+        .expect("declare core storage");
+    let _status = storage_status(&router, "keys-other", "keys/other/**");
+    let _other = other_queryable(port, |_q| {});
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("a core storage for another set must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
+}
+
+#[test]
+fn a_core_storage_not_declared_complete_is_still_asked() {
+    let port: u16 = 47469;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, bundles) = minted("rs", 1);
+    let held = bundles[0].clone();
+    let _core = router
+        .declare_queryable("keys/**")
+        .callback(move |q| {
+            if q.key_expr().as_str() == "keys/rs/1" {
+                let _ = q.reply("keys/rs/1", held.clone()).wait();
+            }
+        })
+        .wait()
+        .expect("declare core storage");
+    let _status = storage_status(&router, "keys", "keys/**");
+    let _other = other_queryable(port, |_q| {});
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(publisher.holds("keys/rs/1").expect("ask storage"));
+    assert!(!publisher.holds("keys/rs/2").expect("ask storage"));
+}
+
+#[test]
+fn a_core_storage_that_comes_up_while_the_query_is_in_flight_is_not_read_as_free() {
+    let port: u16 = 47470;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, _) = minted("rs", 1);
+    // Another complete queryable over the set holds each query open for a
+    // while, then finishes with no answer.
+    let _slow = other_queryable(port, |q| {
+        let q = q.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(q);
+        });
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    // The core storage comes up after the query is sent and is routed when it
+    // ends.
+    let late = router.clone();
+    let up = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        core_storage(&late, None)
+    });
+    let answer = publisher.holds("keys/rs/1");
+    let _core = up.join().expect("core storage thread");
+    let e = answer.expect_err("a core storage that was not asked must not read as free");
+    assert!(e.to_string().contains("core storage"), "{e}");
 }

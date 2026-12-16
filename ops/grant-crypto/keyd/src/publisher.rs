@@ -53,6 +53,14 @@ pub struct ZenohBundlePublisher {
 /// the router's answer to its interest may still be on its way.
 const MATCHING_POLL: Duration = Duration::from_millis(50);
 
+/// The storage manager's status of each storage it runs, below a router's
+/// `@/<zid>/router/` admin space: a JSON object carrying the storage's
+/// `key_expr`.
+const STORAGE_STATUS: &str = "status/plugins/storage_manager/storages/*";
+
+/// How long the router's storage status is waited for.
+const STORAGE_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The release-set and generation of a `keys/<rs>/<gen>` topic.
 fn release_set_of(topic: &str) -> Option<(&str, u64)> {
     let rest = topic.strip_prefix("keys/")?;
@@ -171,13 +179,18 @@ impl ZenohBundlePublisher {
     /// signed (the [`OwnBundleCheck`]) for exactly that release-set and
     /// generation. `Ok(false)` only when a complete queryable covering the
     /// release-set's key space (`keys/<rs>/**`, or wider) is routed to this
-    /// session and the query, sent only to complete queryables, finished within
-    /// `timeout` with no answer from the core storage. `Err` when no such
-    /// queryable is routed (one for another set, or one not declared complete,
-    /// does not count), when the session is connected to no router, when the
-    /// query did not finish within `timeout`, when the core storage answered
-    /// with an error, or when its answer is not a bundle this key service
-    /// signed for that topic.
+    /// session, the query finished within `timeout` with no answer from the
+    /// core storage, and the core storage is routed both when the query is
+    /// sent and when it ends: each time, the router this session is connected
+    /// to reports, in its own storage status, a storage covering the set. The
+    /// query is sent to every queryable on the topic, so the core storage is
+    /// asked whether or not it is declared complete. `Err` when no complete
+    /// queryable covering the set is routed (one for another set, or one not
+    /// declared complete, does not count), when the core storage is not routed
+    /// when the query is sent or when it ends, when the session is connected
+    /// to no router, when the query did not finish within `timeout`, when the
+    /// core storage answered with an error, or when its answer is not a bundle
+    /// this key service signed for that topic.
     pub fn holds_within(&self, topic: &str, timeout: Duration) -> Result<bool, ServiceError> {
         let deadline = Instant::now() + timeout;
         let (rs, generation) = release_set_of(topic).ok_or_else(|| {
@@ -233,10 +246,19 @@ impl ZenohBundlePublisher {
                 "no storage answers for {topic}: this session is connected to no router"
             )));
         }
+        // The core storage must be routed when the query is sent, so that it
+        // is asked, and again when the query ends.
+        if !self.core_storage_covers(&space, &routers)? {
+            return Err(ServiceError::Publish(format!(
+                "no storage answers for {topic}: the core storage covering {space} is not routed when the query is sent"
+            )));
+        }
         let replies = self
             .session
             .get(topic.to_string())
-            .target(QueryTarget::AllComplete)
+            // Sent to every queryable on the topic, so the core storage is
+            // asked whether or not it is declared complete.
+            .target(QueryTarget::All)
             // Every reply reaches the replier check below: merging replies on
             // the same key could let another queryable's reply stand in for
             // the core storage's.
@@ -259,7 +281,19 @@ impl ZenohBundlePublisher {
                         ))),
                     };
                 }
-                Err(_) => return Ok(false),
+                // The query finished with no answer from the core storage.
+                // A query that reached no storage finishes the same way, so
+                // the topic reads as free only if the router this session is
+                // connected to still serves a storage covering the set.
+                Err(_) => {
+                    return if self.core_storage_covers(&space, &routers)? {
+                        Ok(false)
+                    } else {
+                        Err(ServiceError::Publish(format!(
+                            "no storage answers for {topic}: the core storage covering {space} was not routed when the query finished"
+                        )))
+                    };
+                }
                 Ok(None) => {
                     return Err(ServiceError::Publish(format!(
                         "get {topic}: storage did not finish answering within {timeout:?}"
@@ -267,6 +301,52 @@ impl ZenohBundlePublisher {
                 }
             }
         }
+    }
+
+    /// Whether one of `routers` serves a storage whose key expression covers
+    /// `space`, read from that router's storage status. Only status answers
+    /// from the router they describe count; others are ignored and counted.
+    fn core_storage_covers(
+        &self,
+        space: &str,
+        routers: &[zenoh::session::ZenohId],
+    ) -> Result<bool, ServiceError> {
+        let space = zenoh::key_expr::KeyExpr::try_from(space)
+            .map_err(|e| ServiceError::Publish(format!("{space}: {e}")))?;
+        for router in routers {
+            let status = format!("@/{router}/router/{STORAGE_STATUS}");
+            let replies = self
+                .session
+                .get(status.clone())
+                .consolidation(ConsolidationMode::None)
+                .timeout(STORAGE_STATUS_TIMEOUT)
+                .wait()
+                .map_err(|e| ServiceError::Publish(format!("get {status}: {e}")))?;
+            let deadline = Instant::now() + STORAGE_STATUS_TIMEOUT;
+            while let Ok(Some(reply)) =
+                replies.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                if reply.replier_id().map(|id| id.zid()) != Some(*router) {
+                    self.ignored_answers.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let Ok(sample) = reply.result() else { continue };
+                let Ok(storage) =
+                    serde_json::from_slice::<serde_json::Value>(&sample.payload().to_bytes())
+                else {
+                    continue;
+                };
+                let covers = storage
+                    .get("key_expr")
+                    .and_then(|k| k.as_str())
+                    .and_then(|k| zenoh::key_expr::KeyExpr::try_from(k).ok())
+                    .is_some_and(|k| k.includes(&space));
+                if covers {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// `Ok(true)` when `payload` is a bundle this key service signed for

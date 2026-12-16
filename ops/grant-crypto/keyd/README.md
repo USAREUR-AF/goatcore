@@ -52,10 +52,14 @@ Design: `grant-keyed-encryption.md`
   publishes nothing, reads the release-set's stored bundles again on the next sweep
   and continues above them. The daemon reads no answer as "free" only when a
   complete storage queryable covering the release-set (`keys/<release-set>/**`,
-  or all of `keys/**`) is routed to its session and the query, sent only to
-  complete queryables, finished within 10 s. A storage for another release-set,
-  or one not declared complete, does not count; with no complete storage routed,
-  or no finished answer, it publishes nothing. `holds()` decides only on the core
+  or all of `keys/**`) is routed to its session, the query finished within 10 s,
+  and the core storage is routed both when the query is sent and when it ends:
+  each time, the connected router's own storage status lists a storage covering
+  the release-set. The query goes to every queryable on the topic, so the core
+  storage is asked whether or not it is declared complete. A storage for another
+  release-set, or one not declared complete, does not count as routed; with no
+  complete storage routed, no finished answer, or no core storage covering the
+  release-set when the query is sent or when it ends, it publishes nothing. `holds()` decides only on the core
   storage's answer, from the router it is connected to, verified as a bundle this
   daemon signed for the asked topic; answers from any other queryable are ignored
   (counted in `grant_keyd_storage_answers_ignored_total`). Reading a release-set's
@@ -66,6 +70,7 @@ Design: `grant-keyed-encryption.md`
   declares itself complete (`complete: true` in the goat-zenoh role's
   `config.json5.j2`), and so does each per-set core key storage (step 3 of
   `docs/operations/sovereign-federation-runbook.md`); edge key storages do not.
+  The goat-zenoh role also lets grant-keyd read the router's storage status.
   Deploy the router change before an image with this check, or every rotation
   fails and nothing is published.
 - **`main` (the `grant-keyd` binary)** — loads config, loads the P-256 signing key,
