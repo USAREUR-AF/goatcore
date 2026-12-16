@@ -291,7 +291,7 @@ def test_a_campaign_that_would_pass_the_cap_this_month_is_refused(tmp_path):
 
 def test_admit_campaign_counts_every_paid_budget_and_no_replay(tmp_path):
     cfg = base_cfg()
-    cfg["providers"]["second"] = dict(cfg["providers"]["anthropic"], budget_usd=50)
+    cfg["providers"]["second"] = dict(cfg["providers"]["anthropic"], adapter="anthropic", budget_usd=50)
     cfg["providers"]["replay"] = {"models": ["recorded"]}
     cfg = dt.validate_config(cfg)
     write_lines(tmp_path, {"month": "2026-12", "usd": 851.0, "provider": "anthropic"})
