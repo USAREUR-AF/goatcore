@@ -25,21 +25,22 @@ use p256::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use p256::SecretKey;
 use zenoh::{Config, Wait};
 
-fn peer_listen(port: u16) -> Config {
+// The deployed shape: the fabric's router holds the `keys/**` storage, and
+// grant-keyd's session is a client of it (pinned endpoints).
+fn router_listen(port: u16) -> Config {
     let mut c = Config::default();
-    c.insert_json5("mode", r#""peer""#).unwrap();
+    c.insert_json5("mode", r#""router""#).unwrap();
     c.insert_json5("listen/endpoints", &format!(r#"["tcp/127.0.0.1:{port}"]"#))
         .unwrap();
     c.insert_json5("scouting/multicast/enabled", "false")
         .unwrap();
     c
 }
-fn peer_connect(port: u16) -> Config {
+fn client_connect(port: u16) -> Config {
     let mut c = Config::default();
-    c.insert_json5("mode", r#""peer""#).unwrap();
+    c.insert_json5("mode", r#""client""#).unwrap();
     c.insert_json5("connect/endpoints", &format!(r#"["tcp/127.0.0.1:{port}"]"#))
         .unwrap();
-    c.insert_json5("listen/endpoints", "[]").unwrap();
     c.insert_json5("scouting/multicast/enabled", "false")
         .unwrap();
     c
@@ -50,7 +51,7 @@ fn daemon_publishes_a_bundle_the_declared_member_opens() {
     let port: u16 = 47449;
 
     // Consumer session subscribed to the key namespace.
-    let consumer = zenoh::open(peer_listen(port))
+    let consumer = zenoh::open(router_listen(port))
         .wait()
         .expect("open consumer");
     let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
@@ -96,7 +97,7 @@ fn daemon_publishes_a_bundle_the_declared_member_opens() {
     );
     let resolver = ConfiguredAudience::new(declared, CertDirRecipientKeys::new(&dir));
 
-    let publisher = ZenohBundlePublisher::connect(peer_connect(port)).expect("connect publisher");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect publisher");
     std::thread::sleep(Duration::from_millis(1500));
 
     // These members hold P-256 keys only: the v1 path (the v2 writer is unit-tested in grant_crypto::service).
@@ -186,7 +187,7 @@ fn daemon_publishes_with_validated_svids() {
     std::fs::write(dir.join("coalition-air").join("a.pem"), leaf_pem).unwrap();
 
     // Consumer + subscriber.
-    let consumer = zenoh::open(peer_listen(port))
+    let consumer = zenoh::open(router_listen(port))
         .wait()
         .expect("open consumer");
     let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
@@ -217,7 +218,7 @@ fn daemon_publishes_with_validated_svids() {
         vec!["coalition-air/a".to_string()],
     );
     let resolver = ConfiguredAudience::new(declared, SvidRecipientKeys::new(&dir, validator));
-    let publisher = ZenohBundlePublisher::connect(peer_connect(port)).expect("connect");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
     std::thread::sleep(Duration::from_millis(1500));
     // These members hold P-256 keys only: the v1 path (the v2 writer is unit-tested in grant_crypto::service).
     let svc = KeyService::new(SigningKey::generate(), "zagros-key-service")

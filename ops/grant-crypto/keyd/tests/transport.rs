@@ -13,10 +13,12 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use grant_crypto::service::{AudienceResolver, KeyService, Member, ServiceError, WriteSuite};
+use grant_crypto::service::{
+    AudienceResolver, BundlePublisher, KeyService, Member, ServiceError, WriteSuite,
+};
 use grant_crypto::{unwrap_dek, verify_bundle, KeyBundle};
 use grant_keyd::daemon::{Daemon, FailureStage, SweepOutcome};
-use grant_keyd::publisher::ZenohBundlePublisher;
+use grant_keyd::publisher::{OwnBundleCheck, ZenohBundlePublisher};
 use p256::ecdsa::SigningKey;
 use p256::elliptic_curve::Generate;
 use p256::SecretKey;
@@ -165,6 +167,36 @@ fn client_connect(port: u16) -> Config {
     c
 }
 
+// Captures what a key service publishes, so a test can serve genuine bundles
+// from a stand-in storage.
+struct Captured(std::sync::Mutex<Vec<Vec<u8>>>);
+impl BundlePublisher for Captured {
+    fn publish(&self, _topic: &str, payload: &[u8]) -> Result<(), ServiceError> {
+        self.0.lock().unwrap().push(payload.to_vec());
+        Ok(())
+    }
+}
+
+// A key service and the bundles it signed for generations 1..=n of `rs`.
+fn minted(rs: &str, n: usize) -> (KeyService, Vec<Vec<u8>>) {
+    let mut svc =
+        KeyService::new(SigningKey::generate(), "key-service").with_write_suite(WriteSuite::V1);
+    let resolver = FixedAudience(vec![recipient("coalition-air/a").member]);
+    let out = Captured(std::sync::Mutex::new(Vec::new()));
+    for _ in 0..n {
+        svc.rotate(rs, &resolver, &out).expect("rotate");
+    }
+    let bundles = out.0.into_inner().unwrap();
+    (svc, bundles)
+}
+
+// The check main.rs installs, with the test service's key standing in for the
+// SVID-validated one.
+fn own_check(svc: &KeyService) -> OwnBundleCheck {
+    let vk = *svc.verifying_key();
+    Box::new(move |b| verify_bundle(b, &vk).is_ok())
+}
+
 #[test]
 fn holds_answers_whether_storage_has_the_topic() {
     let port: u16 = 47452;
@@ -173,17 +205,21 @@ fn holds_answers_whether_storage_has_the_topic() {
         .expect("open router");
     // Stands in for the `keys/**` storage: it holds generation 1 of one
     // release-set and answers every other key with nothing.
+    let (svc, bundles) = minted("rs", 1);
+    let stored = bundles[0].clone();
     let _q = router
         .declare_queryable("keys/**")
         .complete(true)
-        .callback(|query| {
+        .callback(move |query| {
             if query.key_expr().as_str() == "keys/rs/1" {
-                let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
+                let _ = query.reply("keys/rs/1", stored.clone()).wait();
             }
         })
         .wait()
         .expect("declare queryable");
-    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
     std::thread::sleep(Duration::from_millis(1500));
 
     assert!(publisher.holds("keys/rs/1").expect("ask storage"));
@@ -272,17 +308,21 @@ fn a_complete_storage_for_the_asked_release_set_answers() {
         .wait()
         .expect("open router");
     // A complete storage for one release-set only: it holds generation 1.
+    let (svc, bundles) = minted("rs", 1);
+    let stored = bundles[0].clone();
     let _q = router
         .declare_queryable("keys/rs/**")
         .complete(true)
-        .callback(|query| {
+        .callback(move |query| {
             if query.key_expr().as_str() == "keys/rs/1" {
-                let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
+                let _ = query.reply("keys/rs/1", stored.clone()).wait();
             }
         })
         .wait()
         .expect("declare queryable");
-    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
     std::thread::sleep(Duration::from_millis(1500));
 
     assert!(publisher.holds("keys/rs/1").expect("ask storage"));
@@ -335,4 +375,191 @@ fn a_storage_not_declared_complete_is_not_read_as_storage_answering() {
         .holds_within("keys/rs/1", Duration::from_secs(2))
         .expect_err("a storage not declared complete must not read as free");
     assert!(e.to_string().contains("no storage answers"), "{e}");
+}
+
+// Another session on the router declaring a complete queryable over the set's
+// key space, answering every query with `answer`.
+fn other_queryable(
+    port: u16,
+    answer: impl Fn(&zenoh::query::Query) + Send + Sync + 'static,
+) -> (zenoh::Session, zenoh::query::Queryable<()>) {
+    let other = zenoh::open(client_connect(port))
+        .wait()
+        .expect("open other session");
+    let q = other
+        .declare_queryable("keys/rs/**")
+        .complete(true)
+        .callback(move |query| answer(&query))
+        .wait()
+        .expect("declare other queryable");
+    (other, q)
+}
+
+// The core storage on the router: complete over keys/**, holding `held` (a
+// topic and its payload) and answering every other key with nothing.
+fn core_storage(
+    router: &zenoh::Session,
+    held: Option<(&'static str, Vec<u8>)>,
+) -> zenoh::query::Queryable<()> {
+    router
+        .declare_queryable("keys/**")
+        .complete(true)
+        .callback(move |query| {
+            if let Some((topic, payload)) = &held {
+                if query.key_expr().as_str() == *topic {
+                    let _ = query.reply(*topic, payload.clone()).wait();
+                }
+            }
+        })
+        .wait()
+        .expect("declare core storage")
+}
+
+#[test]
+fn another_queryable_answering_a_genuine_bundle_is_ignored() {
+    let port: u16 = 47458;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let _core = core_storage(&router, None);
+    let (svc, bundles) = minted("rs", 1);
+    // A replay of this key service's own bundle for the asked topic, from a
+    // queryable other than the core storage.
+    let replay = bundles[0].clone();
+    let _other = other_queryable(port, move |q| {
+        let _ = q.reply(q.key_expr().clone(), replay.clone()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(!publisher.holds("keys/rs/1").expect("ask storage"));
+    assert!(publisher.storage_answers_ignored() > 0);
+}
+
+#[test]
+fn another_queryable_answering_an_error_is_ignored() {
+    let port: u16 = 47459;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let _core = core_storage(&router, None);
+    let (svc, _) = minted("rs", 1);
+    let _other = other_queryable(port, |q| {
+        let _ = q.reply_err(b"refused".to_vec()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(!publisher.holds("keys/rs/1").expect("ask storage"));
+    assert!(publisher.storage_answers_ignored() > 0);
+}
+
+#[test]
+fn another_queryable_answering_a_forged_or_other_topic_bundle_is_ignored() {
+    let port: u16 = 47460;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let _core = core_storage(&router, None);
+    let (svc, bundles) = minted("rs", 2);
+    // Signed by another key, for the asked topic.
+    let (_, forged) = minted("rs", 1);
+    let forged = forged[0].clone();
+    // This key service's own bundle, for another generation.
+    let other_topic = bundles[1].clone();
+    let _forger = other_queryable(port, move |q| {
+        let _ = q.reply(q.key_expr().clone(), forged.clone()).wait();
+    });
+    let _replayer = other_queryable(port, move |q| {
+        let _ = q.reply(q.key_expr().clone(), other_topic.clone()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert!(!publisher.holds("keys/rs/1").expect("ask storage"));
+    assert!(publisher.storage_answers_ignored() >= 2);
+}
+
+#[test]
+fn the_core_storage_answering_a_genuine_bundle_reads_as_stored() {
+    let port: u16 = 47461;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, bundles) = minted("rs", 1);
+    let (_, forged) = minted("rs", 1);
+    let forged = forged[0].clone();
+    let _core = core_storage(&router, Some(("keys/rs/1", bundles[0].clone())));
+    // Another queryable answering errors, or another bundle on the same key,
+    // does not change or replace the core's answer.
+    let _other = other_queryable(port, |q| {
+        let _ = q.reply_err(b"refused".to_vec()).wait();
+    });
+    let _forger = other_queryable(port, move |q| {
+        let _ = q.reply(q.key_expr().clone(), forged.clone()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    for _ in 0..3 {
+        assert!(publisher.holds("keys/rs/1").expect("ask storage"));
+    }
+}
+
+#[test]
+fn the_core_storage_answering_what_does_not_verify_is_an_error() {
+    let port: u16 = 47462;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, bundles) = minted("rs", 2);
+    let (_, forged) = minted("rs", 1);
+    let forged = forged[0].clone();
+    let other_topic = bundles[1].clone();
+    let _core = router
+        .declare_queryable("keys/**")
+        .complete(true)
+        .callback(move |query| match query.key_expr().as_str() {
+            // Signed by another key.
+            "keys/rs/1" => {
+                let _ = query.reply("keys/rs/1", forged.clone()).wait();
+            }
+            // This key service's generation 2 bundle, stored on generation 3.
+            "keys/rs/3" => {
+                let _ = query.reply("keys/rs/3", other_topic.clone()).wait();
+            }
+            // Not a bundle.
+            "keys/rs/4" => {
+                let _ = query.reply("keys/rs/4", b"stored".to_vec()).wait();
+            }
+            _ => {}
+        })
+        .wait()
+        .expect("declare core storage");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    for topic in ["keys/rs/1", "keys/rs/3", "keys/rs/4"] {
+        let e = publisher
+            .holds(topic)
+            .expect_err("a core answer that does not verify must not read as stored");
+        assert!(
+            e.to_string().contains("other than a bundle"),
+            "{topic}: {e}"
+        );
+    }
+    // Without the check, no stored bundle counts.
+    let unchecked = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(unchecked.holds("keys/rs/1").is_err());
 }

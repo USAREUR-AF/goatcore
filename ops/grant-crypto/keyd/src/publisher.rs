@@ -12,17 +12,24 @@
 //! an async runtime, matching the daemon's simple poll-and-publish loop.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use grant_crypto::service::{BundlePublisher, ServiceError};
+use grant_crypto::KeyBundle;
 
 use crate::daemon::GenerationStore;
-use zenoh::query::{Querier, QueryTarget};
+use zenoh::query::{ConsolidationMode, Querier, QueryTarget};
 use zenoh::{Session, Wait};
 
 /// How long [`ZenohBundlePublisher::holds`] waits for storage to finish answering.
 pub const STORAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Says whether a bundle read back from storage is one this key service
+/// signed. [`ZenohBundlePublisher::holds`] counts a stored bundle only when it
+/// passes this check.
+pub type OwnBundleCheck = Box<dyn Fn(&KeyBundle) -> bool + Send + Sync>;
 
 /// A `BundlePublisher` backed by a live Zenoh session.
 pub struct ZenohBundlePublisher {
@@ -34,17 +41,24 @@ pub struct ZenohBundlePublisher {
     /// complete `keys/**` storage or a complete `keys/<rs>/**` storage. A
     /// storage for another set, or one not declared complete, does not count.
     storage: Mutex<HashMap<String, Querier<'static>>>,
+    /// Decides whether the core storage's answer is a bundle this key service
+    /// signed. Unset, no stored bundle counts and `holds` answers `Err`.
+    own_bundle: Option<OwnBundleCheck>,
+    /// Answers to `holds` queries from any replier other than the router this
+    /// session is connected to: ignored, and counted here.
+    ignored_answers: AtomicU64,
 }
 
 /// How often a newly declared querier's matching status is read again while
 /// the router's answer to its interest may still be on its way.
 const MATCHING_POLL: Duration = Duration::from_millis(50);
 
-/// The release-set of a `keys/<rs>/<gen>` topic.
-fn release_set_of(topic: &str) -> Option<&str> {
+/// The release-set and generation of a `keys/<rs>/<gen>` topic.
+fn release_set_of(topic: &str) -> Option<(&str, u64)> {
     let rest = topic.strip_prefix("keys/")?;
     let (rs, generation) = rest.rsplit_once('/')?;
-    (!rs.is_empty() && !generation.is_empty()).then_some(rs)
+    let generation = generation.parse().ok()?;
+    (!rs.is_empty()).then_some((rs, generation))
 }
 
 impl ZenohBundlePublisher {
@@ -53,7 +67,22 @@ impl ZenohBundlePublisher {
         Ok(Self {
             session,
             storage: Mutex::new(HashMap::new()),
+            own_bundle: None,
+            ignored_answers: AtomicU64::new(0),
         })
+    }
+
+    /// Set the check that decides whether a bundle the core storage answers
+    /// with is one this key service signed.
+    pub fn with_own_bundle_check(mut self, check: OwnBundleCheck) -> Self {
+        self.own_bundle = Some(check);
+        self
+    }
+
+    /// Answers to `holds` queries that came from a replier other than the
+    /// router this session is connected to, and were ignored, since start.
+    pub fn storage_answers_ignored(&self) -> u64 {
+        self.ignored_answers.load(Ordering::Relaxed)
     }
 
     /// Open a session from a Zenoh config and wrap it. On the fleet this config
@@ -92,16 +121,25 @@ impl ZenohBundlePublisher {
     }
 
     /// Whether storage holds a bundle on exactly `topic` (`keys/<rs>/<gen>`).
-    /// `Ok(false)` only when a complete queryable covering the release-set's
-    /// key space (`keys/<rs>/**`, or wider) is routed to this session and the
-    /// query, sent only to complete queryables, finished within `timeout` with
-    /// no reply. `Err` when no such queryable is routed (one for another set,
-    /// or one not declared complete, does not count), when the query did not
-    /// finish within `timeout`, or when storage answered with an error: in each
-    /// of those, no answer is not evidence that the topic is free.
+    ///
+    /// Only the core storage's answer decides: a reply from the router this
+    /// session is connected to. Replies and errors from any other queryable
+    /// are ignored and counted ([`Self::storage_answers_ignored`]).
+    ///
+    /// `Ok(true)` when the core storage answers with a bundle this key service
+    /// signed (the [`OwnBundleCheck`]) for exactly that release-set and
+    /// generation. `Ok(false)` only when a complete queryable covering the
+    /// release-set's key space (`keys/<rs>/**`, or wider) is routed to this
+    /// session and the query, sent only to complete queryables, finished within
+    /// `timeout` with no answer from the core storage. `Err` when no such
+    /// queryable is routed (one for another set, or one not declared complete,
+    /// does not count), when the session is connected to no router, when the
+    /// query did not finish within `timeout`, when the core storage answered
+    /// with an error, or when its answer is not a bundle this key service
+    /// signed for that topic.
     pub fn holds_within(&self, topic: &str, timeout: Duration) -> Result<bool, ServiceError> {
         let deadline = Instant::now() + timeout;
-        let rs = release_set_of(topic).ok_or_else(|| {
+        let (rs, generation) = release_set_of(topic).ok_or_else(|| {
             ServiceError::Publish(format!(
                 "{topic} is not a keys/<release-set>/<generation> topic"
             ))
@@ -148,24 +186,75 @@ impl ZenohBundlePublisher {
         // second after the caller's timeout. A query that finishes before the
         // deadline therefore finished because every routed complete queryable
         // sent its final, never because zenoh gave up on it.
+        let routers: Vec<zenoh::session::ZenohId> =
+            self.session.info().routers_zid().wait().collect();
+        if routers.is_empty() {
+            return Err(ServiceError::Publish(format!(
+                "no storage answers for {topic}: this session is connected to no router"
+            )));
+        }
         let replies = self
             .session
             .get(topic.to_string())
             .target(QueryTarget::AllComplete)
+            // Every reply reaches the replier check below: merging replies on
+            // the same key could let another queryable's reply stand in for
+            // the core storage's.
+            .consolidation(ConsolidationMode::None)
             .timeout(timeout + Duration::from_secs(1))
             .wait()
             .map_err(|e| ServiceError::Publish(format!("get {topic}: {e}")))?;
-        match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Some(reply)) => match reply.result() {
-                Ok(_) => Ok(true),
-                Err(e) => Err(ServiceError::Publish(format!(
-                    "get {topic}: storage answered with an error: {e:?}"
-                ))),
-            },
-            Err(_) => Ok(false),
-            Ok(None) => Err(ServiceError::Publish(format!(
-                "get {topic}: storage did not finish answering within {timeout:?}"
-            ))),
+        loop {
+            match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Some(reply)) => {
+                    let from_core = reply
+                        .replier_id()
+                        .is_some_and(|id| routers.contains(&id.zid()));
+                    if !from_core {
+                        self.ignored_answers.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    return match reply.result() {
+                        Ok(sample) => {
+                            self.own_bundle_on(topic, rs, generation, &sample.payload().to_bytes())
+                        }
+                        Err(e) => Err(ServiceError::Publish(format!(
+                            "get {topic}: storage answered with an error: {e:?}"
+                        ))),
+                    };
+                }
+                Err(_) => return Ok(false),
+                Ok(None) => {
+                    return Err(ServiceError::Publish(format!(
+                        "get {topic}: storage did not finish answering within {timeout:?}"
+                    )))
+                }
+            }
+        }
+    }
+
+    /// `Ok(true)` when `payload` is a bundle this key service signed for
+    /// exactly `rs` and `generation`; `Err` otherwise.
+    fn own_bundle_on(
+        &self,
+        topic: &str,
+        rs: &str,
+        generation: u64,
+        payload: &[u8],
+    ) -> Result<bool, ServiceError> {
+        let own = match (
+            &self.own_bundle,
+            serde_json::from_slice::<KeyBundle>(payload),
+        ) {
+            (Some(check), Ok(b)) => b.rs == rs && b.gen == generation && check(&b),
+            _ => false,
+        };
+        if own {
+            Ok(true)
+        } else {
+            Err(ServiceError::Publish(format!(
+                "get {topic}: storage answered with something other than a bundle this key service signed for {topic}"
+            )))
         }
     }
 

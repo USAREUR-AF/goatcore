@@ -26,7 +26,7 @@ use grant_keyd::publisher::ZenohBundlePublisher;
 use grant_keyd::recipient::{CertDirRecipientKeys, ChainedRecipientKeys, RecipientKeys};
 use grant_keyd::resolver::{ConfiguredAudience, GrantRowAudienceResolver};
 use grant_keyd::signer::{adoptable, SignerFiles};
-use grant_keyd::svid::{SvidRecipientKeys, SvidValidator, TrustBundle};
+use grant_keyd::svid::{verify_own_stored_bundle, SvidRecipientKeys, SvidValidator, TrustBundle};
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
@@ -147,8 +147,9 @@ fn main() -> Result<(), BoxErr> {
         svc = svc.with_signer_svid(svid);
         eprintln!("grant-keyd: bundles will carry the key-service SVID (self-describing)");
     }
-    // Authenticates this daemon's own bundles read back from storage after a
-    // restart. Without a SPIRE trust bundle there is nothing to check them
+    // Authenticates this daemon's own bundles read back from storage: after a
+    // restart (adoption), and when the core storage answers whether it holds a
+    // generation. Without a SPIRE trust bundle there is nothing to check them
     // against, so nothing is adopted, and a release-set whose next generation
     // storage already holds publishes nothing (its drift gauge climbs).
     let own_bundles = match (&cfg.trust_bundle, &cfg.trust_domain) {
@@ -172,6 +173,16 @@ fn main() -> Result<(), BoxErr> {
         std::process::exit(1);
     }
     let publisher = ZenohBundlePublisher::connect(zenoh_config(&cfg))?;
+    let publisher = match (&cfg.trust_bundle, &cfg.trust_domain, &own_bundles) {
+        (Some(b), Some(d), Some((_, ks_id))) => {
+            let validator = SvidValidator::new(d.clone(), TrustBundle::load(b)?);
+            let ks_id = ks_id.clone();
+            publisher.with_own_bundle_check(Box::new(move |bundle| {
+                verify_own_stored_bundle(bundle, &validator, &ks_id).is_ok()
+            }))
+        }
+        _ => publisher,
+    };
     let key_source = recipient_source(&cfg)?;
     // Select the audience source: the portal's grant-row endpoint (a data owner's
     // grants drive the audience, Piece B) when portal_url is set, else the
@@ -316,6 +327,7 @@ fn main() -> Result<(), BoxErr> {
         // the gauge keeps climbing while a rotation stays stuck, and returns to
         // zero the sweep it finally lands.
         metrics.record_drift(daemon.unpublished_since(), daemon.last_rotation_ms());
+        metrics.set_storage_answers_ignored(daemon.publisher().storage_answers_ignored());
         if resign {
             match daemon.republish() {
                 Ok(n) => {
