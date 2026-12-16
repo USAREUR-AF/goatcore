@@ -83,6 +83,12 @@ var machineUngatedRoutes = map[string]bool{
 // reads redact credentials in the handlers (redactAboveTierVr6w).
 var machineProposalRoutes = map[string]string{
 	"POST /api/onboard/proposals/{id}/offboard": "onboard_offboard",
+	// Preparing GitHub cleanup closes the person's notice queue, returns
+	// their repository and GitHub account bindings, and mints the receipt
+	// that lets the finish report set the GitHub verdict; the finish report
+	// closes the departure and records that verdict.
+	"POST /api/onboard/proposals/{id}/offboard-github-prepare": "onboard_offboard_github_prepare",
+	"POST /api/onboard/proposals/{id}/offboard-finish":         "onboard_offboard_finish",
 }
 
 // machineActionRoutesVr6w are the follow-up action queue routes (mesh-key

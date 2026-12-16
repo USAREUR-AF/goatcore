@@ -56,8 +56,12 @@ operator environment. In a multi-site deployment point the operator context at
 the hub. The hub must have received the departure before it can prepare
 GitHub cleanup. Preparation waits for invitation delivery to release the
 proposal lock, closes the queue and returns the recorded repository and
-numeric account bindings, including older bindings. The workstation removes
-matching invitations and direct grants and reads back every bound account.
+numeric account bindings, including older bindings. Preparation and the finish
+report carry the access cut's ceiling: a per-person operator key may do
+neither for a person at the platform tier, by the proposal or by their
+identity; a service key may.
+The workstation removes matching invitations and direct grants and reads back
+every bound account.
 Include each recorded repository's organization in the sweep configuration.
 The workstation also sweeps the manifest account's organization and outside
 collaborator access. The departure closes after the runner cut and a successful

@@ -37,7 +37,6 @@ var machineRecordRoutesVr6w = map[string]string{
 	"POST /api/onboard/proposals/{id}/approve":         "approval; capped in approvalCeiling",
 	"POST /api/onboard/proposals/{id}/fields":          "proposal record, not a login identity",
 	"POST /api/onboard/proposals/{id}/offboard-claim":  "runner claim of a queued access cut",
-	"POST /api/onboard/proposals/{id}/offboard-finish": "records the finish step's outcome on a departure; changes no access",
 	"POST /api/onboard/proposals/{id}/onboarded":       "runner bookkeeping: marks a minted proposal onboarded",
 	"POST /api/onboard/proposals/{id}/reject":          "proposal record, not a login identity",
 	"POST /api/onboard/proposals/{id}/sponsor-approve": "approval; capped in approvalCeiling",
@@ -55,6 +54,4 @@ var machineRecordRoutesVr6w = map[string]string{
 	"POST /api/org-registry/orgs/{id}/parent":          "organisation registry record, not a login identity",
 	"POST /api/org-registry/orgs/{id}/unmerge":         "organisation registry record, not a login identity",
 	"POST /api/org-registry/orgs/{id}/update":          "organisation registry record, not a login identity",
-
-	"POST /api/onboard/proposals/{id}/offboard-github-prepare": "operator-only GitHub cleanup preparation for an already authorized departure",
 }
