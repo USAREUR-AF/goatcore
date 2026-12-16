@@ -189,6 +189,25 @@ fn sh(cmd: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The commit `git ls-remote origin <plain> <plain>^{}` names for a tag: the
+/// peeled line for an annotated tag, else the plain line. None unless it is 40
+/// hex characters.
+fn commit_of_tag(listed: &str, plain: &str) -> Option<String> {
+    let peeled = format!("{plain}^{{}}");
+    let find = |r: &str| {
+        listed.lines().find_map(|l| {
+            let mut w = l.split_whitespace();
+            match (w.next(), w.next()) {
+                (Some(c), Some(n)) if n == r => Some(c.to_string()),
+                _ => None,
+            }
+        })
+    };
+    find(&peeled)
+        .or_else(|| find(plain))
+        .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn sh_ok(cmd: &str, args: &[&str]) -> bool {
     let mut c = Cmd::new(cmd);
     c.args(args).stdout(Stdio::null()).stderr(Stdio::null());
@@ -672,6 +691,34 @@ impl<'a> Run<'a> {
         self.assemble_wt()
     }
 
+    /// The commit the candidate's image was built from: the commit its tag names
+    /// on origin (ADR 1318 decision 7: a deviation, and the row it folds into,
+    /// name it beside the value). A dry run reads none; a tag origin does not
+    /// hold leaves it out, and the run says so.
+    fn tag_commit(&mut self) -> Option<String> {
+        if self.o.dry_run {
+            return None;
+        }
+        let (plain, peeled) = (
+            format!("refs/tags/{}", self.tag),
+            format!("refs/tags/{}^{{}}", self.tag),
+        );
+        let repo = self.repo.display().to_string();
+        let listed = sh(
+            "git",
+            &["-C", &repo, "ls-remote", "origin", &plain, &peeled],
+        )
+        .unwrap_or_default();
+        if let Some(c) = commit_of_tag(&listed, &plain) {
+            return Some(c);
+        }
+        self.note(format!(
+            "no source_commit: origin holds no tag {}, so the pin names none",
+            self.tag
+        ));
+        None
+    }
+
     fn set_deviation(&mut self, goatnet: &str, reason: &str) -> Result<()> {
         let pins_path = self.wt.join("ops/pins/fleet-pins.yaml");
         let args = vec![
@@ -681,6 +728,7 @@ impl<'a> Run<'a> {
             self.reference.clone(),
             reason.to_string(),
         ];
+        let src = self.tag_commit();
         let (comp, g, r, why) = (
             self.o.component.to_string(),
             goatnet.to_string(),
@@ -688,7 +736,7 @@ impl<'a> Run<'a> {
             reason.to_string(),
         );
         self.edit("set-deviation", &args, || {
-            pins::edit_set_deviation(&pins_path, &comp, &g, &r, &why)
+            pins::edit_set_deviation(&pins_path, &comp, &g, &r, src.as_deref(), &why)
         })
     }
 
@@ -2024,6 +2072,7 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
         ];
         args.extend(gs.iter().cloned());
         {
+            let src = run.tag_commit();
             let (comp, reference, fleet, tag, rb) = (
                 o.component.to_string(),
                 run.reference.clone(),
@@ -2032,7 +2081,16 @@ fn release_inner(repo: &Path, o: &Options, checks: Rc<RefCell<Vec<Check>>>) -> R
                 rec_base.clone(),
             );
             run.edit("fold-fleet", &args, || {
-                pins::edit_fold_fleet(&pins_wt, &comp, &reference, &fleet, &tag, &rb, &gs)
+                pins::edit_fold_fleet(
+                    &pins_wt,
+                    &comp,
+                    &reference,
+                    src.as_deref(),
+                    &fleet,
+                    &tag,
+                    &rb,
+                    &gs,
+                )
             })?;
         }
         let hot: Vec<String> = if o.dry_run {
@@ -2277,6 +2335,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn commit_of_tag_prefers_the_peeled_commit_and_wants_40_hex() {
+        let plain = "refs/tags/portal/v1.1.0-rc.1";
+        let (tag_obj, commit) = (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        );
+        let annotated = format!("{tag_obj}\t{plain}\n{commit}\t{plain}^{{}}\n");
+        assert_eq!(commit_of_tag(&annotated, plain).as_deref(), Some(commit));
+        let light = format!("{commit}\t{plain}\n");
+        assert_eq!(commit_of_tag(&light, plain).as_deref(), Some(commit));
+        assert_eq!(commit_of_tag("", plain), None);
+        assert_eq!(commit_of_tag(&format!("abc\t{plain}\n"), plain), None);
+        let other = format!("{commit}\trefs/tags/portal/v1.1.0-rc.10\n");
+        assert_eq!(commit_of_tag(&other, plain), None);
+    }
+
     /// The dev step re-run on a later day (a run that crosses midnight UTC)
     /// declares the same candidate with the next day's reason. The rung already
     /// declares it, so the pins table must not change, or the step lands a
@@ -2294,6 +2369,7 @@ mod tests {
             "portal",
             "dev",
             rc,
+            None,
             &dev_reason(tag, "2026-11-13", "A Person"),
         )
         .unwrap();
@@ -2304,6 +2380,7 @@ mod tests {
             "portal",
             "dev",
             rc,
+            None,
             &dev_reason(tag, "2026-11-14", "A Person"),
         )
         .unwrap();
@@ -2319,6 +2396,7 @@ mod tests {
             "portal",
             "dev",
             &rc2,
+            None,
             &dev_reason("portal/v1.1.0-rc.2", "2026-11-14", "A Person"),
         )
         .unwrap();

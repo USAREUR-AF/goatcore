@@ -29,6 +29,8 @@ EOF
   # The function as rc.sh defines it, with rc.sh's \`run\` reduced to running.
   sed -n '/^set_deviation() {/,/^}/p' "$REPO_ROOT/ops/scripts/rc.sh" > "$TMP/fn.sh"
   [ -s "$TMP/fn.sh" ]
+  sed -n '/^fold_fleet() {/,/^}/p' "$REPO_ROOT/ops/scripts/rc.sh" > "$TMP/fold.sh"
+  [ -s "$TMP/fold.sh" ]
 }
 
 teardown() {
@@ -42,6 +44,15 @@ dev() { # $1 value, $2 reason
   # shellcheck disable=SC1091
   . "$TMP/fn.sh"
   set_deviation e2e_dev "$2"
+}
+
+fold() { # $1 value; folds e2e_dev
+  run() { "$@"; }
+  # shellcheck disable=SC2034 # read by the sourced fold_fleet
+  REF="$1" FLEET="$OLD" TAG=portal/v1.1.0-rc.1 REC="$TMP/rec.yaml"
+  # shellcheck disable=SC1091
+  . "$TMP/fold.sh"
+  fold_fleet e2e_dev
 }
 
 @test "a first declaration adds the deviation with its reason" {
@@ -78,4 +89,26 @@ dev() { # $1 value, $2 reason
 @test "a row that declares no storage_tls gets none written" {
   dev "$NEW" "RC portal/v1.1.0-rc.1 (2026-11-13, ADR 1173), nominated by A Person: the dev-rung candidate."
   if grep -q "storage_tls" "$WT/ops/pins/fleet-pins.yaml"; then false; fi
+}
+
+@test "with the candidate's commit, the deviation names it beside the value" {
+  SRC_COMMIT=0123456789abcdef0123456789abcdef01234567
+  dev "$NEW" "RC portal/v1.1.0-rc.1 (2026-11-13, ADR 1173), nominated by A Person: the dev-rung candidate."
+  python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); assert d["components"]["portal"]["deviations"]["e2e_dev"]["source_commit"] == sys.argv[2]' "$WT/ops/pins/fleet-pins.yaml" "$SRC_COMMIT"
+  grep -A1 "        value: \"$NEW\"" "$WT/ops/pins/fleet-pins.yaml" | grep -q "        source_commit: $SRC_COMMIT"
+}
+
+@test "without a commit, the deviation names none" {
+  SRC_COMMIT=""
+  dev "$NEW" "RC portal/v1.1.0-rc.1 (2026-11-13, ADR 1173), nominated by A Person: the dev-rung candidate."
+  if grep -q "source_commit" "$WT/ops/pins/fleet-pins.yaml"; then false; fi
+}
+
+@test "the fold puts the candidate's commit on the row, replacing the one it had" {
+  sed -i '0,/^    fleet: /s|^\(    fleet: .*\)$|\1\n    source_commit: 1111111111111111111111111111111111abcdef|' "$WT/ops/pins/fleet-pins.yaml"
+  SRC_COMMIT=2222222222222222222222222222222222abcdef
+  dev "$NEW" "RC portal/v1.1.0-rc.1 (2026-11-13, ADR 1173), nominated by A Person: the dev-rung candidate."
+  fold "$NEW"
+  python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1]))["components"]; p = d["portal"]; assert p["fleet"] == sys.argv[2] and p["source_commit"] == "2"*34 + "abcdef" and "deviations" not in p, p; assert "source_commit" not in d["other"], d["other"]' "$WT/ops/pins/fleet-pins.yaml" "$NEW"
+  [ "$(grep -c 'source_commit:' "$WT/ops/pins/fleet-pins.yaml")" = 1 ]
 }

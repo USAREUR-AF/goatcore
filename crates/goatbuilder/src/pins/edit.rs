@@ -28,7 +28,9 @@ pub(super) fn component_block(s: &str, comp: &str) -> Option<(usize, usize)> {
 /// `        value:` line, through the line before the next 6-space key).
 pub(super) fn drop_value_deviation(block: &str, g: &str) -> String {
     let lines: Vec<&str> = block.split_inclusive('\n').collect();
-    let key_re = regex::Regex::new(r"^      [A-Za-z0-9_-]+:").unwrap();
+    // The entry ends at the next line indented six spaces or fewer: the next
+    // goatnet's entry, or a row key after the map (source_commit:, exempt:).
+    let key_re = regex::Regex::new(r"^ {0,6}\S").unwrap();
     let mut out = String::new();
     let mut i = 0;
     while i < lines.len() {
@@ -49,11 +51,14 @@ pub(super) fn drop_value_deviation(block: &str, g: &str) -> String {
 }
 
 /// rc.sh `set_deviation`: declare `reference` on goatnet `g` for `comp`, with the reason.
+/// `source_commit`, when known, is the full commit the image was built from; it
+/// is written beside `value` (ADR 1318 decision 7).
 pub fn edit_set_deviation(
     path: &Path,
     comp: &str,
     g: &str,
     reference: &str,
+    source_commit: Option<&str>,
     reason: &str,
 ) -> Result<()> {
     let s = std::fs::read_to_string(path)
@@ -99,8 +104,11 @@ pub fn edit_set_deviation(
         ),
         None => (String::new(), reason.to_string()),
     };
+    let src_line = source_commit
+        .map(|c| format!("        source_commit: {c}\n"))
+        .unwrap_or_default();
     let entry = format!(
-        "      {g}:\n        value: \"{reference}\"\n{tls_line}        reason: >-\n          {}\n",
+        "      {g}:\n        value: \"{reference}\"\n{src_line}{tls_line}        reason: >-\n          {}\n",
         reason.split('\n').collect::<Vec<_>>().join("\n          ")
     );
     // An existing value deviation for `g` is replaced where it stands: re-declaring
@@ -144,10 +152,14 @@ pub fn edit_set_deviation(
 }
 
 /// rc.sh's fold step: the candidate becomes `fleet:`; the deviations that carried it are gone.
+/// `source_commit`, when known, replaces the row's `source_commit:` (or is added
+/// after `fleet:`), so the row names the commit its new image was built from.
+#[allow(clippy::too_many_arguments)]
 pub fn edit_fold_fleet(
     path: &Path,
     comp: &str,
     reference: &str,
+    source_commit: Option<&str>,
     old: &str,
     tag: &str,
     rec: &str,
@@ -184,6 +196,15 @@ pub fn edit_fold_fleet(
         m.start()..m.end(),
         &format!("{cmt}    fleet: \"{reference}\"\n"),
     );
+    if let Some(c) = source_commit {
+        let src = regex::Regex::new(r"(?m)^    source_commit: .*\n").unwrap();
+        let line = format!("    source_commit: {c}\n");
+        if let Some(m) = src.find(&block) {
+            block.replace_range(m.start()..m.end(), &line);
+        } else if let Some(m) = re.find(&block) {
+            block.insert_str(m.end(), &line);
+        }
+    }
     for g in goatnets {
         block = drop_value_deviation(&block, g);
     }
@@ -391,6 +412,7 @@ mod edit_tests {
             "alpha",
             "g",
             "a@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            None,
             "RC x\nline two",
         )
         .unwrap();
@@ -405,6 +427,7 @@ mod edit_tests {
             "beta",
             "g",
             "b@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+            None,
             "r",
         )
         .unwrap();
@@ -419,12 +442,12 @@ mod edit_tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "goatnets:\n  g:\n    members: [m]\ncomponents:\n  portal:\n    var: portal_image\n    storage_tls: none\n    fleet: \"p@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n").unwrap();
         let r = "p@sha256:1111111111111111111111111111111111111111111111111111111111111111";
-        edit_set_deviation(&p, "portal", "g", r, "RC x").unwrap();
+        edit_set_deviation(&p, "portal", "g", r, None, "RC x").unwrap();
         let s = std::fs::read_to_string(&p).unwrap();
         assert!(s.contains(&format!("      g:\n        value: \"{r}\"\n        storage_tls: none\n        reason: >-\n          RC x\n          {STORAGE_TLS_COPIED}\n")), "{s}");
         // Re-declaring the same value leaves it as it stands.
         let before = s.clone();
-        edit_set_deviation(&p, "portal", "g", r, "RC x, a later day").unwrap();
+        edit_set_deviation(&p, "portal", "g", r, None, "RC x, a later day").unwrap();
         assert_eq!(before, std::fs::read_to_string(&p).unwrap());
         // And the table still passes the row rule.
         let t = load_table(&p).unwrap();
@@ -443,10 +466,11 @@ mod edit_tests {
             "alpha",
             "g",
             "a@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            None,
             "old",
         )
         .unwrap();
-        edit_set_deviation(&p, "alpha", "h2", r, "a later rung").unwrap();
+        edit_set_deviation(&p, "alpha", "h2", r, None, "a later rung").unwrap();
         let before = std::fs::read_to_string(&p).unwrap();
         assert!(before.find("      h2:").unwrap() < before.find("      g:").unwrap());
         edit_set_deviation(
@@ -454,6 +478,7 @@ mod edit_tests {
             "alpha",
             "g",
             "a@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            None,
             "old",
         )
         .unwrap();
@@ -472,6 +497,7 @@ mod edit_tests {
             &p,
             "alpha",
             "a@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            None,
             "a@sha256:0000000000000000000000000000000000000000000000000000000000000000",
             "alpha/v1.0.0-rc.1",
             "rec.yaml",
@@ -481,6 +507,78 @@ mod edit_tests {
         let s = std::fs::read_to_string(&p).unwrap();
         assert!(s.contains("  # ROLLBACK: a@sha256:0000000000000000000000000000000000000000000000000000000000000000\n    fleet: \"a@sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n    deviations:\n      h:\n        absent: true\n        reason: topology\n  beta:\n"), "{s}");
         assert!(!s.contains("reason: old"));
+    }
+
+    #[test]
+    fn set_deviation_writes_source_commit_beside_the_value() {
+        let d = scratch("setsrc");
+        let p = table_file(&d);
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        let r = "b@sha256:3333333333333333333333333333333333333333333333333333333333333333";
+        edit_set_deviation(&p, "beta", "g", r, Some(c), "RC y").unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            s.contains(&format!(
+                "      g:\n        value: \"{r}\"\n        source_commit: {c}\n        reason: >-\n          RC y\n"
+            )),
+            "{s}"
+        );
+        let t = read_yaml(&p).unwrap();
+        assert_eq!(
+            t["components"]["beta"]["deviations"]["g"]["source_commit"].as_str(),
+            Some(c)
+        );
+    }
+
+    #[test]
+    fn fold_fleet_names_the_new_images_commit_on_the_row() {
+        let d = scratch("foldsrc");
+        let p = table_file(&d);
+        let (c1, c2) = (
+            "1111111111111111111111111111111111abcdef",
+            "2222222222222222222222222222222222abcdef",
+        );
+        let a1 = "a@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        // A row with no source_commit gets one after fleet:.
+        edit_fold_fleet(&p, "alpha", a1, Some(c1), "", "t", "r.yaml", &["g".into()]).unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            s.contains(&format!("    fleet: \"{a1}\"\n    source_commit: {c1}\n")),
+            "{s}"
+        );
+        // A row that names one has it replaced, once.
+        let a2 = a1.replace("sha256:1111", "sha256:2222");
+        edit_fold_fleet(&p, "alpha", &a2, Some(c2), a1, "t2", "r2.yaml", &[]).unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.contains(&format!("    source_commit: {c2}\n")), "{s}");
+        assert!(!s.contains(c1), "{s}");
+        assert_eq!(s.matches("source_commit:").count(), 1, "{s}");
+        // Without a commit the row's line is left as it stands.
+        edit_fold_fleet(&p, "alpha", a1, None, &a2, "t3", "r3.yaml", &[]).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains(c2));
+    }
+
+    #[test]
+    fn a_dropped_deviation_keeps_the_row_keys_after_the_map() {
+        let d = scratch("dropkeep");
+        let p = table_file(&d);
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        let s0 = TABLE.replace(
+            "    fleet: \"b@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n",
+            &format!("    fleet: \"b@sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n    source_commit: {c}\n"),
+        );
+        std::fs::write(&p, s0).unwrap();
+        // The new deviations map lands between fleet: and source_commit:.
+        let r = "b@sha256:3333333333333333333333333333333333333333333333333333333333333333";
+        edit_set_deviation(&p, "beta", "g", r, None, "RC y").unwrap();
+        edit_set_deviation(&p, "beta", "g", &r.replace("3333", "4444"), None, "RC z").unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.contains(&format!("    source_commit: {c}\n")), "{s}");
+        edit_fold_fleet(&p, "beta", r, None, "", "t", "r.yaml", &["g".into()]).unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.ends_with(&format!("    source_commit: {c}\n")), "{s}");
+        let beta = &s[s.find("  beta:\n").unwrap()..];
+        assert!(!beta.contains("deviations:"), "{s}");
     }
 
     #[test]
@@ -496,6 +594,7 @@ mod edit_tests {
             &p,
             "alpha",
             "a@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            None,
             "",
             "t",
             "r.yaml",

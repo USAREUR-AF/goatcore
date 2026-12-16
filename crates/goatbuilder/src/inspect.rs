@@ -1669,7 +1669,14 @@ pub fn adopt(repo: &Path, env: &str, yes: bool) -> Result<Report> {
     let pins_path = wt.join("ops/pins/fleet-pins.yaml");
     for p in &props {
         let reason = format!("ADOPTED {} by goatbuilder adopt: the running ref on {}, read from every host's deploy ledger, declared so main says what runs. Review before landing.", stamp, p.scope);
-        crate::pins::edit_set_deviation(&pins_path, &p.component, &p.scope, &p.running, &reason)?;
+        crate::pins::edit_set_deviation(
+            &pins_path,
+            &p.component,
+            &p.scope,
+            &p.running,
+            None,
+            &reason,
+        )?;
     }
     checks.push(ok(
         &format!("{}/adopt", env.replace('_', "-")),

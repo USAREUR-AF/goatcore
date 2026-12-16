@@ -349,6 +349,17 @@ else
 fi
 REF="ghcr.io/{{ ghcr_org }}/$IMAGE:${TAG#*/}@$DIG"
 note "candidate ref $(render "$REF")"
+# The commit the candidate's image was built from: the commit $TAG names on origin
+# (ADR 1318 decision 7). A deviation, and the row it folds into, name it beside
+# the value. A dry run reads none; a tag origin does not hold leaves it out.
+SRC_COMMIT=""
+if [ "$DRY" = 0 ]; then
+  _tl="$(git -C "$REPO" ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null || true)"
+  SRC_COMMIT="$(printf '%s\n' "$_tl" | awk -v p="refs/tags/$TAG^{}" '$2==p{print $1}')"
+  [ -n "$SRC_COMMIT" ] || SRC_COMMIT="$(printf '%s\n' "$_tl" | awk -v p="refs/tags/$TAG" '$2==p{print $1}')"
+  printf '%s' "$SRC_COMMIT" | grep -Eqx '[0-9a-f]{40}' || SRC_COMMIT=""
+  [ -n "$SRC_COMMIT" ] || note "no source_commit: origin holds no tag $TAG, so the pin names none"
+fi
 
 # --- helpers for pin edits + landing -----------------------------------------------
 WT="$REPO/../$(basename "$REPO")-wt-rc-$(date -u +%H%M%S)"
@@ -411,10 +422,11 @@ land_overlay() { # $1 title, $2 body: the step's edits in $WT, as a PR on the ov
   git -C "$OWT" checkout -q -B "chore/rc-$IMAGE-$(date -u +%Y%m%d-%H%M%S)" origin/main
   assemble_wt
 }
-set_deviation() {  # $1 goatnet key, $2 reason
-  run python3 - "$WT/ops/pins/fleet-pins.yaml" "$COMP" "$1" "$REF" "$2" <<'PY'
-import sys, yaml, re
+set_deviation() {  # $1 goatnet key, $2 reason; $SRC_COMMIT, when set, goes beside the value
+  RC_SOURCE_COMMIT="${SRC_COMMIT:-}" run python3 - "$WT/ops/pins/fleet-pins.yaml" "$COMP" "$1" "$REF" "$2" <<'PY'
+import os, sys, yaml, re
 p, comp, g, ref, reason = sys.argv[1:6]
+src = os.environ.get("RC_SOURCE_COMMIT", "")
 s = open(p).read()
 d = yaml.safe_load(s); assert comp in d["components"]
 # A goatnet that already declares this value keeps its deviation as it stands,
@@ -435,12 +447,13 @@ st = d["components"][comp].get("storage_tls")
 st_line = f'        storage_tls: {st}\n' if st else ''
 if st:
     reason = reason + "\nstorage_tls copied from the fleet row: check the image label."
-entry = f'      {g}:\n        value: "{ref}"\n{st_line}        reason: >-\n          ' + "\n          ".join(reason.split("\n")) + "\n"
+src_line = f'        source_commit: {src}\n' if src else ''
+entry = f'      {g}:\n        value: "{ref}"\n{src_line}{st_line}        reason: >-\n          ' + "\n          ".join(reason.split("\n")) + "\n"
 # an existing value deviation for this goatnet is replaced WHERE IT STANDS:
 # re-declaring the same value must leave the table byte-identical, so a re-run of
 # a landed step has nothing to land (moving it to the top reordered the map and
 # opened a PR on every re-run; found by the hermetic e2e tier)
-old = re.compile(rf'(?ms)^      {re.escape(g)}:\n        value:.*?(?=^      [A-Za-z0-9_-]+:|\Z)')
+old = re.compile(rf'(?ms)^      {re.escape(g)}:\n        value:.*?(?=^ {{0,6}}\S|\Z)')
 if old.search(block):
     block = old.sub(lambda _m: entry, block, count=1)
 elif re.search(r'(?m)^    deviations:\n', block):
@@ -809,10 +822,11 @@ note "  $0 $COMP --tag $TAG --from prod --ack '<name>'    # graduate, fold into 
 fi
 
 # --- 8 prod ----------------------------------------------------------------------------
-fold_fleet() {  # fleet: = $REF; delete the value deviations named in $@; ROLLBACK comment
-  run python3 - "$WT/ops/pins/fleet-pins.yaml" "$COMP" "$REF" "$FLEET" "$TAG" "$(basename "$REC")" "$@" <<'PY'
-import sys, re, datetime
+fold_fleet() {  # fleet: = $REF; delete the value deviations named in $@; ROLLBACK comment; $SRC_COMMIT names the row's commit
+  RC_SOURCE_COMMIT="${SRC_COMMIT:-}" run python3 - "$WT/ops/pins/fleet-pins.yaml" "$COMP" "$REF" "$FLEET" "$TAG" "$(basename "$REC")" "$@" <<'PY'
+import os, sys, re, datetime
 p, comp, ref, old, tag, rec, *goatnets = sys.argv[1:]
+src = os.environ.get("RC_SOURCE_COMMIT", "")
 s = open(p).read()
 m = re.search(rf'(?m)^  {re.escape(comp)}:\n', s); start = m.start()
 nxt = re.search(r'(?m)^  [A-Za-z0-9_-]+:\n', s[m.end():]); end = m.end() + (nxt.start() if nxt else len(s) - m.end())
@@ -823,8 +837,14 @@ cmt = (f"  # {datetime.date.today()} graduate {tag} (ADR 1120/1173, record {rec}
        f"  # ROLLBACK: {old.split('/')[-1] if old else '<none>'}\n")
 block, n = re.subn(r'(?m)^    fleet: .*\n', cmt + f'    fleet: "{ref}"\n', block, count=1)
 assert n == 1, f"{comp}: no fleet: line"
+if src:
+    block, n = re.subn(r'(?m)^    source_commit: .*\n', f'    source_commit: {src}\n', block, count=1)
+    if n == 0:
+        block = re.sub(r'(?m)^(    fleet: .*\n)', lambda m: m.group(1) + f'    source_commit: {src}\n', block, count=1)
 for g in goatnets:
-    block = re.sub(rf'(?ms)^      {re.escape(g)}:\n        value:.*?(?=^      [A-Za-z0-9_-]+:|\Z)', '', block)
+    # the entry ends at the next line indented six spaces or fewer: the next
+    # goatnet's entry, or a row key after the map (source_commit:, exempt:)
+    block = re.sub(rf'(?ms)^      {re.escape(g)}:\n        value:.*?(?=^ {{0,6}}\S|\Z)', '', block)
 block = re.sub(r'(?m)^    deviations:\n(?=(?:    [a-z_]+:|  [A-Za-z0-9_-]+:|\Z))', '', block)  # empty map left behind
 open(p, "w").write(s[:start] + block + s[end:])
 PY
