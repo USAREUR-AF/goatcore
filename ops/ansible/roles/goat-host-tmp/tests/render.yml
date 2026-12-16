@@ -25,6 +25,7 @@
       vars:
         _dir: /var/tmp
         _goat_host_tmp_mnt: {rc: 1, stdout: ""}
+        _goat_host_tmp_unit_file: {failed: true}
       ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
 
     - name: render the bind unit
@@ -42,6 +43,7 @@
         that:
           - _goat_host_tmp_unit == 'var-tmp.mount'
           - not _goat_host_tmp_is_mount | bool
+          - not _goat_host_tmp_own | bool
           - "'What=/var/tmp' in _u"
           - "'Where=/var/tmp' in _u"
           - "'Options=bind,nodev,nosuid,noexec' in _u"
@@ -53,6 +55,7 @@
       vars:
         _dir: /tmp
         _goat_host_tmp_mnt: {rc: 0, stdout: "tmpfs rw,nosuid,nodev,exec,size=1048576k,nr_inodes=1048576,inode64"}
+        _goat_host_tmp_unit_file: {failed: true}
       ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
 
     - name: render the drop-in
@@ -73,3 +76,33 @@
           - _goat_host_tmp_is_mount | bool
           - "'Options=rw,nosuid,nodev,size=1048576k,nr_inodes=1048576,inode64,noexec' in _u"
         fail_msg: "{{ _u }}"
+
+    # A second run: /var/tmp is now this role's own bind mount (findmnt exits
+    # 0) and the unit file is the one rendered above. It must stay the bind
+    # unit: a drop-in would drop `bind` and the unit would fail at next boot.
+    - name: /var/tmp, second run on this role's own bind mount
+      vars:
+        _dir: /var/tmp
+        _goat_host_tmp_mnt: {rc: 0, stdout: "ext4 rw,nosuid,nodev,noexec,relatime"}
+        _goat_host_tmp_unit_file: {content: "{{ lookup('file', out_dir ~ '/var-tmp.mount') | b64encode }}"}
+      ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
+
+    - name: check the second run keeps the bind unit
+      ansible.builtin.assert:
+        that:
+          - _goat_host_tmp_own | bool
+          - not _goat_host_tmp_is_mount | bool
+
+    # A unit at that path that this role did not write is someone else's mount.
+    - name: /tmp, a mount unit this role did not write
+      vars:
+        _dir: /tmp
+        _goat_host_tmp_mnt: {rc: 0, stdout: "tmpfs rw,nosuid,nodev,size=1048576k"}
+        _goat_host_tmp_unit_file: {content: "{{ '[Mount]\nWhat=tmpfs\nWhere=/tmp\nType=tmpfs\n' | b64encode }}"}
+      ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
+
+    - name: check a foreign unit gets the drop-in
+      ansible.builtin.assert:
+        that:
+          - not _goat_host_tmp_own | bool
+          - _goat_host_tmp_is_mount | bool

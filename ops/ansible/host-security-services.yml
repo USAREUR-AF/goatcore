@@ -41,6 +41,9 @@
     - role: goat-host-journal
     - role: goat-host-tmp
     - role: goat-auditd
+      vars:
+        # The container engine rules ship only here, on the host that has its go.
+        goat_auditd_container_rules: true
     - role: goat-aide
   post_tasks:
     - name: AIDE database, last, so it records the finished host

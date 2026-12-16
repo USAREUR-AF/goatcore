@@ -10,10 +10,17 @@
   failed_when: _goat_host_tmp_mnt.rc not in [0, 1]
   check_mode: false
 
+- name: "goat-host-tmp | {{ _dir }} | this role's unit, if a run already wrote it"
+  ansible.builtin.slurp:
+    src: "/etc/systemd/system/{{ (_dir | regex_replace('^/', '') | replace('/', '-')) ~ '.mount' }}"
+  register: _goat_host_tmp_unit_file
+  failed_when: false
+
 - name: "goat-host-tmp | {{ _dir }} | unit name and options"
   ansible.builtin.include_tasks: options.yml
 
-# Not a mount: a bind mount of itself, which hides nothing.
+# Not a mount, or this role's own bind mount: a bind mount of itself, which
+# hides nothing.
 - name: "goat-host-tmp | {{ _dir }} | bind mount unit"
   ansible.builtin.template:
     src: bind.mount.j2
@@ -58,6 +65,14 @@
     enabled: true
     state: started
   when: not _goat_host_tmp_is_mount | bool
+
+- name: "goat-host-tmp | {{ _dir }} | own bind mount, options changed: remount now"
+  # `started` does not remount a mount unit that is already up.
+  ansible.builtin.command:
+    argv: [mount, -o, "remount,bind,{{ goat_host_tmp_options | join(',') }}", "{{ _dir }}"]
+  when:
+    - _goat_host_tmp_own | bool
+    - _goat_host_tmp_bind is changed
 
 - name: "goat-host-tmp | {{ _dir }} | remount with the options now"
   # A remount changes flags only; files and open handles stay.

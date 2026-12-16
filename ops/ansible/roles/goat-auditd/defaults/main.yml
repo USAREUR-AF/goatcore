@@ -102,6 +102,10 @@ goat_auditd_syscall_rules:
   - {syscalls: [mount], human: true, key: privileged-mount}
 
 # -- Container engine ----------------------------------------------------------
+# Off here: the container engine rules ship only through
+# host-security-services.yml, which turns this on for the one host it runs on,
+# after that host's go. goat-auditd-deploy.yml alone renders none of them.
+goat_auditd_container_rules: false
 # The engine's binaries, configuration and storage root, for whichever engine
 # is installed (Docker, containerd, Podman): a path the host does not have is
 # left out at render time, so one list serves both engines. Reviewed with the

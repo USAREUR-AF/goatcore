@@ -35,14 +35,17 @@
     _root: "{{ _daemon['data-root'] | default('') }}"
   ansible.builtin.set_fact:
     _goat_auditd_storage_all: >-
-      {{ goat_auditd_container_storage
-         + ([{'path': _root, 'key': 'container_storage'}] if (_root | length > 0) else []) }}
+      {{ (goat_auditd_container_storage
+          + ([{'path': _root, 'key': 'container_storage'}] if (_root | length > 0) else []))
+         if (goat_auditd_container_rules | bool) else [] }}
 
 - name: goat-auditd | find which watched and privileged paths exist here
   ansible.builtin.stat:
     path: "{{ item.path }}"
     get_checksum: false
-  loop: "{{ goat_auditd_watches + goat_auditd_privileged_commands + goat_auditd_container_watches + goat_auditd_container_commands + _goat_auditd_storage_all }}"
+  loop: "{{ goat_auditd_watches + goat_auditd_privileged_commands + _goat_auditd_container_lists + _goat_auditd_storage_all }}"
+  vars:
+    _goat_auditd_container_lists: "{{ (goat_auditd_container_watches + goat_auditd_container_commands) if (goat_auditd_container_rules | bool) else [] }}"
   register: _goat_auditd_paths
 
 - name: goat-auditd | build the rule set for this host

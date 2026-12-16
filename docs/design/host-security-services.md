@@ -28,7 +28,7 @@ Owed: `mgmt-host-baseline.yml` calls `goat-host-journal` in place of its own F-2
 
 ## Container engine audit rules (goat-auditd)
 
-One list for Docker and Podman; a path the host does not have is left out when the rules are rendered.
+One list for Docker and Podman; a path the host does not have is left out when the rules are rendered. The rules are off in goat-auditd by default (`goat_auditd_container_rules: false`); only `host-security-services.yml` turns them on, for the one host it runs on, so `goat-auditd-deploy.yml` alone renders none of them.
 
 | Key | Rule | Paths |
 |---|---|---|
