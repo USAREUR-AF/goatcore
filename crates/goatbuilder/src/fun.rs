@@ -1,3 +1,4 @@
+// Q-CI sccache trial push 1: a one-line change, so rust-build recompiles this crate.
 //! Hidden easter eggs, held to goat's Three Rules of delight
 //! (docs/design/goat-cli-onboarding-and-delight.md), applied here strictly:
 //!   1. Never on the machine surface — nothing here touches `-o json|yaml`,
