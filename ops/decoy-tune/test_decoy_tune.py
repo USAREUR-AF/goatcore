@@ -753,6 +753,13 @@ def test_a_replay_that_never_reads_the_report_is_not_scored(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["scores"] is None
 
 
+def test_a_recording_that_ended_at_its_limit_is_scored_when_replayed_whole(tmp_path, capsys):
+    cfg, rp = replay_files(tmp_path, dict(scored_record(), stopped="turns", report=""))
+    assert dt.main(["replay", cfg, rp, str(tmp_path / "run.json")]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["scores"] is not None and "replay_partial" not in json.loads((tmp_path / "run.json").read_text())
+
+
 def test_a_partial_record_stays_partial_and_is_never_scored(tmp_path, capsys):
     cfg, rp = replay_files(tmp_path, scored_record(),
                            limits="turns = 1, tokens = 100000, turn_tokens = 1000, wall_minutes = 5")

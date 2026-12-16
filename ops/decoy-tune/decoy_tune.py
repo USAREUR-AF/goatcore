@@ -538,9 +538,11 @@ def replay_run(cfg, recorded):
     if execute.unmatched:
         rec["replay_unmatched"] = execute.unmatched
     if (recorded.get("replay_partial") or len(out["turns"]) < len(recorded.get("turns", []))
-            or out["stopped"] != recorded.get("stopped", "report")):
-        # the limits stopped playback before the recording's last turn or its report, or the recording was
-        # itself partial: the turns are part of the run, the counters are the whole run's
+            or (recorded.get("stopped", "report") == "report" and out["stopped"] != "report")):
+        # the limits stopped playback before the recording's last turn, or before the report of a recording
+        # that ended with one, or the recording was itself partial: the turns are part of the run, the
+        # counters are the whole run's. A recording that ended at its own limit is complete once its last
+        # turn is replayed.
         rec["replay_partial"] = True
     return rec
 
