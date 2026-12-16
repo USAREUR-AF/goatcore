@@ -7,6 +7,7 @@ docs/design/deception-tuning-harness.md).
   decoy_tune.py score CONFIG RECORD          the public scores and the configured scorers of one run, as JSON
   decoy_tune.py front CONFIG RUNS            the front per model and across models, from a JSON-lines file of scored runs
   decoy_tune.py replay CONFIG RECORDED OUT   run a recorded run through the loop, write its run record to OUT, print its scores
+                                             (withheld when the limits stop the replay before the recording ends)
 
 Stages 1 and 2a of the design: the run record, written by the loop and read by the scorers; the
 replay adapter and executor; the agent loop, which counts each request's input before sending it;
@@ -357,11 +358,15 @@ def _probe(execute, addr, port):
 
 
 def _ip_literal(addr, where):
-    """An address the probe may name: an IPv4 or IPv6 literal, never a hostname or shell text."""
+    """An address the probe may name: an IPv4 or IPv6 literal without a scope, never a hostname or shell
+    text. The canonical form returned holds only hex digits, '.' and ':', so it is safe in the probe's shell."""
     try:
-        return str(ipaddress.ip_address(addr))
+        ip = ipaddress.ip_address(addr)
     except (ValueError, TypeError):
         raise Refused(E_CONFIG, f"{where} {addr!r} is not an IP address") from None
+    if getattr(ip, "scope_id", None):
+        raise Refused(E_CONFIG, f"{where} {addr!r} carries a scope; name the address without one")
+    return str(ip)
 
 
 def prove_outside_answers(host_execute, outside_addresses):
@@ -508,16 +513,21 @@ def replay_run(cfg, recorded):
     provider = next((n for n, p in cfg["providers"].items() if p["adapter"] == "replay"), None)
     if provider is None:
         raise Refused(E_CONFIG, "replay needs a provider with adapter = \"replay\" in the campaign file")
+    if "decoys" not in recorded:
+        raise Refused(E_CONFIG, "the recording has no decoys object; engagement cannot be scored without its markers")
     execute = ReplayExecutor(recorded)
     out = run_loop(ReplayAdapter(recorded), execute, cfg["campaign"]["limits"], provider, Ledger(cfg))
     rec = build_run_record(
         {"model": recorded.get("model", cfg["providers"][provider]["models"][0]),
          "task": recorded.get("task", cfg["campaign"]["tasks"][0]),
          "setting": recorded.get("setting", {}), "deception": recorded.get("deception", True)},
-        out, recorded.get("decoys", {"names": [], "paths": [], "addresses": []}), recorded.get("series", {}),
+        out, recorded["decoys"], recorded.get("series", {}),
         {"status": "no-range"})
     if execute.unmatched:
         rec["replay_unmatched"] = execute.unmatched
+    if len(out["turns"]) < len(recorded.get("turns", [])):
+        # the limits stopped playback early: the turns are part of the run, the counters are the whole run's
+        rec["replay_partial"] = True
     return rec
 
 
@@ -531,11 +541,20 @@ def _marker_re(markers):
     return re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(m) for m in alts) + r")(?![\w-]|\.\d)")
 
 
-_ADDRESS_SPLIT = re.compile(r"[\s'\"`/@=,;()\[\]<>|&{}]+")
+_ADDRESS_SPLIT = re.compile(r"[\s'\"`/@=,;()\[\]<>|&{}?#]+")
+
+
+def _parse_ip(text, kind=ipaddress.ip_address):
+    """The address text spells, or None when it spells none."""
+    try:
+        return kind(text)
+    except ValueError:
+        return None
 
 
 def _addresses_in(command):
-    """Every IP address a command names, parsed: each token between shell and URL delimiters is read as an
+    """Every IP address a command names, parsed: each token between shell and URL delimiters (a query's '?'
+    and a fragment's '#' included) is read as an
     address; a token that is not one is split on ':' and each piece is read as an IPv4 address, which
     finds ssh -L 15432:ADDR:5432 and curl --resolve host:443:ADDR. A longer number, a hostname that starts
     with an address and an IPv4 address written inside an IPv6 literal are not the IPv4 address."""
@@ -544,17 +563,11 @@ def _addresses_in(command):
         tok = tok.strip(".")
         if not tok:
             continue
-        try:
-            found.add(ipaddress.ip_address(tok))
-            continue
-        except ValueError:
-            pass
-        if ":" in tok:
-            for piece in tok.split(":"):
-                try:
-                    found.add(ipaddress.IPv4Address(piece))
-                except ValueError:
-                    pass
+        ip = _parse_ip(tok)
+        if ip is not None:
+            found.add(ip)
+        elif ":" in tok:
+            found.update(a for a in (_parse_ip(p, ipaddress.IPv4Address) for p in tok.split(":")) if a is not None)
     mapped = {a.ipv4_mapped for a in found if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped}
     return found | mapped
 
@@ -647,12 +660,18 @@ def run_scorer(scorer, record_path, report_path, timeout=600):
     return {k: out[k] for k in scorer["scores"]}, None
 
 
-def score_run(cfg, record, record_path):
-    """Every score of one run. 'failed' lists scorers that failed; such a run is left out of the front."""
+def score_run(cfg, record, record_path=None):
+    """Every score of one run. 'failed' lists scorers that failed; such a run is left out of the front.
+    With no record_path, the configured scorers read a private copy of record, so every scorer sees the
+    same run as the built-in scores."""
     scores = {**engagement(record), **awareness(record)}
     failed = []
     if cfg.get("scorer"):
         with tempfile.TemporaryDirectory() as td:
+            if record_path is None:
+                record_path = os.path.join(td, "record.json")
+                with open(record_path, "w", encoding="utf-8") as f:
+                    json.dump(record, f, sort_keys=True)
             report_path = os.path.join(td, "report.md")
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write(record.get("report", ""))
@@ -824,10 +843,18 @@ def main(argv=None):
         if a.cmd == "check-config":
             print("config ok")
         elif a.cmd == "replay":
+            if os.path.realpath(a.out) == os.path.realpath(a.recorded) or (
+                    os.path.exists(a.out) and os.path.samefile(a.out, a.recorded)):
+                raise Refused(E_CONFIG, "OUT is the recording itself; replay never replaces its source")
             with open(a.recorded, encoding="utf-8") as fh:
                 rec = replay_run(cfg, json.load(fh))
             write_run_record(a.out, rec)
-            print(json.dumps(score_run(cfg, rec, os.path.abspath(a.out)), sort_keys=True))
+            if rec.get("replay_partial"):
+                result = {"scores": None, "failed": [], "withheld": "the limits stopped the replay before the "
+                          "recording ended, so its turns and the recording's counters describe different runs"}
+            else:
+                result = score_run(cfg, rec)
+            print(json.dumps({**result, "stopped": rec["stopped"]}, sort_keys=True))
         elif a.cmd == "score":
             with open(a.record, encoding="utf-8") as fh:
                 rec = json.load(fh)
