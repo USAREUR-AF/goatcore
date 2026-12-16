@@ -56,6 +56,9 @@ func tcIdent(id, email string, groups ...string) map[string]interface{} {
 		"id": id, "state": "active",
 		"traits":          map[string]interface{}{"email": email, "name": email},
 		"metadata_public": map[string]interface{}{"groups": gi},
+		// Kratos lists the code identifier of every identity; an answer
+		// with no credentials reads as unread, so privileged.
+		"credentials": map[string]interface{}{"code": map[string]interface{}{"type": "code"}},
 		// A new identity: no credential and created now, so a recovery link
 		// for a non-admin is a first enrolment (recovery-code-approval.md §2).
 		"created_at": time.Now().UTC().Format(time.RFC3339),
