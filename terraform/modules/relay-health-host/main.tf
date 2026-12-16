@@ -122,6 +122,7 @@ resource "aws_security_group" "this" {
   }
 
   egress {
+    description = "Allow all outbound IPv4 traffic from the relay health host"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
