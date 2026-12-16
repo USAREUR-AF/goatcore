@@ -419,6 +419,7 @@ def main():
             print(f"{p.relative_to(ROLE)} is not what rules-build/build.py writes; run it", file=sys.stderr)
         return 1 if stale else 0
     for p, text in files.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
     print(f"{len(rules)} Sigma rules mapped, {len(unmapped)} listed in sigma/unmapped.yaml")
     return 0
