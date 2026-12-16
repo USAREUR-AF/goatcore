@@ -92,6 +92,26 @@
         that:
           - _goat_host_tmp_own | bool
           - not _goat_host_tmp_is_mount | bool
+          - _goat_host_tmp_remount_options == ['nodev', 'nosuid', 'noexec']
+
+    # noexec taken out of the list: the live remount clears it with exec.
+    # set_fact: include_vars above outranks task vars.
+    - name: take noexec out of the list
+      ansible.builtin.set_fact:
+        goat_host_tmp_options: [nodev, nosuid]
+
+    - name: /var/tmp, second run with noexec taken out
+      vars:
+        _dir: /var/tmp
+        _goat_host_tmp_mnt: {rc: 0, stdout: "ext4 rw,nosuid,nodev,noexec,relatime"}
+        _goat_host_tmp_unit_file: {content: "{{ lookup('file', out_dir ~ '/var-tmp.mount') | b64encode }}"}
+      ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
+
+    - name: check the remount clears the flag taken out
+      ansible.builtin.assert:
+        that:
+          - _goat_host_tmp_remount_options == ['nodev', 'nosuid', 'exec']
+        fail_msg: "{{ _goat_host_tmp_remount_options }}"
 
     # A unit at that path that this role did not write is someone else's mount.
     - name: /tmp, a mount unit this role did not write
@@ -106,3 +126,7 @@
         that:
           - not _goat_host_tmp_own | bool
           - _goat_host_tmp_is_mount | bool
+
+    - name: put the list back
+      ansible.builtin.set_fact:
+        goat_host_tmp_options: [nodev, nosuid, noexec]

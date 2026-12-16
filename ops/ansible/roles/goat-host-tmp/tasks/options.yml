@@ -7,7 +7,11 @@
 #   _goat_host_tmp_is_mount: the directory is someone else's mount (a tmpfs
 #     from systemd or fstab): it gets a drop-in;
 #   _goat_host_tmp_mount_options: that drop-in's options (its current ones,
-#     with dev/suid/exec dropped and goat_host_tmp_options added).
+#     with dev/suid/exec dropped and goat_host_tmp_options added);
+#   _goat_host_tmp_remount_options: the options a live remount passes:
+#     goat_host_tmp_options, plus dev, suid or exec for each of nodev, nosuid,
+#     noexec it leaves out, so a flag taken out of the list is cleared at once,
+#     not only at the next boot.
 # tests/render.yml runs this file against fixtures.
 - name: "goat-host-tmp | {{ _dir }} | unit name, mount state"
   vars:
@@ -23,3 +27,6 @@
     _current: "{{ _goat_host_tmp_mnt.stdout.split()[1].split(',') if _goat_host_tmp_is_mount | bool else [] }}"
   ansible.builtin.set_fact:
     _goat_host_tmp_mount_options: "{{ (_current | reject('in', ['dev', 'suid', 'exec']) | list) + (goat_host_tmp_options | reject('in', _current) | list) }}"
+    _goat_host_tmp_remount_options: >-
+      {{ goat_host_tmp_options
+         + (['nodev', 'nosuid', 'noexec'] | reject('in', goat_host_tmp_options) | map('regex_replace', '^no', '') | list) }}
