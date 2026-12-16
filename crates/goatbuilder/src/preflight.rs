@@ -1163,7 +1163,11 @@ mod tests {
     fn the_script_avenue_enforces_exactly_when_goatbuilder_does() {
         // ops/scripts/deploy-component.sh carries its own copy of the switch, for
         // when goatbuilder is absent or too old to run the check.
-        let script = include_str!("../../../ops/scripts/deploy-component.sh");
+        // Read at test time, not compiled in: the script is no input of the binary.
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/deploy-component.sh"),
+        )
+        .expect("ops/scripts/deploy-component.sh");
         let want = format!(
             "\nIMAGE_ATTESTATIONS_ENFORCED={}\n",
             u8::from(IMAGE_ATTESTATIONS_ENFORCED)
