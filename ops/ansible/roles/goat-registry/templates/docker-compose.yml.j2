@@ -1,0 +1,35 @@
+# Rendered by ops/ansible/roles/goat-registry. Edit the role, not this file.
+# ADR 1350; docs/design/goat-image-registry.md section 2. Both services carry the
+# service profile of docs/design/container-service-profiles.md.
+services:
+{% for svc, port, bind, cfg in [
+     ('registry-read', goat_registry_read_port, goat_registry_read_bind, 'read'),
+     ('registry-write', goat_registry_write_port, '127.0.0.1', 'write')] %}
+  {{ svc }}:
+    image: {{ goat_registry_image }}
+    container_name: goat-{{ svc }}
+    restart: unless-stopped
+    command: ["serve", "/etc/goat-registry/config.yml"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: {{ goat_registry_memory_limit }}
+          pids: {{ goat_registry_service_profile_pids_limit[svc] }}
+    volumes:
+      - {{ goat_registry_compose_dir }}/config-{{ cfg }}.yml:/etc/goat-registry/config.yml:ro
+      - {{ goat_registry_compose_dir }}/tls/server.crt:/etc/goat-registry/server.crt:ro
+      - {{ goat_registry_compose_dir }}/tls/server.key:/etc/goat-registry/server.key:ro
+{% if cfg == 'read' %}
+      - {{ goat_registry_compose_dir }}/tls/client-ca.crt:/etc/goat-registry/client-ca.crt:ro
+{% else %}
+      - {{ goat_registry_compose_dir }}/tls/htpasswd:/etc/goat-registry/htpasswd:ro
+{% endif %}
+      - {{ goat_registry_storage_dir }}:/var/lib/registry{{ ':ro' if cfg == 'read' else '' }}
+    ports:
+      - "{{ ('[' ~ bind ~ ']') if (':' in bind and not bind.startswith('[')) else bind }}:{{ port }}:{{ 5443 if cfg == 'read' else 5444 }}"
+{% endfor %}
