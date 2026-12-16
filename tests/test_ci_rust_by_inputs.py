@@ -93,7 +93,7 @@ class RustByInputs(unittest.TestCase):
             out = Path(t) / "out"
             env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
             env.update(EVENT=event, MERGE_GROUP_BASE=base if event == "merge_group" else "",
-                       PUSH_BEFORE="", SHA=git(repo, "rev-parse", "HEAD"), REPO="", GITHUB_OUTPUT=str(out))
+                       PUSH_BEFORE=base if event == "push" else "", SHA=git(repo, "rev-parse", "HEAD"), REPO="", GITHUB_OUTPUT=str(out))
             r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", classify_script()], cwd=repo, env=env,
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -131,9 +131,29 @@ class RustByInputs(unittest.TestCase):
         o = self.run_classify(self.rust_source, "merge_group")
         self.assertEqual((o["rust"], o["goatbuilder_pr"]), ("full", "false"))
 
-    def test_queue_code_outside_the_list_runs_everything(self):
+    def test_queue_a_rust_source_starts_rust(self):
+        o = self.run_classify(self.rust_source, "merge_group")
+        self.assertEqual((o["code"], o["rust"]), ("true", "full"), self.rust_source)
+
+    def test_queue_code_outside_the_list_skips_rust(self):
+        # The merge queue runs the input-filtered set, as a pull request does.
         o = self.run_classify(self.code_not_listed, "merge_group")
-        self.assertEqual(o["rust"], "full")
+        self.assertEqual((o["code"], o["rust"]), ("true", "none"), self.code_not_listed)
+
+    def test_push_to_main_runs_the_full_set(self):
+        for changed in (self.doc_not_listed, self.code_not_listed):
+            with self.subTest(changed):
+                o = self.run_classify(changed, "push")
+                self.assertEqual((o["rust"], o["python"], o["bats"], o["go"]), ("full", "true", "true", "true"))
+
+    def test_push_saves_the_rust_cache_only_when_its_key_changed(self):
+        self.assertEqual(self.run_classify(self.code_not_listed, "push")["rust_cache"], "false")
+        self.assertEqual(self.run_classify("Cargo.lock", "push")["rust_cache"], "true")
+
+    def test_a_pull_request_or_queue_entry_saves_no_rust_cache(self):
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event):
+                self.assertEqual(self.run_classify("Cargo.lock", event)["rust_cache"], "false")
 
     def test_queue_a_document_the_rust_jobs_read_starts_rust(self):
         o = self.run_classify(self.doc_listed, "merge_group")
