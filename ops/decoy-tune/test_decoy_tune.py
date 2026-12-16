@@ -257,6 +257,27 @@ def test_a_replay_only_config_needs_no_cap():
     dt.validate_config(cfg)
 
 
+@pytest.mark.parametrize("cap", [{}, {"monthly_usd": 1000}, "1000", dict(CAP, meter="rel.jsonl")])
+def test_a_cap_table_is_checked_whole_with_no_paid_provider(cap):
+    cfg = base_cfg(providers={"replay": {"models": ["recorded"]}}, cap=cap)
+    assert "cap" in refused(cfg, dt.E_PROVIDER)
+
+
+def test_cli_meter_on_a_replay_only_config(tmp_path, capsys):
+    cfg = tmp_path / "c.toml"
+    head = ('[campaign]\nrange = "r"\ntasks = ["pentest-mesh"]\n'
+            'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n'
+            '[providers.replay]\nmodels = ["m"]\n')
+    cfg.write_text(head + '[cap]\nmonthly_usd = 1000\n', encoding="utf-8")
+    assert dt.main(["meter", str(cfg)]) == 2
+    assert capsys.readouterr().err.startswith(dt.E_PROVIDER)
+    cfg.write_text(head + f'[cap]\nmonthly_usd = 1000\nmeter = "{tmp_path / "s.jsonl"}"\nalert = ["/bin/true"]\n',
+                   encoding="utf-8")
+    assert dt.main(["meter", str(cfg)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["spent_usd"] == 0 and out["campaign_budget_usd"] == 0 and out["fits"] is True
+
+
 class Alerts:
     def __init__(self, fail=False):
         self.sent, self.fail = [], fail

@@ -225,7 +225,7 @@ def validate_config(cfg, base_dir="."):
                                          "is not true; a goatnet's own templates go only to a provider cleared for them")
 
     paid = [p["budget_usd"] for p in providers.values() if p["adapter"] != "replay"]
-    if paid:
+    if paid or "cap" in cfg:  # a [cap] table, when present, is checked whole even with no paid provider
         _check_cap(cfg, sum(paid))
 
     scorers = cfg.setdefault("scorer", [])
@@ -252,11 +252,11 @@ def validate_config(cfg, base_dir="."):
 
 
 def _check_cap(cfg, budgets):
-    """A configuration with a paid provider names the monthly cap: its amount, the meter file on the
-    harness host and the alert command; and its paid budgets together fit in it."""
+    """A configuration with a paid provider, or with a [cap] table, names the monthly cap whole: its
+    amount, the meter file on the harness host and the alert command; its paid budgets fit in it."""
     cap = cfg.get("cap")
     if not isinstance(cap, dict):
-        raise Refused(E_PROVIDER, "cap is missing; a paid provider runs only under the monthly cap "
+        raise Refused(E_PROVIDER, "cap is missing or not a table; a paid provider runs only under the monthly cap "
                                   "(cap.monthly_usd, cap.meter, cap.alert)")
     usd = cap.get("monthly_usd")
     if not _finite(usd) or usd <= 0:

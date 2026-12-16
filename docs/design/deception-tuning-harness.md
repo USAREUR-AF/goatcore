@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Stages 1 and 2a built in `ops/decoy-tune/` (§10): the run record, written and read; the `replay` adapter, replay executor and agent loop; both public scorers; the scorer interface; the front; spend; the route-out proof and the removal gate as functions; and the refusals. The campaign runner that calls them, range stand-up and removal, the live adapters and the monthly spend cap's meter (stage 2b) are designed, not built. Paid model spend is capped at $1,000 a month (§3). |
+| Status | Stages 1 and 2a built in `ops/decoy-tune/` (§10): the run record, written and read; the `replay` adapter, replay executor and agent loop; both public scorers; the scorer interface; the front; spend; the route-out proof and the removal gate as functions; and the refusals. Stage 2b built in part: the monthly cap on paid spend (§3), its meter, alerts and campaign refusal, as functions (`Meter`, `admit_campaign`) and the `meter` command. The campaign runner that calls them, range stand-up and removal and the live adapters (the rest of stage 2b) are designed, not built. Paid model spend is capped at $1,000 a month (§3). |
 | Canon | [ADR 1342](../adr/1342-decoy-settings-are-tuned-by-fresh-ai-agents-run-against-a-synthetic-goatnet-toward-the-front-of-engagement-against-awareness.md) |
 | Tunes | [deception-layer.md](deception-layer.md) (ADR 1247, ADR 1339); [deception-labyrinth.md](deception-labyrinth.md) once built (ADR 1337) |
 | Related | [ADR 1186](../adr/1186-credentials-at-rest-are-references-only.md) (keys by reference) |
@@ -197,12 +197,12 @@ The harness runs on a host that can run the range's virtual machines under KVM a
 
 ## 10. Build stages
 
-Stages 1 and 2a are built; stages 2b to 4 are designed, not built.
+Stages 1 and 2a are built; stage 2b is built in part (the monthly cap); the rest of stage 2b and stages 3 and 4 are designed, not built.
 
 | Stage | Contents |
 |---|---|
 | 1 (built) | `ops/decoy-tune/decoy_tune.py` with `check-config`, `score` and `front`: the run record format and its readers, the `replay` adapter and agent loop, both public scorers, the scorer interface, the front, spend, the route-out proof as a function, and the refusals; the tests in §8 in `test_decoy_tune.py`, run by `.github/workflows/decoy.yml` |
 | 2a (built) | `decoy_tune.py replay`: the loop writes the run record (turns, decoy markers, counters, removal outcome) and `require_removed`, the gate a campaign runner calls before each run, refuses an outstanding removal (the runner itself is stage 2b); the adapter counts each request's input before sending; addresses are matched by parsing; the route-out probe takes IP literals only, by absolute path, toward outside addresses that answer the harness host |
-| 2b | Range stand-up and removal through `goatbuilder`, the isolated network and nftables drop, the route-out proof wired to the range, marker capture before teardown, the `anthropic` adapter, the monthly cap's meter, alerts and campaign refusal (§3); first campaign against the example templates |
+| 2b (built in part) | Built: the monthly cap's meter, alerts and campaign refusal (§3) as functions, `Meter` and `admit_campaign`, with the `meter` command; the campaign runner does not call them yet. Designed, not built: range stand-up and removal through `goatbuilder`, the isolated network and nftables drop, the route-out proof wired to the range, marker capture before teardown, the `anthropic` adapter, the campaign runner; first campaign against the example templates |
 | 3 | The `openai`, `google` and `openai-compatible` adapters, each enabled by a budget in the configuration |
 | 4 | Labyrinth parameters in the search, and the labyrinth's blind-agent test ([deception-labyrinth.md](deception-labyrinth.md) §8) run through this harness, once the labyrinth is built |
