@@ -17,7 +17,7 @@ With a role's switch on, each service in its compose file gets these settings. T
 | Read-only root filesystem | `read_only: true`, `tmpfs: ["/tmp"]` | the service writes only to its declared volumes and an in-memory `/tmp` |
 | Process limit | `pids` in `deploy.resources.limits` | a fork loop stops at the limit instead of exhausting the host's process table |
 
-A service that needs one capability adds it back with `cap_add`, naming that capability only, and the role states why next to it.
+A service that needs one capability adds it back with `cap_add`, naming that capability only, and the role states why next to it. A service that writes outside its volumes and `/tmp` gets one more `tmpfs` entry or a declared volume for that path only, with the reason beside it; `read_only` stays on.
 
 The process limit goes inside `deploy.resources.limits` beside the memory and CPU limits. Docker Compose refuses a service-level `pids_limit` when the same service has a `deploy.resources.limits` block, so a profile never uses the top-level key.
 
@@ -49,7 +49,7 @@ The rendered compose file with the switch on runs with the role's pinned images,
 Per host, after the host's go:
 
 1. Set `<role>_service_profile: true` in the host's vars.
-2. Check run with `--check --diff`: only the compose file's added keys change.
+2. The role's render test has shown that the switch adds only the profile keys; nothing is run against the host before the apply.
 3. Apply. Compose recreates the role's containers once.
 4. Read each service's health endpoint.
 
