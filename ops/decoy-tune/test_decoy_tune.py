@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -699,10 +700,11 @@ def test_replay_refuses_a_recording_without_markers(tmp_path, capsys):
 
 def test_replay_never_replaces_its_recording(tmp_path, capsys):
     cfg, rp = replay_files(tmp_path, scored_record())
-    before = open(rp).read()
-    assert dt.main(["replay", cfg, rp, rp]) == 2
-    assert dt.main(["replay", cfg, rp, str(tmp_path / "." / "recorded.json")]) == 2
-    assert open(rp).read() == before
+    before = Path(rp).read_text()
+    same = dt.main(["replay", cfg, rp, rp])
+    dotted = dt.main(["replay", cfg, rp, str(tmp_path / "." / "recorded.json")])
+    assert same == 2 and dotted == 2
+    assert Path(rp).read_text() == before
 
 
 def test_a_replay_the_limits_cut_short_is_not_scored(tmp_path, capsys):
