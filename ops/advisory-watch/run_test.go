@@ -131,13 +131,13 @@ func (f *fakes) server(t *testing.T) *httptest.Server {
 			var ids []map[string]string
 			switch x.Package.Name + "@" + x.Version {
 			case "zenoh@1.10.2":
-				ids = append(ids, map[string]string{"id": "RUSTSEC-1"})
+				ids = append(ids, map[string]string{"id": "RUSTSEC-1"}, map[string]string{"id": "RUSTSEC-2"})
 			case "pyyaml@6.0.4":
 				ids = append(ids, map[string]string{"id": "GHSA-mod"}, map[string]string{"id": "GHSA-old"})
 			case "github.com/netbirdio/netbird@v0.85.0":
 				ids = append(ids, map[string]string{"id": "GHSA-kev"})
 			case "github.com/ory/hydra/v2@v2.3.0":
-				ids = append(ids, map[string]string{"id": "GHSA-hyd"})
+				ids = append(ids, map[string]string{"id": "GHSA-hyd"}, map[string]string{"id": "GO-hyd"})
 			case "jinja2@2.0":
 				ids = append(ids, map[string]string{"id": "GHSA-crit"})
 			}
@@ -150,6 +150,10 @@ func (f *fakes) server(t *testing.T) *httptest.Server {
 		"GHSA-mod":  `{"id":"GHSA-mod","summary":"yaml thing","database_specific":{"severity":"MODERATE"}}`,
 		"GHSA-old":  `{"id":"GHSA-old","summary":"old","database_specific":{"severity":"LOW"}}`,
 		"GHSA-hyd":  `{"id":"GHSA-hyd","summary":"issuer bug","database_specific":{"severity":"HIGH"}}`,
+		// The Go database's twin of GHSA-hyd: no severity of its own.
+		"GO-hyd": `{"id":"GO-hyd","aliases":["GHSA-hyd","CVE-2026-0003"],"summary":"issuer bug"}`,
+		// Rated by no record, and its alias is not in OSV.
+		"RUSTSEC-2": `{"id":"RUSTSEC-2","aliases":["CVE-2026-0002"],"summary":"router leak"}`,
 		"GHSA-crit": `{"id":"GHSA-crit","summary":"template escape","database_specific":{"severity":"CRITICAL"}}`,
 		"GHSA-kev":  `{"id":"GHSA-kev","aliases":["CVE-2026-0001"],"summary":"mgmt bypass","database_specific":{"severity":"LOW"}}`,
 	}
@@ -212,7 +216,10 @@ func TestARunPagesOpensIssuesAndReportsTriage(t *testing.T) {
 	}
 	sort.Strings(keys)
 	// GHSA-crit is critical but no component ships ops/fuzz: an issue, not a page.
-	want := []string{"GHSA-hyd/ory-hydra", "GHSA-kev/netbird-mgmt", "GHSA-tri/", "RUSTSEC-1/zenoh-router"}
+	// GO-hyd is GHSA-hyd's twin: one page, by the GHSA id. RUSTSEC-2 (alias CVE-2026-0002, which
+	// OSV does not hold) has no rating anywhere
+	// and zenoh-router ships it: it pages by its CVE id, and says its severity is unknown.
+	want := []string{"CVE-2026-0002/zenoh-router", "GHSA-hyd/ory-hydra", "GHSA-kev/netbird-mgmt", "GHSA-tri/", "RUSTSEC-1/zenoh-router"}
 	if strings.Join(keys, " ") != strings.Join(want, " ") {
 		t.Fatalf("alerts %v, want %v", keys, want)
 	}
@@ -243,6 +250,21 @@ func TestARunPagesOpensIssuesAndReportsTriage(t *testing.T) {
 	if h := got["GHSA-hyd/ory-hydra"]; h.Annotations["switch"] != "" || !strings.Contains(h.Annotations["mitigate"], "no mitigation stanza") || !strings.Contains(h.Annotations["summary"], "v2.3.0") {
 		t.Errorf("a component with no stanza: %v", h.Annotations)
 	}
+	hyd := 0
+	for _, a := range f.alerts {
+		if a.Labels["advisory"] == "GO-hyd" {
+			t.Errorf("GO-hyd paged on its own: %v", a.Labels)
+		}
+		if a.Labels["advisory"] == "GHSA-hyd" {
+			hyd++
+		}
+	}
+	if h := got["GHSA-hyd/ory-hydra"]; hyd != 1 || h.Annotations["aliases"] != "CVE-2026-0003, GO-hyd" || strings.Count(h.Annotations["summary"], "v2.3.0") != 1 {
+		t.Errorf("GHSA-hyd and its twin: %d pages, %v", hyd, h.Annotations)
+	}
+	if u := got["CVE-2026-0002/zenoh-router"]; u.Annotations["aliases"] != "RUSTSEC-2" || u.Annotations["advisory_severity"] != "unknown" || !strings.Contains(u.Annotations["summary"], "severity unknown") {
+		t.Errorf("an unrated flaw in a shipped component: %v", u.Annotations)
+	}
 
 	tri := got["GHSA-tri/"]
 	if tri.Labels["alertname"] != "SecurityReportInTriage" {
@@ -263,8 +285,16 @@ func TestARunPagesOpensIssuesAndReportsTriage(t *testing.T) {
 	if body, _ := f.created[1]["body"].(string); !strings.Contains(body, "ops/serve/requirements.txt") || !strings.Contains(body, "https://osv.dev/vulnerability/GHSA-mod") {
 		t.Errorf("issue body %q", body)
 	}
+	for _, is := range f.created {
+		if body, _ := is["body"].(string); strings.Contains(body, "not critical") || !strings.Contains(body, "No page was sent: ") {
+			t.Errorf("issue body says why no page went only as the case holds: %q", body)
+		}
+	}
+	if body, _ := f.created[0]["body"].(string); !strings.Contains(body, "no fleet-pins component ships the package") {
+		t.Errorf("GHSA-crit issue %q", body)
+	}
 
-	if rep.Paged != 4 || rep.IssuesOpened != 2 {
+	if rep.Paged != 5 || rep.IssuesOpened != 2 {
 		t.Errorf("report %+v", rep)
 	}
 	for _, a := range f.tokenSaw {
@@ -286,7 +316,7 @@ func TestADryRunPostsNothing(t *testing.T) {
 	if len(f.alerts) != 0 || len(f.created) != 0 {
 		t.Fatalf("dry run posted %d alerts and %d issues", len(f.alerts), len(f.created))
 	}
-	if rep.Paged != 4 || rep.IssuesOpened != 2 {
+	if rep.Paged != 5 || rep.IssuesOpened != 2 {
 		t.Errorf("dry run report %+v", rep)
 	}
 }
@@ -314,5 +344,30 @@ func TestConfigNamesWhatIsMissing(t *testing.T) {
 	env = map[string]string{"ADVISORY_WATCH_REPO": "zagros/goatcore", "ADVISORY_WATCH_TOKEN_FILE": "/nonexistent/token", "ADVISORY_WATCH_ALERTMANAGER_URL": "http://192.0.2.1:9093"}
 	if _, err = configFrom(func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), "/nonexistent/token") {
 		t.Errorf("an unreadable token file: %v", err)
+	}
+}
+
+func TestAliasesFoldIntoOneFlawRatedByItsHighestRecord(t *testing.T) {
+	vulns := map[string]Vuln{
+		// GO-x names only the CVE; GHSA-x names the CVE: all three are one flaw.
+		"GO-x":   {ID: "GO-x", Aliases: []string{"CVE-2026-0009"}},
+		"GHSA-x": {ID: "GHSA-x", Aliases: []string{"CVE-2026-0009"}, DatabaseSpecific: map[string]any{"severity": "MODERATE"}},
+		"CVE-2026-0009": {ID: "CVE-2026-0009", Severity: []Sev{{Type: "CVSS_V3",
+			Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}},
+		"GO-y": {ID: "GO-y"},
+	}
+	g := foldAliases(vulns)
+	if g["GO-x"] != g["GHSA-x"] || g["GO-x"] != g["CVE-2026-0009"] || g["GO-y"] == g["GO-x"] {
+		t.Fatalf("groups: GO-x %p GHSA-x %p CVE %p GO-y %p", g["GO-x"], g["GHSA-x"], g["CVE-2026-0009"], g["GO-y"])
+	}
+	x := g["GO-x"]
+	if x.ID != "GHSA-x" || x.severity() != "high" || strings.Join(x.aliases(), " ") != "CVE-2026-0009 GO-x" {
+		t.Errorf("flaw %s, severity %s, aliases %v", x.ID, x.severity(), x.aliases())
+	}
+	if !x.exploited(map[string]bool{"CVE-2026-0009": true}) {
+		t.Error("a KEV entry for any id of the flaw marks it exploited")
+	}
+	if y := g["GO-y"]; y.ID != "GO-y" || y.severity() != "unknown" {
+		t.Errorf("an unrated flaw: %s %s", y.ID, y.severity())
 	}
 }

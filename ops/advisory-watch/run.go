@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -204,6 +205,31 @@ func Run(ctx context.Context, cfg Config, hc *http.Client, now time.Time) (Repor
 		}
 		vulns[h.id] = v
 	}
+	// The same flaw is often several records: a GO- or RUSTSEC- record that carries no
+	// severity, and the GHSA or CVE record it aliases that does. Fetch the aliases too, so
+	// each flaw is judged once, on everything known about it. An alias OSV does not hold
+	// is skipped.
+	hitIDs := make([]string, 0, len(vulns))
+	for id := range vulns {
+		hitIDs = append(hitIDs, id)
+	}
+	sort.Strings(hitIDs)
+	for _, id := range hitIDs {
+		for _, a := range vulns[id].Aliases {
+			if _, ok := vulns[a]; ok {
+				continue
+			}
+			v, err := c.osvVuln(ctx, a)
+			if errors.Is(err, errNotInOSV) {
+				continue
+			}
+			if err != nil {
+				return rep, err
+			}
+			vulns[a] = v
+		}
+	}
+	groupOf := foldAliases(vulns)
 	kev, err := c.kev(ctx)
 	if err != nil {
 		return rep, err
@@ -217,26 +243,32 @@ func Run(ctx context.Context, cfg Config, hc *http.Client, now time.Time) (Repor
 		return rep, err
 	}
 
-	// One finding per advisory and component; a package no component claims is "".
+	// One finding per flaw and component; a package no component claims is "".
 	type key struct{ id, comp string }
 	type finding struct {
-		vuln  Vuln
+		group *advisory
 		where []shipped
+		seen  map[string]bool
 	}
 	findings := map[key]*finding{}
 	var order []key
 	for _, h := range hits {
+		g := groupOf[h.id]
 		comps := h.pkg.Components
 		if len(comps) == 0 {
 			comps = []string{""}
 		}
 		for _, comp := range comps {
-			k := key{h.id, comp}
+			k := key{g.ID, comp}
 			if findings[k] == nil {
-				findings[k] = &finding{vuln: vulns[h.id]}
+				findings[k] = &finding{group: g, seen: map[string]bool{}}
 				order = append(order, k)
 			}
-			findings[k].where = append(findings[k].where, h.pkg)
+			// A package that two records of one flaw both name is listed once.
+			if w := h.pkg.Name + "@" + h.pkg.Version + "@" + h.pkg.Source; !findings[k].seen[w] {
+				findings[k].seen[w] = true
+				findings[k].where = append(findings[k].where, h.pkg)
+			}
 		}
 	}
 	sort.Slice(order, func(i, j int) bool {
@@ -248,12 +280,13 @@ func Run(ctx context.Context, cfg Config, hc *http.Client, now time.Time) (Repor
 
 	for _, k := range order {
 		f := findings[k]
-		sev := severityOf(f.vuln)
-		exploited := isExploited(f.vuln, kev)
+		sev := f.group.severity()
+		exploited := f.group.exploited(kev)
 		// A page is for a component the goatnet runs; a package no component claims (a
-		// test harness, a build tool) is an issue whatever its severity.
-		if k.comp != "" && (exploited || sev == "critical" || sev == "high") {
-			rep.Alerts = append(rep.Alerts, advisoryAlert(f.vuln, k.comp, sev, exploited, f.where, pins, now, cfg.AlertTTL))
+		// test harness, a build tool) is an issue whatever its severity. A flaw in a
+		// shipped component that no record rates pages too: unknown is not low.
+		if k.comp != "" && (exploited || sev == "critical" || sev == "high" || sev == "unknown") {
+			rep.Alerts = append(rep.Alerts, advisoryAlert(f.group, k.comp, sev, exploited, f.where, pins, now, cfg.AlertTTL))
 			continue
 		}
 		title := issueTitle(k.id, k.comp)
@@ -261,7 +294,7 @@ func Run(ctx context.Context, cfg Config, hc *http.Client, now time.Time) (Repor
 			continue
 		}
 		existing[title] = true
-		rep.Issues = append(rep.Issues, Issue{Title: title, Body: issueBody(f.vuln, sev, f.where), Labels: []string{cfg.IssueLabel}})
+		rep.Issues = append(rep.Issues, Issue{Title: title, Body: issueBody(f.group, k.comp, sev, f.where), Labels: []string{cfg.IssueLabel}})
 	}
 	for _, id := range triage {
 		rep.Alerts = append(rep.Alerts, Alert{
@@ -301,16 +334,134 @@ func issueTitle(id, component string) string {
 	return "advisory-watch: " + id + " in " + component
 }
 
-func isExploited(v Vuln, kev map[string]bool) bool {
-	if kev[v.ID] {
-		return true
+// advisory is one flaw: every OSV record that names another as an alias, folded together.
+type advisory struct {
+	ID   string   // the name the page and the issue use: a GHSA id if one is held, else a CVE id, else the first id
+	IDs  []string // every id of the flaw, sorted, the fetched records' and their aliases'
+	recs []Vuln
+}
+
+var sevRank = map[string]int{"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+// severity is the highest any record of the flaw gives; unknown only when none rates it.
+func (a *advisory) severity() string {
+	best := "unknown"
+	for _, v := range a.recs {
+		if s := severityOf(v); sevRank[s] > sevRank[best] {
+			best = s
+		}
 	}
-	for _, a := range v.Aliases {
-		if kev[a] {
+	return best
+}
+
+func (a *advisory) exploited(kev map[string]bool) bool {
+	for _, id := range a.IDs {
+		if kev[id] {
 			return true
 		}
 	}
 	return false
+}
+
+func (a *advisory) summary() string {
+	for _, v := range a.recs {
+		if v.ID == a.ID && v.Summary != "" {
+			return v.Summary
+		}
+	}
+	for _, v := range a.recs {
+		if v.Summary != "" {
+			return v.Summary
+		}
+	}
+	return "no summary given"
+}
+
+// aliases is every id of the flaw but the one it is named by.
+func (a *advisory) aliases() []string {
+	var out []string
+	for _, id := range a.IDs {
+		if id != a.ID {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// foldAliases groups the records into flaws: two records are one flaw when either names
+// the other, or both name a third id. It maps every fetched record's id to its flaw.
+func foldAliases(vulns map[string]Vuln) map[string]*advisory {
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		if p, ok := parent[x]; ok && p != x {
+			r := find(p)
+			parent[x] = r
+			return r
+		}
+		parent[x] = x
+		return x
+	}
+	union := func(a, b string) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			if rb < ra {
+				ra, rb = rb, ra
+			}
+			parent[rb] = ra
+		}
+	}
+	ids := make([]string, 0, len(vulns))
+	for id := range vulns {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		find(id)
+		for _, a := range vulns[id].Aliases {
+			union(id, a)
+		}
+	}
+	groups := map[string]*advisory{}
+	all := make([]string, 0, len(parent))
+	for id := range parent {
+		all = append(all, id)
+	}
+	sort.Strings(all)
+	for _, id := range all {
+		r := find(id)
+		g := groups[r]
+		if g == nil {
+			g = &advisory{}
+			groups[r] = g
+		}
+		g.IDs = append(g.IDs, id)
+		if v, ok := vulns[id]; ok {
+			g.recs = append(g.recs, v)
+		}
+	}
+	out := map[string]*advisory{}
+	for _, id := range ids {
+		g := groups[find(id)]
+		if g.ID == "" {
+			g.ID = nameOf(g.IDs)
+		}
+		out[id] = g
+	}
+	return out
+}
+
+// nameOf picks the id a flaw is known by: GitHub's, which goatbuilder mitigate and the
+// urgent release take as a reason, then the CVE, then the first in order.
+func nameOf(ids []string) string {
+	for _, prefix := range []string{"GHSA-", "CVE-"} {
+		for _, id := range ids {
+			if strings.HasPrefix(id, prefix) {
+				return id
+			}
+		}
+	}
+	return ids[0]
 }
 
 func where(ws []shipped) string {
@@ -321,17 +472,24 @@ func where(ws []shipped) string {
 	return strings.Join(parts, "; ")
 }
 
-func advisoryAlert(v Vuln, comp, sev string, exploited bool, ws []shipped, pins pinFile, now time.Time, ttl time.Duration) Alert {
-	labels := map[string]string{"alertname": "AdvisoryAffectsShippedComponent", "severity": "critical", "advisory": v.ID, "component": comp}
+func advisoryAlert(a *advisory, comp, sev string, exploited bool, ws []shipped, pins pinFile, now time.Time, ttl time.Duration) Alert {
+	labels := map[string]string{"alertname": "AdvisoryAffectsShippedComponent", "severity": "critical", "advisory": a.ID, "component": comp}
 	yes := "no"
 	if exploited {
 		yes = "yes"
 	}
+	rated := sev
+	if sev == "unknown" {
+		rated = "severity unknown: no record of it gives one"
+	}
 	ann := map[string]string{
-		"summary":           fmt.Sprintf("%s (%s): %s. %s.", v.ID, sev, v.Summary, where(ws)),
+		"summary":           fmt.Sprintf("%s (%s): %s. %s.", a.ID, rated, a.summary(), where(ws)),
 		"advisory_severity": sev,
 		"exploited":         yes,
-		"url":               "https://osv.dev/vulnerability/" + url.PathEscape(v.ID),
+		"url":               "https://osv.dev/vulnerability/" + url.PathEscape(a.ID),
+	}
+	if al := a.aliases(); len(al) > 0 {
+		ann["aliases"] = strings.Join(al, ", ")
 	}
 	switch m := pins.Components[comp].Mitigation; {
 	case m == nil:
@@ -343,19 +501,28 @@ func advisoryAlert(v Vuln, comp, sev string, exploited bool, ws []shipped, pins 
 		ann["exposure"] = m.Exposure
 		ann["switch"] = m.Switch
 		ann["degrades"] = m.Degrades
-		ann["mitigate"] = fmt.Sprintf("goatbuilder mitigate %s --reason %s --ack <you>", comp, v.ID)
+		ann["mitigate"] = fmt.Sprintf("goatbuilder mitigate %s --reason %s --ack <you>", comp, a.ID)
 	}
 	return Alert{Labels: labels, Annotations: ann, StartsAt: now, EndsAt: now.Add(ttl)}
 }
 
-func issueBody(v Vuln, sev string, ws []shipped) string {
+// issueBody says why no page was sent, in the case that holds: no component ships the
+// package, or the flaw is rated medium or low and is not known exploited.
+func issueBody(a *advisory, comp, sev string, ws []shipped) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s, severity %s: %s\n\n", v.ID, sev, v.Summary)
+	fmt.Fprintf(&b, "%s, severity %s: %s\n\n", a.ID, sev, a.summary())
+	if al := a.aliases(); len(al) > 0 {
+		fmt.Fprintf(&b, "Also published as %s.\n\n", strings.Join(al, ", "))
+	}
 	b.WriteString("Shipped in:\n\n")
 	for _, w := range ws {
 		fmt.Fprintf(&b, "- %s %s, from `%s`\n", w.Name, w.Version, w.Source)
 	}
-	fmt.Fprintf(&b, "\nhttps://osv.dev/vulnerability/%s\n\nOpened by ops/advisory-watch (ADR 1340). No page was sent: the advisory is not critical, high or known exploited, or no fleet-pins component ships the package.\n", url.PathEscape(v.ID))
+	why := fmt.Sprintf("it is rated %s by every record that rates it and is not known exploited", sev)
+	if comp == "" {
+		why = "no fleet-pins component ships the package"
+	}
+	fmt.Fprintf(&b, "\nhttps://osv.dev/vulnerability/%s\n\nOpened by ops/advisory-watch (ADR 1340). No page was sent: %s.\n", url.PathEscape(a.ID), why)
 	return b.String()
 }
 
@@ -398,7 +565,7 @@ func (c *client) do(ctx context.Context, what, method, u string, body any, gh bo
 		return nil, nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, nil, fmt.Errorf("%s: %s %s answered %d: %.200s", what, method, u, resp.StatusCode, bytes.TrimSpace(b))
+		return nil, nil, &statusError{fmt.Sprintf("%s: %s %s answered %d: %.200s", what, method, u, resp.StatusCode, bytes.TrimSpace(b)), resp.StatusCode}
 	}
 	return b, resp.Header, nil
 }
@@ -505,8 +672,23 @@ func (c *client) osvQuery(ctx context.Context, pkgs []shipped) ([]hit, error) {
 	return out, nil
 }
 
+// statusError is an answer that was not 2xx.
+type statusError struct {
+	msg  string
+	code int
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+// errNotInOSV is an id OSV does not hold: an alias from another database.
+var errNotInOSV = errors.New("not in OSV")
+
 func (c *client) osvVuln(ctx context.Context, id string) (Vuln, error) {
 	b, _, err := c.do(ctx, "osv "+id, "GET", strings.TrimSuffix(c.cfg.OSVAPI, "/")+"/v1/vulns/"+url.PathEscape(id), nil, false, "")
+	var se *statusError
+	if errors.As(err, &se) && se.code == http.StatusNotFound {
+		return Vuln{}, fmt.Errorf("osv %s: %w", id, errNotInOSV)
+	}
 	if err != nil {
 		return Vuln{}, err
 	}
