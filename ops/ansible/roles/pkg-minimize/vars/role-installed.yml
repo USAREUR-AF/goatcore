@@ -34,6 +34,9 @@ pkg_minimize_keep_role_installed:
   - dropbear-initramfs
   egress-shaping:
   - nftables
+  goat-aide:
+  - aide
+  - aide-common
   goat-auditd:
   - auditd
   goat-falco:
