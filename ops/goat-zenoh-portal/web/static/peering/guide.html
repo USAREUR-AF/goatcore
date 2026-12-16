@@ -236,10 +236,13 @@ curl --fail --silent --show-error \
     <section id="flavor-b">
       <h2>Connect a router</h2>
       <p>Obtain your bundle through enrollment and use the router version shown in <a href="/peering/our-config.html">Our Config</a>.
-        Use the <a href="/peering/zenohd-config.html">Router Config Generator</a> or download the same configuration:</p>
-      <pre><code>curl --fail --silent --show-error --get \
+        Use the <a href="/peering/zenohd-config.html">Router Config Generator</a> or download the same configuration.
+        Set <code>ORG_PREFIX</code> to your assigned prefix first:</p>
+      <pre><code>: "${ORG_PREFIX:?Set your assigned prefix}"
+curl --fail --silent --show-error --get \
   --data-urlencode "prefix=$ORG_PREFIX" \
-  "$PORTAL/api/fabric/zenohd-config" &gt; zenohd.json5</code></pre>
+  --output zenohd.json5 \
+  "$PORTAL/api/fabric/zenohd-config"</code></pre>
       <p>Set the certificate, key, and CA paths in the configuration to match the bundle and the filesystem visible to your router.
         Run <code>zenohd -c zenohd.json5</code> and connect your local clients to the listener you configured.
         Publish a sample to a key you can write, then confirm its reception on a client with access to that key.</p>
