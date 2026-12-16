@@ -1188,13 +1188,16 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       SHA: ${{ github.sha }}
       TITLE: "CI's full set is red on main"
-      # The team that owns CI. No CODEOWNERS line covers ci.yml, so the job names
-      # it; an empty list fails the job rather than file an issue nobody sees.
+      # The team that owns CI, named in the issue. No CODEOWNERS line covers ci.yml,
+      # so the job names it; an empty value fails the job rather than file an issue
+      # that names no owner. A team mention posted by github-actions[bot] notifies
+      # no one (GitHub sends one only when an organization member posts it); whoever
+      # watches the repository's issues sees the issue.
       OWNERS: '@USAREUR-AF/goat-platform'
     steps:
       - name: open, update or close the issue
         run: |
-          [ -n "$OWNERS" ] || { echo "::error title=report::OWNERS is empty: the issue would notify no one"; exit 1; }
+          [ -n "$OWNERS" ] || { echo "::error title=report::OWNERS is empty: the issue would name no owner"; exit 1; }
           case " $RESULTS " in
             *" failure "*) RESULT=failure ;;
             *" cancelled "*) echo "the run was cancelled: nothing to report"; exit 0 ;;
