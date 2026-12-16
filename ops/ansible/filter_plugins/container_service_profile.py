@@ -86,7 +86,7 @@ def _tmpfs_list(service, tmpfs):
     if isinstance(tmpfs, str) or not isinstance(tmpfs, (list, tuple)):
         raise ServiceProfileError(f"{service}: tmpfs must be a list of absolute paths, got {tmpfs!r}")
     for path in tmpfs:
-        if not isinstance(path, str) or not _PATH.match(path) or "/../" in path + "/" or path == "/":
+        if not isinstance(path, str) or not _PATH.match(path) or "/../" in path + "/" or "//" in path or path == "/":
             raise ServiceProfileError(f"{service}: tmpfs entry {path!r} is not an absolute path below /")
         path = path.rstrip("/")
         if path not in paths:

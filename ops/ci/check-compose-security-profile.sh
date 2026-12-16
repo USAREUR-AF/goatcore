@@ -108,7 +108,9 @@ def defaults_entry(text, var, svc):
     return False
 
 def check_template(rel, svc, body):
-    text = '\n'.join(body)
+    # A call inside a Jinja comment or on a commented-out YAML line renders nothing.
+    text = re.sub(r'\{#.*?#\}', '', '\n'.join(body), flags=re.S)
+    text = '\n'.join(l for l in text.split('\n') if not l.lstrip().startswith('#'))
     p = re.findall(r"""['"]([^'"]+)['"]\s*\|\s*container_service_profile\b(?!_pids)""", text)
     q = re.findall(r"""['"]([^'"]+)['"]\s*\|\s*container_service_profile_pids\(\s*([a-z0-9_]+)_service_profile_pids_limit\s*[,)]""", text)
     if not p and not q:
@@ -128,13 +130,14 @@ def check_template(rel, svc, body):
     return None
 
 def check_plain(svc, body):
-    text = '\n'.join(body)
+    text = '\n'.join(l for l in body if not l.lstrip().startswith('#'))
+    end = r'\s*(?:\s#.*)?$'  # a value may carry a comment, as the design document asks of pids
     need = {
-        'cap_drop ALL': r'^\s+cap_drop:\s*\[\s*"?ALL"?\s*\]|^\s+cap_drop:\s*\n\s+-\s*"?ALL"?\s*$',
-        'security_opt no-new-privileges:true': r'no-new-privileges:true',
-        'read_only: true': r'^\s+read_only:\s*true\s*$',
-        'tmpfs /tmp': r'^\s+tmpfs:.*"/tmp"|^\s+tmpfs:\s*\n(\s+-.*\n)*\s+-\s*"?/tmp"?\s*$',
-        'pids under deploy.resources.limits': r'^\s+limits:\s*\n(\s+\S.*\n)*?\s+pids:\s*\d+\s*$',
+        'cap_drop ALL': r'^\s+cap_drop:\s*\[\s*"?ALL"?\s*\]|^\s+cap_drop:\s*\n\s+-\s*"?ALL"?' + end,
+        'security_opt no-new-privileges:true': r'^\s+security_opt:.*["\[\s]no-new-privileges:true\b|^\s+security_opt:\s*\n(\s+-.*\n)*?\s+-\s*"?no-new-privileges:true"?' + end,
+        'read_only: true': r'^\s+read_only:\s*true' + end,
+        'tmpfs /tmp': r'^\s+tmpfs:.*"/tmp"|^\s+tmpfs:\s*\n(\s+-.*\n)*\s+-\s*"?/tmp"?' + end,
+        'pids under deploy.resources.limits': r'^\s+limits:\s*\n(\s+\S.*\n)*?\s+pids:\s*\d+' + end,
     }
     missing = [k for k, rx in need.items() if not re.search(rx, text + '\n', re.M)]
     return ('lacks ' + ', '.join(missing)) if missing else None
@@ -157,9 +160,12 @@ for rel in files:
     for svc, lineno, body in services(lines):
         nsvc += 1
         if any(re.match(r'^\s+pids_limit\s*:', l) for l in body):
-            why = 'sets a service-level pids_limit; the limit goes in deploy.resources.limits as pids'
-        else:
-            why = check_template(rel, svc, body) if jinja else check_plain(svc, body)
+            # Refused in a listed file too: Compose rejects it beside deploy.resources.limits.
+            files_bad.add(rel)
+            fails.append(f'{rel}:{lineno}: service {svc!r} sets a service-level pids_limit; '
+                         'the limit goes in deploy.resources.limits as pids')
+            continue
+        why = check_template(rel, svc, body) if jinja else check_plain(svc, body)
         if why:
             files_bad.add(rel)
             if rel not in allow:
@@ -232,6 +238,16 @@ EOF
     fi
   }
   expect 0 "a template and a plain file that carry a profile were refused" || return 1
+  sed -i.bak -e 's/read_only: true/read_only: true  # root filesystem/' -e 's/pids: 128/pids: 128  # 4 x measured peak, floor 128/' "$t/ops/compose/x/docker-compose.yml"
+  expect 0 "a plain file whose settings carry comments was refused" || return 1
+  mv "$t/ops/compose/x/docker-compose.yml.bak" "$t/ops/compose/x/docker-compose.yml"
+  sed -i.bak 's/^    security_opt:.*/    # security_opt: ["no-new-privileges:true"]/' "$t/ops/compose/x/docker-compose.yml"
+  expect 1 "a plain file whose security_opt is only in a comment passed" || return 1
+  mv "$t/ops/compose/x/docker-compose.yml.bak" "$t/ops/compose/x/docker-compose.yml"
+  cp "$t/ops/ansible/roles/r/templates/docker-compose.yml.j2" "$t/tpl.bak"
+  printf '{#\n{{ %s | container_service_profile }}\n#}\n    # {{ %s | container_service_profile_pids(r_service_profile_pids_limit) }}\n' "'a'" "'a'" >>"$t/ops/ansible/roles/r/templates/docker-compose.yml.j2"
+  expect 0 "commented-out filter calls were counted" || return 1
+  cp "$t/tpl.bak" "$t/ops/ansible/roles/r/templates/docker-compose.yml.j2"
   sed -i.bak '/read_only/d' "$t/ops/compose/x/docker-compose.yml"
   expect 1 "a plain file without read_only passed" || return 1
   mv "$t/ops/compose/x/docker-compose.yml.bak" "$t/ops/compose/x/docker-compose.yml"
@@ -246,7 +262,10 @@ EOF
   expect 1 "a listed file that no longer exists passed" || return 1
   echo "ops/compose/x/docker-compose.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
   expect 1 "a listed file that carries a profile everywhere passed" || return 1
-  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service and a stale list line fail)"
+  printf 'services:\n  d:\n    image: x\n    pids_limit: 100\n' >"$t/ops/compose/x/compose.pids.yml"
+  echo "ops/compose/x/compose.pids.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
+  expect 1 "a listed file with a service-level pids_limit passed" || return 1
+  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit and a stale list line fail; comments are allowed)"
 )
 
 if [ "${1:-}" = "--self-test" ]; then
