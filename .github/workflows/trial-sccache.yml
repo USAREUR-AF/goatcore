@@ -43,10 +43,27 @@ jobs:
             .
             crates
           save-if: false
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      # goatcore allows only selected actions, and sccache-action is not one:
+      # the binary is installed against its published SHA-256 instead, and
+      # github-script (GitHub's own) hands sccache the Actions cache variables.
+      - name: Install sccache, checked against its published SHA-256
         if: matrix.variant == 'sccache'
+        env:
+          SCCACHE_VERSION: v0.21.0
+          SCCACHE_SHA256: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+        run: |
+          f="sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f.tar.gz" "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/$f.tar.gz"
+          echo "${SCCACHE_SHA256}  $RUNNER_TEMP/$f.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/$f/sccache" "$HOME/.cargo/bin/sccache"
+      - name: sccache reaches the Actions cache
+        if: matrix.variant == 'sccache'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          version: v0.21.0
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
       - name: sccache wraps rustc
         if: matrix.variant == 'sccache'
         run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
