@@ -9,10 +9,11 @@ output names it. So every field the adapter's table lists (the first of each
 "else" chain) is in goat_falco_output_fields, which every rule's output names
 (roles/goat-falco/tests/render.yml checks the rendered rules). The role's
 apt key pin and package list are the ones ops/goatbuilder/apt-sources.yaml
-names for Falco. Falco's own rules file and the SigmaHQ rules are the files
-rules-build/sources.yaml pins, the rule templates are what rules-build/build.py
-writes from them, and every vendored Sigma rule is either converted or listed
-in sigma/unmapped.yaml with its reason."""
+names for Falco. Falco loads goat's rule pack only. Falco's own rules file and
+the SigmaHQ rules, vendored as source material and loaded by no host, are the
+files rules-build/sources.yaml pins, rules-build/out/ is what
+rules-build/build.py writes from them, and every vendored Sigma rule is either
+converted or listed in sigma/unmapped.yaml with its reason."""
 import hashlib
 import importlib.util
 import re
@@ -73,6 +74,11 @@ class GoatFalco(unittest.TestCase):
         self.assertIn('mktemp "$out.XXXXXX"', sh)
         self.assertEqual(self.defaults["goat_falco_health_interval"], "60s")
 
+    def test_falco_loads_goat_s_rule_pack_only(self):
+        self.assertEqual(self.defaults["goat_falco_rules_files"], ["{{ goat_falco_rules_path }}"])
+        self.assertEqual(sorted(p.name for p in (ROLE / "templates").glob("*rules*")), ["goat-rules.yaml.j2"])
+        self.assertNotIn("proc.cmdline", self.defaults["goat_falco_output_fields"])
+
     def test_it_is_off_until_a_goatnet_turns_it_on_and_rules_are_detect_only(self):
         self.assertIs(self.defaults["goat_falco_enabled"], False)
         self.assertEqual(self.defaults["goat_falco_rules_mode"], "detect-only")
@@ -106,7 +112,7 @@ class UpstreamRules(unittest.TestCase):
             self.assertFalse((root / rel).exists(), f"{rel} is listed as omitted but vendored")
         self.assertIn("Detection Rule License (DRL) 1.1", (ROLE / s["license_text"]).read_text())
 
-    def test_the_rule_templates_are_what_build_py_writes(self):
+    def test_the_build_outputs_are_what_build_py_writes(self):
         r = subprocess.run([sys.executable, str(BUILD / "build.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
