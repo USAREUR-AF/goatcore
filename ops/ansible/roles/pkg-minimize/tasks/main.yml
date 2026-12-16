@@ -50,7 +50,9 @@
   become: false
   check_mode: false
   changed_when: false
-  failed_when: _pm_plan_raw.rc not in [0, 1]
+  # rc 1 is a refusal with its report on stdout; no report at all is a failure of the
+  # script itself, shown here with its stderr rather than as a JSON parse error.
+  failed_when: _pm_plan_raw.rc not in [0, 1] or _pm_plan_raw.stdout | trim | length == 0
   register: _pm_plan_raw
 
 - name: pkg-minimize | the simulation

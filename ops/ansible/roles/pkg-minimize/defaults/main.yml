@@ -82,6 +82,14 @@ pkg_minimize_keep_always:
   # unattended-upgrades until patching runs on a schedule
   - git
   - unattended-upgrades
+  # what a host may boot or reach its network through without any goat role knowing:
+  # its root or data volume (an md array, multipath, iSCSI), a cellular uplink, and
+  # snaps, whose purge removes every installed snap, which the report does not list
+  - mdadm
+  - multipath-tools
+  - open-iscsi
+  - modemmanager
+  - snapd
 
 # --- keep list, part 2: the diagnostic list ------------------------------------
 # The everyday tools the runbooks use. Kept when installed; pkg-minimize installs nothing.
@@ -117,7 +125,7 @@ pkg_minimize_keep_diagnostic:
   - smartmontools
 
 # Per-host or per-group additions to the keep list, each with its reason, for
-# example {name: mdadm, reason: "this host's data volume is an md array"}.
+# example {name: btrfs-progs, reason: "this host's data volume is btrfs"}.
 pkg_minimize_keep_extra: []
 
 # --- the purge groups ----------------------------------------------------------------
@@ -125,8 +133,6 @@ pkg_minimize_keep_extra: []
 # list refuses the run.
 pkg_minimize_purge_groups:
   first-boot-and-phone-home:
-    - snapd
-    - modemmanager
     - apport
     - apport-symptoms
     - python3-apport
@@ -148,9 +154,6 @@ pkg_minimize_purge_groups:
     - info
     - install-info
   unused-storage-stacks:
-    - multipath-tools
-    - open-iscsi
-    - mdadm
     - btrfs-progs
     - xfsprogs
     - ntfs-3g
