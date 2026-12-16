@@ -746,3 +746,5 @@ mod tests {
         );
     }
 }
+
+// Q-CI sccache trial push 2: a one-line change, so rust-build recompiles this crate.
