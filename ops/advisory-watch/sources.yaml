@@ -1,0 +1,23 @@
+# What ops/advisory-watch checks besides the lock files it finds (ADR 1340, decision 4).
+#
+# upstreams: a release goat builds from or runs as an image, read from
+# ops/upstream/deps/<deps or key>.yaml: its `version`, or `facts.<version_fact>`.
+# OSV is asked about <package> at <version_prefix><version> in <ecosystem>
+# (OSV's ecosystem names: Go, crates.io, PyPI, npm). An advisory against it is
+# an advisory against each listed fleet-pins component.
+#
+# lockfiles: the fleet-pins components a lock file builds, by path prefix, for
+# a lock file whose directory is not named after a component. A lock file in
+# ops/<component>/ needs no line. A lock file no component claims (a test
+# harness, a fuzz target, a build tool) is still checked; its advisories open
+# issues and never page.
+upstreams:
+  netbird: {ecosystem: Go, package: github.com/netbirdio/netbird, version_prefix: v, components: [netbird-mgmt]}
+  zenoh: {ecosystem: crates.io, package: zenoh, components: [zenoh-router]}
+  ory-kratos: {deps: ory, ecosystem: Go, package: github.com/ory/kratos, version_prefix: v, components: [ory-kratos]}
+  ory-hydra: {deps: ory, version_fact: hydra_version, ecosystem: Go, package: github.com/ory/hydra/v2, version_prefix: v, components: [ory-hydra]}
+
+lockfiles:
+  Cargo.lock: [goat-relay]
+  ops/federation/republisher/: [goat-fed-republisher]
+  ops/grant-crypto/keyd/: [grant-keyd]
