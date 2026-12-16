@@ -551,14 +551,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (ana, ana_pub) = keygen(d.path(), "ana");
         let (t, x, _) = tree(&ana_pub, &media_list());
-        for site in ["../all", "/tmp/x", "zagros/b", ".hidden", "-x"] {
+        for (i, site) in ["../all", "/tmp/x", "zagros/b", ".hidden", "-x"]
+            .into_iter()
+            .enumerate()
+        {
             let mut doc: Value = serde_json::from_slice(&std::fs::read(&x).unwrap()).unwrap();
             doc["site"] = json!(site);
             let bytes = extract::canonical(&doc).unwrap().into_bytes();
             std::fs::write(&x, &bytes).unwrap();
             let files = [signed(
                 d.path(),
-                "ok.json",
+                &format!("ok{i}.json"),
                 &record(&sha256_hex(&bytes), "f00", "fresh_install", MEDIA),
                 &ana,
             )];
