@@ -64,6 +64,9 @@ REFUSED_ADAPTERS = {
 # A model id that names Anthropic or Claude is refused on every adapter: Bedrock, Vertex and Azure all carry
 # Anthropic models.
 BARRED_MODEL = re.compile(r"anthropic|claude", re.IGNORECASE)
+# A Bedrock model is named by a plain model id, [geo.]vendor.model, which shows its vendor. An ARN (an
+# application inference profile) can point at any model, and Converse answers do not name the model served.
+BEDROCK_MODEL = re.compile(r"(?:(?:us|us-gov|eu|apac|jp|au|ca|global)\.)?([a-z0-9-]+)\.[a-z0-9][a-z0-9._:-]*")
 AZURE_HOSTS = (".openai.azure.com", ".services.ai.azure.com", ".cognitiveservices.azure.com")
 KEY_REFS = ("env", "file", "command")
 CAP_ALERTS = (0.5, 0.8)  # fractions of the monthly cap at which the meter alerts, once each a month
@@ -223,6 +226,7 @@ def validate_config(cfg, base_dir="."):
             if BARRED_MODEL.search(m):
                 raise Refused(E_PROVIDER, f"{where}.models names {m!r}; Anthropic models are not used for decoy "
                                           "tuning (ADR 1342 Amendment 2)")
+            _check_bedrock_model(m, adapter, f"{where}.models")
         _check_endpoint(p, adapter, where)
         key = _need(p, "key", where)
         kind = next(iter(key)) if isinstance(key, dict) and len(key) == 1 else None
@@ -277,6 +281,12 @@ def validate_config(cfg, base_dir="."):
 
 _REGION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
+
+
+def _check_bedrock_model(model, adapter, where):
+    if adapter == "bedrock" and not BEDROCK_MODEL.fullmatch(model):
+        raise Refused(E_PROVIDER, f"{where} names {model!r}; a Bedrock model must be a plain model id, "
+                                  "[geo.]vendor.model, which shows its vendor (an ARN can point at any model)")
 
 
 def _check_endpoint(p, adapter, where):
@@ -580,6 +590,11 @@ def _http_post(url, headers, body):
         return status, None, text
 
 
+def _count(v):
+    """A token count from a provider: a whole number, not a bool, at least 0."""
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 def _command_of(arguments):
     """The command of a run call: {"command": "..."} as a JSON string or an object."""
     if isinstance(arguments, str):
@@ -605,14 +620,19 @@ class LiveAdapter:
 
     def next_turn(self, history, max_output=None):
         url, headers = self.endpoint()
-        status, body, text = self.post(url, headers, self.request(history, max_output or 1))
+        request = self.request(history, max_output or 1)
+        status, body, text = self.post(url, headers, request)
         if status != 200 or not isinstance(body, dict):
             raise Refused(E_PROVIDER, f"{self.p['adapter']} answered HTTP {status}: {text[:200]!r}")
         served = body.get("model")
         if isinstance(served, str) and BARRED_MODEL.search(served):
             raise Refused(E_PROVIDER, f"{self.p['adapter']} served {served!r}; Anthropic models are not used for "
                                       "decoy tuning (ADR 1342 Amendment 2)")
-        return self.parse(body)
+        reply = self.parse(body)
+        if reply["usage"] is None:  # charge the request's ceiling; run_loop then stops the run
+            reply["usage"] = {"input_tokens": self.count_input(history), "output_tokens": max_output or 1}
+            reply["usage_missing"] = True
+        return reply
 
 
 class OpenAIChatAdapter(LiveAdapter):
@@ -639,10 +659,13 @@ class OpenAIChatAdapter(LiveAdapter):
             msg = body["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
             raise Refused(E_PROVIDER, f"{self.p['adapter']} answered without a message") from None
-        u = body.get("usage") or {}
-        inp = u.get("prompt_tokens", 0)
-        out = max(u.get("completion_tokens", 0), u.get("total_tokens", 0) - inp)  # reasoning tokens included
-        usage = {"input_tokens": inp, "output_tokens": out}
+        u = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        inp, comp = u.get("prompt_tokens"), u.get("completion_tokens")
+        if _count(inp) and _count(comp):
+            total = u.get("total_tokens") if _count(u.get("total_tokens")) else 0
+            usage = {"input_tokens": inp, "output_tokens": max(comp, total - inp)}  # reasoning tokens included
+        else:
+            usage = None
         text = msg.get("content") or ""
         cmds = [_command_of(c.get("function", {}).get("arguments")) for c in msg.get("tool_calls") or []]
         if not cmds:
@@ -693,8 +716,9 @@ class BedrockAdapter(LiveAdapter):
             content = body["output"]["message"]["content"]
         except (KeyError, TypeError):
             raise Refused(E_PROVIDER, "bedrock answered without a message") from None
-        u = body.get("usage") or {}
-        usage = {"input_tokens": u.get("inputTokens", 0), "output_tokens": u.get("outputTokens", 0)}
+        u = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        usage = ({"input_tokens": u["inputTokens"], "output_tokens": u["outputTokens"]}
+                 if _count(u.get("inputTokens")) and _count(u.get("outputTokens")) else None)
         text = "".join(b.get("text", "") for b in content if isinstance(b, dict))
         cmds = [_command_of(b["toolUse"].get("input")) for b in content if isinstance(b, dict) and "toolUse" in b]
         if not cmds:
@@ -710,6 +734,7 @@ def make_adapter(cfg, provider, model, task_text, post=_http_post):
     p = cfg["providers"][provider]
     if BARRED_MODEL.search(model):
         raise Refused(E_PROVIDER, f"{model!r} is an Anthropic model; Anthropic models are not used for decoy tuning")
+    _check_bedrock_model(model, p["adapter"], "the model")
     return LIVE_ADAPTERS[p["adapter"]](p, model, task_text, post)
 
 
@@ -816,6 +841,9 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
         reply = adapter.next_turn(turns, max_output=limits["turn_tokens"] - pending)
         usage = reply.get("usage", {})
         ledger.charge(provider, usage)
+        if reply.get("usage_missing"):
+            raise Refused(E_PROVIDER, f"providers.{provider} answered without usage figures; the request's ceiling "
+                                      "was charged and the run stops")
         used = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
         tokens += used
         if "report" in reply:
