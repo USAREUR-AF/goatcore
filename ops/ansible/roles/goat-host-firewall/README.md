@@ -34,9 +34,11 @@ Optional on every profile:
   source address. Lower is free; higher, or 0 (no limit), needs `ssh-management: {reason: ...}`.
 - `goat_host_firewall_outbound`: `off` (default), `log` (a destination outside the lists is
   admitted and logged with prefix `goat-out-deny `) or `enforce` (logged and refused; refused
-  unless the lists admit udp/53 and udp/123). Lists: `goat_host_firewall_outbound_allow` and
+  unless the allow list admits udp/53 and udp/123). Lists: `goat_host_firewall_outbound_allow` and
   `goat_host_firewall_root_only_destinations` (uid 0 only), each entry
-  `{name, destinations and/or interface, proto, ports}`. Containers' traffic is not held here.
+  `{name, destinations and/or interface, proto, ports}`. Held: the host's processes and
+  containers on the host network (root in one counts as uid 0 for the root-only list). Bridged
+  containers' traffic is forwarded and is not held here.
 
 With the switch false, the core play and the host play run `tasks/off.yml`: a read-only check that refuses while the
 host still carries a core or host baseline, because turning the switch off does not unload it. An edge

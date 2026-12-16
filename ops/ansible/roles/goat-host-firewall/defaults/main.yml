@@ -80,13 +80,14 @@ goat_host_firewall_spire_bundle_sources: []
 goat_host_firewall_peering: {}
 
 # --- outbound ----------------------------------------------------------------
-# What this host's own processes may send (the output hook; containers' traffic is
-# forwarded and is not held here). off: no output rules. log: everything passes, and
+# What this host's own network namespace may send (the output hook): its processes and
+# containers on the host network (network_mode: host). Bridged containers' traffic is
+# forwarded and is not held here. off: no output rules. log: everything passes, and
 # a destination outside the lists is logged with the prefix "goat-out-deny " (at most
 # 10 a minute), so the list can be written from what the host really sends. enforce:
 # a destination outside the lists is logged and refused. Replies, loopback, IPv6
 # neighbor discovery and DHCP requests always pass. enforce is refused unless the
-# lists admit DNS (udp/53) and time (udp/123).
+# allow list admits DNS (udp/53) and time (udp/123); root-only entries do not count.
 goat_host_firewall_outbound: "off"
 # Destinations any process may reach. Each entry: name, and destinations (addresses
 # or CIDRs) or interface or both; proto (tcp|udp) and ports optional. Example:
@@ -94,6 +95,7 @@ goat_host_firewall_outbound: "off"
 #   - {name: mesh, interface: wt0}
 goat_host_firewall_outbound_allow: []
 # Destinations only root (uid 0) may reach, such as the package mirror. Same shape.
+# Root in a host-network container without user namespace remapping is uid 0 too.
 goat_host_firewall_root_only_destinations: []
 
 # --- the per-deployment override --------------------------------------------

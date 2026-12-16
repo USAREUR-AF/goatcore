@@ -824,14 +824,16 @@ def outbound_policy(doc):
     if mode == "off":
         return None
     if mode == "enforce":
-        every = lists["allow"] + lists["root_only"]
+        # allow only: the resolver and time daemons (systemd-resolved, chronyd,
+        # systemd-timesyncd) do not run as uid 0, so a root_only entry does not serve them.
         missing = [what for what, port in (("DNS (udp/53)", 53), ("time (udp/123)", 123))
-                   if not any(_covers(e, "udp", port) for e in every)]
+                   if not any(_covers(e, "udp", port) for e in lists["allow"])]
         if missing:
             raise incomplete(
-                f"outbound.mode is enforce and no destination admits {' or '.join(missing)}: "
+                f"outbound.mode is enforce and no allow entry admits {' or '.join(missing)}: "
                 f"the host would stop resolving names or keeping time. List the resolver and "
-                f"the time sources this host uses, or stay in log mode")
+                f"the time sources this host uses in outbound.allow (root_only does not count: "
+                f"the resolver and time daemons do not run as root), or stay in log mode")
     return {"mode": mode, "allow": lists["allow"], "root_only": lists["root_only"]}
 
 
@@ -860,16 +862,17 @@ def _rule_lines(r, published):
         return []
     iif = f'iifname "{r.iif}" ' if r.iif else ""
     lines = []
-    if r.rate and not published:
-        # Before the accept: a source opening new connections faster than the rate is
-        # dropped, whichever address it comes from; the accept below still decides who.
-        per_minute, burst = r.rate
-        ports = ", ".join(map(str, r.ports))
-        for fam, set_name in (("ip", "ssh_rate_v4"), ("ip6", "ssh_rate_v6")):
-            lines.append(f"{iif}{r.proto} dport {{ {ports} }} ct state new add @{set_name} "
+    for src in _src_matches(r.sources):
+        if r.rate and not published and src:
+            # Before the accept, after the source match: only a management source is
+            # counted, so no other address fills the set. A management source opening
+            # new connections faster than the rate is dropped.
+            per_minute, burst = r.rate
+            fam, set_name = ("ip6", "ssh_rate_v6") if src.startswith("ip6 ") else ("ip", "ssh_rate_v4")
+            ports = ", ".join(map(str, r.ports))
+            lines.append(f"{iif}{src}{r.proto} dport {{ {ports} }} ct state new add @{set_name} "
                          f"{{ {fam} saddr limit rate over {per_minute}/minute burst {burst} "
                          f'packets }} counter drop comment "{r.name}/rate"')
-    for src in _src_matches(r.sources):
         if r.proto == "esp":
             match = "meta l4proto esp "
         elif published:
@@ -967,9 +970,11 @@ def render(profile, rules, tightened, loosened, outbound=None):
         def kept(name):
             return name in by_name and not by_name[name].dropped
         out += [
-            "  # What this host's own processes send. Containers' traffic is forwarded and",
-            "  # never passes here. Replies, loopback, IPv6 neighbor discovery and DHCP",
-            "  # requests always pass; the rest is the destination list.",
+            "  # What this host's own network namespace sends: its processes and containers",
+            "  # on the host network (network_mode: host). Bridged containers' traffic is",
+            "  # forwarded and does not pass here. root_only matches uid 0, root in a host",
+            "  # network container included. Replies, loopback, IPv6 neighbor discovery and",
+            "  # DHCP requests always pass; the rest is the destination list.",
             "  chain output {",
             "    type filter hook output priority filter; policy accept;",
             '    oifname "lo" accept comment "loopback"',

@@ -830,11 +830,11 @@ def test_ssh_rate_drops_a_fast_source_before_the_accept():
     res = render(fixture("host"))
     inp = lines(res)
     rate = [l for l in inp if l.endswith('comment "ssh-management/rate"')]
+    # Matched on the management sources first, so no other address fills the set.
     assert rate == [
-        'tcp dport { 22 } ct state new add @ssh_rate_v4 { ip saddr limit rate over '
-        '60/minute burst 30 packets } counter drop comment "ssh-management/rate"',
-        'tcp dport { 22 } ct state new add @ssh_rate_v6 { ip6 saddr limit rate over '
-        '60/minute burst 30 packets } counter drop comment "ssh-management/rate"']
+        'ip saddr { 198.51.100.10/32 } tcp dport { 22 } ct state new add @ssh_rate_v4 '
+        '{ ip saddr limit rate over 60/minute burst 30 packets } counter drop '
+        'comment "ssh-management/rate"']
     assert inp.index(rate[-1]) < inp.index(rule_line(res, "ssh-management")[0])
     assert "set ssh_rate_v4 { type ipv4_addr;" in res["ruleset"]
     # The published chain carries no limit: SSH is the host's own, never published.
@@ -845,7 +845,7 @@ def test_ssh_rate_drops_a_fast_source_before_the_accept():
 def test_ssh_rate_follows_the_ssh_port_and_goes_with_the_rule():
     doc = fixture("host")
     doc["host"]["ssh_port"] = 2222
-    assert any(l.startswith("tcp dport { 2222 } ct state new add @ssh_rate_v4")
+    assert any("tcp dport { 2222 } ct state new add @ssh_rate_v4" in l
                for l in lines(render(doc)))
     doc["override"] = {"ssh-management": {"drop": True}}
     res = render(doc)
@@ -977,11 +977,22 @@ def test_outbound_enforce_without_dns_or_time_is_refused(allow):
     assert "enforce" in str(refused(doc, "GB-210"))
 
 
-def test_outbound_enforce_accepts_dns_and_time_from_root_only():
+def test_outbound_enforce_does_not_count_root_only_for_dns_and_time():
+    # systemd-resolved, chronyd and timesyncd do not run as uid 0: a root-only
+    # resolver would leave them refused.
     doc = fixture("host")
     doc["outbound"] = {"mode": "enforce", "allow": [], "root_only": [
         {"name": "resolver", "destinations": ["192.0.2.53"], "proto": "udp"}]}
-    assert render(doc)["outbound"] == "enforce"
+    refused(doc, "GB-210")
+
+
+def test_ssh_rate_v6_sources_fill_the_v6_set_only():
+    doc = fixture("host")
+    doc["host"]["management_sources"] = ["198.51.100.10/32", "2001:db8::10/128"]
+    rate = [l for l in lines(render(doc)) if l.endswith('comment "ssh-management/rate"')]
+    assert len(rate) == 2
+    assert rate[0].startswith("ip saddr { 198.51.100.10/32 }") and "@ssh_rate_v4" in rate[0]
+    assert rate[1].startswith("ip6 saddr { 2001:db8::10/128 }") and "@ssh_rate_v6" in rate[1]
 
 
 @pytest.mark.parametrize("entry", [
