@@ -319,7 +319,9 @@ impl RunLedger {
     /// Records `run_id` when the ledger does not hold it yet, and says whether
     /// it did. An exclusive lock on the ledger file spans the read and the
     /// append, so of two admissions of one run id, in this process or another,
-    /// only one records it.
+    /// only one records it. The id and its newline go in one write; a last line
+    /// left without its newline (a write cut short) is ended first, so the new
+    /// id never joins it.
     fn claim(&self, run_id: &str) -> Result<bool> {
         let ctx = || format!("ledger {}", self.path.display());
         let mut f = OpenOptions::new()
@@ -334,7 +336,9 @@ impl RunLedger {
         if held.lines().any(|l| l == run_id) {
             return Ok(false);
         }
-        writeln!(f, "{run_id}")
+        let torn = !held.is_empty() && !held.ends_with('\n');
+        let line = format!("{}{run_id}\n", if torn { "\n" } else { "" });
+        f.write_all(line.as_bytes())
             .and_then(|()| f.sync_all())
             .with_context(ctx)?;
         Ok(true)
@@ -574,6 +578,18 @@ mod tests {
         assert_eq!(claimed, 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-x\n");
         assert!(RunLedger::new(&path).claim("run-y").unwrap());
+    }
+
+    #[test]
+    fn a_last_line_without_its_newline_is_ended_before_the_next_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs");
+        std::fs::write(&path, "run-a").unwrap();
+        let ledger = RunLedger::new(&path);
+        assert!(ledger.claim("run-b").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-a\nrun-b\n");
+        assert!(!ledger.claim("run-a").unwrap());
+        assert!(!ledger.claim("run-b").unwrap());
     }
 
     #[test]
