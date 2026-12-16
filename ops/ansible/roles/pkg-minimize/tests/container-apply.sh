@@ -13,7 +13,13 @@ PLAYBOOK="$HERE/../../../pkg-minimize.yml"
 NAME="pkg-minimize-test-$$"
 REPORTS="$(mktemp -d)"
 LOG="$(mktemp)"
-trap 'rc=$?; [ $rc -eq 0 ] || tail -40 "$LOG"; docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$REPORTS" "$LOG"' EXIT
+cleanup() {
+  local rc=$?
+  [ "$rc" -eq 0 ] || tail -40 "$LOG"
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  rm -rf "$REPORTS" "$LOG"
+}
+trap cleanup EXIT
 
 docker run -d --name "$NAME" "$IMAGE" sleep 3600 >/dev/null
 # The container has no systemd: a systemctl that lists no failed unit stands in for it.
