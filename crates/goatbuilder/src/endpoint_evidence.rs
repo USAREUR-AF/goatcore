@@ -51,9 +51,35 @@ pub struct Verdict {
 }
 
 /// The known-good media: `goatnet_known_good_media` in group_vars/all, each
-/// `{name, sha256}`.
+/// `{name, sha256}`. The files are read in group_value's precedence, highest
+/// first, and one that cannot be read or parsed is an error: skipping it
+/// could fall through to an older list in a lower file.
 pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
-    let Some(v) = crate::joinnode::group_value(repo, "all", "goatnet_known_good_media") else {
+    let gv = repo.join("ops/ansible/group_vars");
+    let mut files = vec![gv.join("all.yml"), gv.join("all.yaml")];
+    if let Ok(rd) = std::fs::read_dir(gv.join("all")) {
+        let mut more: Vec<_> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
+            .collect();
+        more.sort();
+        files.extend(more);
+    }
+    let mut found = None;
+    for f in files.iter().rev() {
+        let t = match std::fs::read_to_string(f) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", f.display())),
+        };
+        let d: serde_yaml::Value =
+            serde_yaml::from_str(&t).map_err(|e| format!("{} is not YAML: {e}", f.display()))?;
+        if let Some(v) = d.get("goatnet_known_good_media") {
+            found = Some(v.clone());
+            break;
+        }
+    }
+    let Some(v) = found else {
         return Ok(Vec::new());
     };
     let serde_yaml::Value::Sequence(list) = v else {
@@ -169,6 +195,19 @@ pub fn verdicts(repo: &Path, o: &Options, since: DateTime<Utc>) -> Result<Vec<Ve
             format!("--extract {} is not JSON: {e}", o.extract.display()),
         )
     })?;
+    // The records are bound to --env; the extract must be that goatnet's.
+    let goatnet = doc["goatnet"].as_str().unwrap_or("").trim();
+    if goatnet != o.env {
+        return Err(goat_errors::coded(
+            "GB-242",
+            format!(
+                "--extract {} is goatnet {goatnet:?}, and this check is for {}: give that goatnet's extract",
+                o.extract.display(),
+                o.env
+            ),
+        )
+        .into());
+    }
     let extract_sha = sha256_hex(&bytes);
     let machines = machines(&doc);
     let media = known_good_media(repo).map_err(|e| goat_errors::coded(REFUSED, e))?;
@@ -571,6 +610,52 @@ mod tests {
                 "{site}: {e:#}"
             );
         }
+    }
+
+    /// A higher-precedence group_vars/all file that cannot be parsed refuses
+    /// the check; it never falls through to an older list in a lower file.
+    #[test]
+    fn a_malformed_media_file_refuses_rather_than_falling_through() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, sha) = tree(&ana_pub, &media_list());
+        std::fs::write(
+            t.path().join("ops/ansible/group_vars/all/zz-media.yml"),
+            "goatnet_known_good_media: [\n",
+        )
+        .unwrap();
+        let files = [signed(
+            d.path(),
+            "ok.json",
+            &record(&sha, "f00", "fresh_install", MEDIA),
+            &ana,
+        )];
+        let e = verdicts(t.path(), &opts(&files, &x), since()).unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+            "GB-676",
+            "{e:#}"
+        );
+    }
+
+    /// An extract of another goatnet is refused before its machines are read.
+    #[test]
+    fn an_extract_of_another_goatnet_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, _) = tree(&ana_pub, &media_list());
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&x).unwrap()).unwrap();
+        doc["goatnet"] = json!("other");
+        let bytes = extract::canonical(&doc).unwrap().into_bytes();
+        std::fs::write(&x, &bytes).unwrap();
+        let files = [signed(
+            d.path(),
+            "ok.json",
+            &record(&sha256_hex(&bytes), "f00", "fresh_install", MEDIA),
+            &ana,
+        )];
+        let e = verdicts(t.path(), &opts(&files, &x), since()).unwrap_err();
+        assert!(format!("{e:#}").contains("is goatnet \"other\""), "{e:#}");
     }
 
     /// An extract entry with no kind or no id names no machine, so a record
