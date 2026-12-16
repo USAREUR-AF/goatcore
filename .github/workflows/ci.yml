@@ -418,7 +418,8 @@ jobs:
           mkdir -p target/tmp
           skip=()
           if [ "$GOATBUILDER_PR" = true ]; then
-            f=$(python3 ../ops/ci/goatbuilder-pr-tests.py --filter --packages "$TOOLS")
+            # --packages=: the value starts with "-" (--workspace, -p <a>).
+            f=$(python3 ../ops/ci/goatbuilder-pr-tests.py --filter --packages="$TOOLS")
             if [ -n "$f" ]; then
               skip=(-E "not ($f)")
               echo "goatbuilder-pr.yml runs its tests on this pull request: leaving them out (${skip[1]})"

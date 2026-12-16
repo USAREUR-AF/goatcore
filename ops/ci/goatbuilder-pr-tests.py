@@ -30,7 +30,7 @@ Usage:
                                                 job runs in full on this pull
                                                 request (pull_request checkout)
   goatbuilder-pr-tests.py --filter              the nextest filterset of the tests
-  goatbuilder-pr-tests.py --filter --packages "-p a -p b"
+  goatbuilder-pr-tests.py --filter --packages="-p a -p b"
                                                 only those packages' tests (ci.yml's
                                                 tools output; --workspace keeps all)
   goatbuilder-pr-tests.py --self-test

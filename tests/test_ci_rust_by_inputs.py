@@ -218,6 +218,20 @@ class RustByInputs(unittest.TestCase):
         o = self.run_classify(self.doc_not_listed, "pull_request")
         self.assertEqual((o["rust"], o["tools"]), ("none", "--workspace"))
 
+    def test_rust_test_passes_every_tools_value_to_the_filter(self):
+        """rust-test hands `tools` to goatbuilder-pr-tests.py --filter; a value that
+        starts with "-" must reach --packages as its argument."""
+        wf = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn('goatbuilder-pr-tests.py --filter --packages="$TOOLS"', wf)
+        script = ROOT / "ops/ci/goatbuilder-pr-tests.py"
+        for tools in ("--workspace", "none", "-p goat-cli", "-p goat-fun -p goatbuilder"):
+            with self.subTest(tools):
+                r = subprocess.run(["python3", str(script), "--filter", f"--packages={tools}"],
+                                   cwd=ROOT / "crates", capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                if tools in ("none", "-p goat-cli"):
+                    self.assertEqual(r.stdout.strip(), "")
+
     def test_every_member_is_in_the_closure(self):
         import tomllib
         members = tomllib.loads((ROOT / "crates/Cargo.toml").read_text())["workspace"]["members"]
