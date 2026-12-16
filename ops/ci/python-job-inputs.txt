@@ -136,6 +136,7 @@ ops/**/*compose*.yml.j2
 ops/README.md
 ops/__init__.py
 ops/admit-audit/**
+ops/advisory-watch/**
 ops/ansible/**
 ops/backup.sh
 ops/base-images/**

@@ -81,6 +81,7 @@
         owner: root
         group: root
         mode: "0600"
+      diff: false
       notify: restart advisory-watch timer
 
     - name: advisory-watch | service and timer
