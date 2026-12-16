@@ -162,6 +162,7 @@ most, the date of each person's latest login there, and that small row is replic
   (`ops/ansible/roles/ory-narrow-repset/defaults/main.yml:79`). `sessions` stays out of every replication
   set.
 - **Class:** 2. Each row has one writer, the site it names, so two sites never change the same row.
+- **Kept:** a deleted identity's rows stay at every site; the extract joins on `identities`, so they are never read. Removing them when an identity is deleted is not built ([#3708](https://github.com/USAREUR-AF/goatcore/issues/3708)).
 - **Reading it:** a person's last activity is the latest `seen_on` over all sites. ADR 1089's dormancy
   signal is `max(NetBird peer last_seen, Kratos last session)` with a threshold in days (default 14), so
   a date is precise enough.
