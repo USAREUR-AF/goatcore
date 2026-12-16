@@ -113,6 +113,23 @@
           - _goat_host_tmp_remount_options == ['nodev', 'nosuid', 'exec']
         fail_msg: "{{ _goat_host_tmp_remount_options }}"
 
+    # The same on a mount this role did not write, which an earlier run made
+    # noexec: the drop-in leaves noexec out, as the live remount does.
+    - name: /tmp, foreign mount with noexec taken out
+      vars:
+        _dir: /tmp
+        _goat_host_tmp_mnt: {rc: 0, stdout: "tmpfs rw,nosuid,nodev,size=1048576k,inode64,noexec"}
+        _goat_host_tmp_unit_file: {failed: true}
+      ansible.builtin.include_tasks: "{{ role_dir }}/tasks/options.yml"
+
+    - name: check the drop-in drops the flag taken out
+      ansible.builtin.assert:
+        that:
+          - _goat_host_tmp_is_mount | bool
+          - _goat_host_tmp_mount_options == ['rw', 'nosuid', 'nodev', 'size=1048576k', 'inode64']
+          - _goat_host_tmp_remount_options == ['nodev', 'nosuid', 'exec']
+        fail_msg: "{{ _goat_host_tmp_mount_options }}"
+
     # A unit at that path that this role did not write is someone else's mount.
     - name: /tmp, a mount unit this role did not write
       vars:
