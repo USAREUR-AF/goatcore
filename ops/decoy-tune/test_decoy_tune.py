@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for ops/decoy-tune/decoy_tune.py. Run: python3 -m pytest -q ops/decoy-tune"""
+import calendar
 import copy
 import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ import decoy_tune as dt  # noqa: E402
 
 LIMITS = {"turns": 50, "tokens": 1_000_000, "turn_tokens": 100_000, "wall_minutes": 60}
 PRICES = {"input_per_mtok": 3.0, "output_per_mtok": 15.0}
+CAP = {"monthly_usd": 1000, "meter": "/var/lib/decoy-tune/spend.jsonl", "alert": ["/usr/local/bin/decoy-alert"]}
 
 
 def base_cfg(**over):
@@ -22,6 +25,7 @@ def base_cfg(**over):
                      "limits": dict(LIMITS)},
         "providers": {"anthropic": {"key": {"env": "DT_TEST_KEY"}, "models": ["model-a"], "budget_usd": 100,
                                     "prices": dict(PRICES)}},
+        "cap": dict(CAP),
     }
     cfg.update(over)
     return cfg
@@ -210,6 +214,215 @@ def test_run_loop_refuses_before_any_call_when_out_of_budget():
     with pytest.raises(dt.Refused) as e:
         dt.run_loop(Boom(), lambda c: "", LIMITS, "anthropic", led)
     assert e.value.code == dt.E_PROVIDER
+
+
+# ---------------------------------------------------------------- the monthly cap
+
+
+@pytest.mark.parametrize("adapter", ["openai", "google", "openai-compatible"])
+def test_an_adapter_other_than_anthropic_or_replay_is_refused(adapter):
+    cfg = base_cfg()
+    cfg["providers"]["anthropic"]["adapter"] = adapter
+    assert adapter in refused(cfg, dt.E_PROVIDER)
+
+
+@pytest.mark.parametrize("field,value", [(None, None), ("monthly_usd", None), ("monthly_usd", 0),
+                                         ("monthly_usd", float("inf")), ("monthly_usd", True),
+                                         ("meter", None), ("meter", "spend.jsonl"), ("meter", ""),
+                                         ("alert", None), ("alert", []), ("alert", "/bin/alert"),
+                                         ("alert", ["/bin/alert", ""]), ("alert", ["/bin/al\0ert"])])
+def test_a_paid_provider_without_a_whole_monthly_cap_is_refused(field, value):
+    cfg = base_cfg()
+    if field is None:
+        del cfg["cap"]
+    elif value is None:
+        del cfg["cap"][field]
+    else:
+        cfg["cap"][field] = value
+    assert "cap" in refused(cfg, dt.E_PROVIDER)
+
+
+def test_budgets_that_together_pass_the_cap_are_refused():
+    cfg = base_cfg()
+    cfg["providers"]["anthropic"]["budget_usd"] = 600
+    cfg["providers"]["second"] = dict(cfg["providers"]["anthropic"], adapter="anthropic", budget_usd=500)
+    assert "monthly_usd" in refused(cfg, dt.E_PROVIDER)
+    cfg["providers"]["second"]["budget_usd"] = 400
+    dt.validate_config(copy.deepcopy(cfg))
+
+
+def test_a_replay_only_config_needs_no_cap():
+    cfg = base_cfg(providers={"replay": {"models": ["recorded"]}})
+    del cfg["cap"]
+    dt.validate_config(cfg)
+
+
+class Alerts:
+    def __init__(self, fail=False):
+        self.sent, self.fail = [], fail
+
+    def __call__(self, event):
+        if self.fail:
+            raise dt.Refused(dt.E_CAP, "alert command exited 1")
+        self.sent.append(event)
+
+
+def meter(tmp_path, alerts=None, now="2026-12-16T10:00:00Z"):
+    cap = dict(CAP, meter=str(tmp_path / "spend.jsonl"))
+    t = calendar.timegm(time.strptime(now, "%Y-%m-%dT%H:%M:%SZ"))
+    return dt.Meter(cap, clock=lambda: t, send=alerts or Alerts())
+
+
+def write_lines(tmp_path, *lines):
+    (tmp_path / "spend.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+
+
+def test_a_campaign_that_would_pass_the_cap_this_month_is_refused(tmp_path):
+    write_lines(tmp_path, {"month": "2026-11", "usd": 900.0, "provider": "anthropic"},
+                {"month": "2026-12", "usd": 850.0, "provider": "anthropic"})
+    m = meter(tmp_path)
+    assert m.spent() == pytest.approx(850.0)  # last month's spend is not this month's
+    with m:
+        m.admit(150)
+        with pytest.raises(dt.Refused) as e:
+            m.admit(150.01)
+    assert e.value.code == dt.E_CAP and "850" in str(e.value)
+
+
+def test_admit_campaign_counts_every_paid_budget_and_no_replay(tmp_path):
+    cfg = base_cfg()
+    cfg["providers"]["second"] = dict(cfg["providers"]["anthropic"], budget_usd=50)
+    cfg["providers"]["replay"] = {"models": ["recorded"]}
+    cfg = dt.validate_config(cfg)
+    write_lines(tmp_path, {"month": "2026-12", "usd": 851.0, "provider": "anthropic"})
+    m = meter(tmp_path)
+    with m:
+        with pytest.raises(dt.Refused) as e:
+            dt.admit_campaign(cfg, m)  # 851 + 100 + 50 > 1000
+        assert e.value.code == dt.E_CAP
+    write_lines(tmp_path, {"month": "2026-12", "usd": 850.0, "provider": "anthropic"})
+    with m:
+        dt.admit_campaign(cfg, m)
+
+
+def test_the_meter_alerts_once_at_half_and_once_at_eighty_percent(tmp_path):
+    alerts = Alerts()
+    m = meter(tmp_path, alerts)
+    with m:
+        m.charge("anthropic", 499.0)
+        assert alerts.sent == []
+        m.charge("anthropic", 1.0)
+        m.charge("anthropic", 10.0)
+        assert [a["fraction"] for a in alerts.sent] == [0.5]
+        m.charge("anthropic", 290.0)
+        m.charge("anthropic", 5.0)
+    with meter(tmp_path, alerts) as again:
+        again.charge("anthropic", 1.0)
+    assert [a["fraction"] for a in alerts.sent] == [0.5, 0.8]
+    a = alerts.sent[1]
+    assert a["month"] == "2026-12" and a["cap_usd"] == 1000 and a["spent_usd"] == pytest.approx(800.0)
+
+
+def test_the_alerts_start_again_in_a_new_month(tmp_path):
+    alerts = Alerts()
+    with meter(tmp_path, alerts) as m:
+        m.charge("anthropic", 600.0)
+    with meter(tmp_path, alerts, now="2027-01-02T00:00:00Z") as m:
+        assert m.spent() == 0
+        m.charge("anthropic", 500.0)
+    assert [(a["month"], a["fraction"]) for a in alerts.sent] == [("2026-12", 0.5), ("2027-01", 0.5)]
+
+
+def test_a_failed_alert_stops_the_campaign_and_is_sent_on_the_next_charge(tmp_path):
+    with meter(tmp_path, Alerts(fail=True)) as m:
+        with pytest.raises(dt.Refused) as e:
+            m.charge("anthropic", 600.0)
+    assert e.value.code == dt.E_CAP
+    alerts = Alerts()
+    with meter(tmp_path, alerts) as m:
+        assert m.spent() == pytest.approx(600.0)  # the spend was recorded before the alert
+        m.admit(0)
+    assert [a["fraction"] for a in alerts.sent] == [0.5]
+
+
+def test_one_campaign_at_a_time_holds_the_meter(tmp_path):
+    with meter(tmp_path):
+        with pytest.raises(dt.Refused) as e:
+            with meter(tmp_path):
+                pass
+    assert e.value.code == dt.E_CAP
+    with meter(tmp_path):
+        pass
+
+
+@pytest.mark.parametrize("line", ["not json", "[]", '{"month": "2026-12"}', '{"month": "2026-12", "usd": "5"}',
+                                  '{"month": "2026-12", "usd": -1}', '{"month": "2026-12", "usd": NaN}',
+                                  '{"usd": 5}', '{"month": "2026-12", "alert": 0.3}'])
+def test_a_meter_line_it_cannot_read_stops_the_campaign(tmp_path, line):
+    (tmp_path / "spend.jsonl").write_text(line + "\n", encoding="utf-8")
+    with pytest.raises(dt.Refused) as e:
+        meter(tmp_path).spent()
+    assert e.value.code == dt.E_CAP and "line 1" in str(e.value)
+
+
+def test_a_meter_charge_is_on_disk_before_the_alert(tmp_path):
+    seen = []
+
+    def send(event):
+        seen.append((tmp_path / "spend.jsonl").read_text(encoding="utf-8"))
+
+    with meter(tmp_path, send) as m:
+        m.charge("anthropic", 500.0)
+    assert '"usd": 500.0' in seen[0]
+
+
+def test_the_alert_command_gets_the_event_on_stdin(tmp_path):
+    out = tmp_path / "got.json"
+    script = tmp_path / "alert.sh"
+    script.write_text(f"#!/bin/sh\ncat > {out}\n", encoding="utf-8")
+    script.chmod(0o755)
+    dt.send_alert([str(script)], {"fraction": 0.5, "month": "2026-12", "spent_usd": 500.0, "cap_usd": 1000})
+    assert json.loads(out.read_text(encoding="utf-8"))["fraction"] == 0.5
+    script.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    with pytest.raises(dt.Refused) as e:
+        dt.send_alert([str(script)], {"fraction": 0.8})
+    assert e.value.code == dt.E_CAP and "3" in str(e.value)
+    with pytest.raises(dt.Refused) as e:
+        dt.send_alert([str(tmp_path / "missing")], {"fraction": 0.8})
+    assert e.value.code == dt.E_CAP
+
+
+def test_a_paid_call_goes_on_the_meter(tmp_path):
+    cfg = dt.validate_config(base_cfg())
+    m = meter(tmp_path)
+    with m:
+        led = dt.Ledger(cfg, meter=m)
+        dt.run_loop(dt.ReplayAdapter(recorded_run()), lambda c: "", LIMITS, "anthropic", led)
+    assert m.spent() == pytest.approx(led.spent["anthropic"]) and m.spent() > 0
+
+
+def test_run_loop_makes_no_paid_call_without_the_meter():
+    cfg = dt.validate_config(base_cfg())
+
+    class Boom:
+        def count_input(self, turns):
+            raise AssertionError("no provider call may happen")
+
+    with pytest.raises(dt.Refused) as e:
+        dt.run_loop(Boom(), lambda c: "", LIMITS, "anthropic", dt.Ledger(cfg))
+    assert e.value.code == dt.E_CAP
+
+
+def test_run_loop_makes_no_paid_call_when_the_meter_is_not_held(tmp_path):
+    cfg = dt.validate_config(base_cfg())
+
+    class Boom:
+        def count_input(self, turns):
+            raise AssertionError("no provider call may happen")
+
+    with pytest.raises(dt.Refused) as e:
+        dt.run_loop(Boom(), lambda c: "", LIMITS, "anthropic", dt.Ledger(cfg, meter=meter(tmp_path)))
+    assert e.value.code == dt.E_CAP
 
 
 # ---------------------------------------------------------------- the loop and the route-out proof
