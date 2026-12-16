@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed — implementation built locally; deployment verification separate |
+| Status | Accepted (2026-12-16), decided by the maintainer. Implementation built; deployment verification separate |
 | Date | 2026-12-02 |
 | Repo scope | goat core |
 | Supersedes | — |
