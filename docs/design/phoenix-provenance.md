@@ -133,7 +133,7 @@ which machines belong to which site.
 where the person logged in, so the hub sees only logins at the hub. Each site records, once a day at
 most, the date of each person's latest login there, and that small row is replicated.
 
-**Status.** Built, as below, with two differences from the first design. The trigger is created disabled, and `ory-narrow-repset` turns it on with `goat_identity_seen_start()` (which also seeds the rows, in the same transaction) once every peer's `kratos` database has the table: a site that applies a replicated row for a table it lacks stops its subscription, as for `goat_peer_provenance` (§3). And the extract reads no `sessions` (phoenix-site-extract.md §3): on a goatnet of one site, which has no Spock and no table, `last_active` is unrecorded.
+**Status.** Built, as below, with two differences from the first design. The trigger is created disabled, and `ory-narrow-repset` turns it on with `goat_identity_seen_start()` (which also seeds the rows, in the same transaction) once every peer's `kratos` database has the table and subscribes to this site, and this site holds no more Spock slots in `kratos` than the peers it checked, so a run narrowed to fewer peers (a join's founder pass, a peer that did not answer) does not start it while an unchecked site subscribes here: a site that applies a replicated row for a table it lacks stops its subscription, as for `goat_peer_provenance` (§3). And the extract reads no `sessions` (phoenix-site-extract.md §3): on a goatnet of one site, which has no Spock and no table, `last_active` is unrecorded.
 
 **Detail.**
 
