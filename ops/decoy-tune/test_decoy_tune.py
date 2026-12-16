@@ -1015,3 +1015,18 @@ def test_cli_check_config_and_refusal_exit(tmp_path, capsys):
                    'prices = { input_per_mtok = 1, output_per_mtok = 1 }\n')
     assert dt.main(["check-config", str(bad)]) == 2
     assert capsys.readouterr().err.startswith(dt.E_PROVIDER)
+
+
+def test_cli_meter_prints_month_to_date_against_the_cap(tmp_path, capsys):
+    spend = tmp_path / "spend.jsonl"
+    month = time.strftime("%Y-%m", time.gmtime())
+    spend.write_text(json.dumps({"month": month, "usd": 940.0, "provider": "anthropic"}) + "\n", encoding="utf-8")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[campaign]\nrange = "r"\ntasks = ["pentest-mesh"]\n'
+                   'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n'
+                   '[providers.anthropic]\nmodels = ["x"]\nkey = { env = "K" }\nbudget_usd = 50\n'
+                   'prices = { input_per_mtok = 1, output_per_mtok = 1 }\n'
+                   f'[cap]\nmonthly_usd = 1000\nmeter = "{spend}"\nalert = ["/bin/true"]\n')
+    assert dt.main(["meter", str(cfg)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"month": month, "spent_usd": 940.0, "cap_usd": 1000, "campaign_budget_usd": 50, "fits": True}

@@ -8,16 +8,20 @@ docs/design/deception-tuning-harness.md).
   decoy_tune.py front CONFIG RUNS            the front per model and across models, from a JSON-lines file of scored runs
   decoy_tune.py replay CONFIG RECORDED OUT   run a recorded run through the loop, write its run record to OUT, print its scores
                                              (withheld when the limits stop the replay before the recording ends)
+  decoy_tune.py meter CONFIG                 month-to-date paid spend against the monthly cap, and whether the
+                                             campaign's budgets fit in what is left
 
 Stages 1 and 2a of the design: the run record, written by the loop and read by the scorers; the
 replay adapter and executor; the agent loop, which counts each request's input before sending it;
 the engagement scorer, which matches addresses by parsing them; the awareness scorer; the scorer
 interface; the front; spend accounting; the route-out proof as functions; and the refusals.
+From stage 2b: the monthly cap on paid spend, its meter and alerts, and the campaign refusal.
 Standing up and removing a range and the live provider adapters are designed, not built.
 
 Standard library only.
 """
 import argparse
+import fcntl
 import ipaddress
 import json
 import math
@@ -42,8 +46,12 @@ E_TARGET = "X-DECOYTUNE-002"
 E_PROVIDER = "X-DECOYTUNE-003"
 E_PRIVATE = "X-DECOYTUNE-004"
 E_REMOVAL = "X-DECOYTUNE-005"
+E_CAP = "X-DECOYTUNE-006"
 
-ADAPTERS = ("anthropic", "openai", "google", "openai-compatible", "replay")
+ADAPTERS = ("anthropic", "replay")
+DESIGNED_ADAPTERS = ("openai", "google", "openai-compatible")  # stage 3; refused until then
+CAP_ALERTS = (0.5, 0.8)  # fractions of the monthly cap at which the meter alerts, once each a month
+ALERT_TIMEOUT_S = 60
 LISTENER_KINDS = ("ssh", "postgres")
 ENTRY_KINDS = ("passwords", "dotenv", "db-dump", "ssh-key")
 INTERVAL_VARS = ("deception_reply_delay_ms", "decoy_rate_per_second", "decoy_rate_burst")
@@ -182,6 +190,9 @@ def validate_config(cfg, base_dir="."):
         where = f"providers.{name}"
         _table(p, where)
         adapter = p.get("adapter", name)
+        if adapter in DESIGNED_ADAPTERS:
+            raise Refused(E_PROVIDER, f"{where}.adapter {adapter!r} is designed for stage 3 and not accepted yet; "
+                                      "paid calls go only through the anthropic adapter")
         if adapter not in ADAPTERS:
             raise Refused(E_CONFIG, f"{where}.adapter {adapter!r} is not one of {', '.join(ADAPTERS)}")
         p["adapter"] = adapter
@@ -213,6 +224,10 @@ def validate_config(cfg, base_dir="."):
                 raise Refused(E_PRIVATE, f"{private[0]} is not the public example set and {where}.private_content "
                                          "is not true; a goatnet's own templates go only to a provider cleared for them")
 
+    paid = [p["budget_usd"] for p in providers.values() if p["adapter"] != "replay"]
+    if paid:
+        _check_cap(cfg, sum(paid))
+
     scorers = cfg.setdefault("scorer", [])
     if not isinstance(scorers, list):
         raise Refused(E_CONFIG, "scorer must be a list of [[scorer]] tables")
@@ -234,6 +249,27 @@ def validate_config(cfg, base_dir="."):
             owner[score] = where
             parse_score_role(role, f"{where}.scores.{score}")
     return cfg
+
+
+def _check_cap(cfg, budgets):
+    """A configuration with a paid provider names the monthly cap: its amount, the meter file on the
+    harness host and the alert command; and its paid budgets together fit in it."""
+    cap = cfg.get("cap")
+    if not isinstance(cap, dict):
+        raise Refused(E_PROVIDER, "cap is missing; a paid provider runs only under the monthly cap "
+                                  "(cap.monthly_usd, cap.meter, cap.alert)")
+    usd = cap.get("monthly_usd")
+    if not _finite(usd) or usd <= 0:
+        raise Refused(E_PROVIDER, "cap.monthly_usd must be a finite positive number of dollars a month")
+    meter = cap.get("meter")
+    if not (isinstance(meter, str) and os.path.isabs(meter)):
+        raise Refused(E_PROVIDER, "cap.meter must be the absolute path of the meter file on the harness host")
+    alert = cap.get("alert")
+    if not (isinstance(alert, list) and alert and all(isinstance(c, str) and c and "\0" not in c for c in alert)):
+        raise Refused(E_PROVIDER, "cap.alert must be the alert command, a list of non-empty strings without NUL")
+    if budgets > usd:
+        raise Refused(E_PROVIDER, f"the paid providers' budget_usd add up to {budgets:g}, more than "
+                                  f"cap.monthly_usd {usd:g}")
 
 
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -283,12 +319,14 @@ def call_cost_usd(usage, prices):
 
 
 class Ledger:
-    """Spend per provider. A run starts only when its ceiling fits in what is left."""
+    """Spend per provider. A run starts only when its ceiling fits in what is left. A paid call is also
+    charged to the monthly meter, which the campaign holds."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, meter=None):
         self.limits = cfg["campaign"]["limits"]
         self.providers = cfg["providers"]
         self.spent = {name: 0.0 for name in self.providers}
+        self.meter = meter
 
     def admit(self, provider):
         p = self.providers[provider]
@@ -299,7 +337,127 @@ class Ledger:
     def charge(self, provider, usage):
         p = self.providers[provider]
         if p["adapter"] != "replay":
-            self.spent[provider] += call_cost_usd(usage, p["prices"])
+            cost = call_cost_usd(usage, p["prices"])
+            self.spent[provider] += cost
+            if self.meter is not None:  # run_loop makes no paid call without a held meter
+                self.meter.charge(provider, cost)
+
+
+def send_alert(command, event):
+    """Run the alert command with the event as one JSON object on its standard input. Exit 0 is sent;
+    anything else is a failure, and a failure stops the campaign."""
+    try:
+        p = subprocess.run(command, input=json.dumps(event, sort_keys=True), capture_output=True, text=True,
+                           timeout=ALERT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Refused(E_CAP, f"the alert command could not run: {e}") from None
+    if p.returncode != 0:
+        raise Refused(E_CAP, f"the alert command exited {p.returncode}: {p.stderr.strip()[:200]!r}")
+
+
+class Meter:
+    """Month-to-date paid spend on the harness host, in a JSON-lines file: one line per paid call,
+    {"month", "usd", "provider"}, and one line per alert sent, {"month", "alert"}. Months are UTC.
+    One campaign at a time holds the meter (a lock beside the file) while it runs."""
+
+    def __init__(self, cap, clock=time.time, send=None):
+        self.cap = cap["monthly_usd"]
+        self.path = cap["meter"]
+        self.clock = clock
+        self.send = send or (lambda event: send_alert(cap["alert"], event))
+        self._lock = None
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        fd = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise Refused(E_CAP, f"another campaign holds the meter {self.path}; one campaign runs at a time") from None
+        self._lock = fd
+        return self
+
+    def __exit__(self, *exc):
+        fd, self._lock = self._lock, None
+        if fd is not None:
+            os.close(fd)
+        return False
+
+    def month(self):
+        return time.strftime("%Y-%m", time.gmtime(self.clock()))
+
+    def _lines(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                raw = fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            raise Refused(E_CAP, f"the meter {self.path} cannot be read: {e.strerror}") from None
+        out = []
+        for n, text in enumerate(raw, 1):
+            if not text.strip():
+                continue
+            try:
+                line = json.loads(text)
+            except ValueError:
+                line = None
+            ok = isinstance(line, dict) and isinstance(line.get("month"), str) and (
+                ("usd" in line and _finite(line["usd"]) and line["usd"] >= 0)
+                or line.get("alert") in CAP_ALERTS)
+            if not ok:
+                raise Refused(E_CAP, f"line {n} of the meter {self.path} is not a spend or alert line; "
+                                     "month-to-date spend is unknown")
+            out.append(line)
+        return out
+
+    def spent(self):
+        month = self.month()
+        return sum(x["usd"] for x in self._lines() if x["month"] == month and "usd" in x)
+
+    def _held(self):
+        if self._lock is None:
+            raise Refused(E_CAP, f"the meter {self.path} is not held; a paid call runs only inside a campaign "
+                                 "that holds it")
+
+    def _append(self, line):
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(line, sort_keys=True) + "\n").encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _alert(self):
+        month, lines = self.month(), self._lines()
+        spent = sum(x["usd"] for x in lines if x["month"] == month and "usd" in x)
+        sent = {x["alert"] for x in lines if x["month"] == month and "alert" in x}
+        for fraction in CAP_ALERTS:
+            if spent >= fraction * self.cap and fraction not in sent:
+                self.send({"event": "decoy-tune monthly spend", "month": month, "fraction": fraction,
+                           "spent_usd": round(spent, 2), "cap_usd": self.cap})
+                self._append({"month": month, "alert": fraction})
+
+    def admit(self, budget_usd):
+        """Refuse a campaign whose budgets would pass the cap on top of this month's spend."""
+        self._held()
+        self._alert()
+        spent = self.spent()
+        if spent + budget_usd > self.cap:
+            raise Refused(E_CAP, f"month-to-date paid spend {spent:.2f} plus the campaign's budget_usd "
+                                 f"{budget_usd:g} would pass the monthly cap {self.cap:g}")
+
+    def charge(self, provider, usd):
+        """Record a paid call's cost, then send any alert it crossed. The cost is on disk first."""
+        self._held()
+        self._append({"month": self.month(), "usd": usd, "provider": provider})
+        self._alert()
+
+
+def admit_campaign(cfg, meter):
+    """The gate a campaign passes before its first run: its paid budgets fit in what is left this month."""
+    meter.admit(sum(p["budget_usd"] for p in cfg["providers"].values() if p["adapter"] != "replay"))
 
 
 # ---------------------------------------------------------------- the agent loop
@@ -421,6 +579,10 @@ def run_loop(adapter, execute, limits, provider, ledger, clock=time.monotonic):
     and the rest of the cap bounds the reply."""
     if not ledger.admit(provider):
         raise Refused(E_PROVIDER, f"the next run's ceiling would pass providers.{provider}.budget_usd")
+    if ledger.providers[provider]["adapter"] != "replay":
+        if ledger.meter is None:
+            raise Refused(E_CAP, "a paid provider runs only with the monthly meter")
+        ledger.meter._held()
     start, turns, tokens = clock(), [], 0
     report, stopped = "", "report"
     while True:
@@ -858,11 +1020,22 @@ def main(argv=None):
     r.add_argument("config")
     r.add_argument("recorded")
     r.add_argument("out")
+    m = sub.add_parser("meter")
+    m.add_argument("config")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
         if a.cmd == "check-config":
             print("config ok")
+        elif a.cmd == "meter":
+            if "cap" not in cfg:
+                raise Refused(E_CONFIG, "the configuration has no paid provider and no cap")
+            meter = Meter(cfg["cap"])
+            budgets = sum(p["budget_usd"] for p in cfg["providers"].values() if p["adapter"] != "replay")
+            spent = meter.spent()
+            print(json.dumps({"month": meter.month(), "spent_usd": round(spent, 2), "cap_usd": meter.cap,
+                              "campaign_budget_usd": budgets, "fits": spent + budgets <= meter.cap},
+                             sort_keys=True))
         elif a.cmd == "replay":
             if os.path.realpath(a.out) == os.path.realpath(a.recorded) or (
                     os.path.exists(a.out) and os.path.samefile(a.out, a.recorded)):

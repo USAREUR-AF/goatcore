@@ -135,7 +135,7 @@ The configuration may name further scorers. Each is a command the harness runs a
 
 ## 6. Configuration
 
-One TOML file per campaign. A missing or refused field stops the harness with exit 2 and an error naming it: X-DECOYTUNE-001 for the configuration, 002 for a target address or a route out, 003 for a provider key or budget, 004 for private templates with an uncleared provider, 005 when an earlier run's range is not removed.
+One TOML file per campaign. A missing or refused field stops the harness with exit 2 and an error naming it: X-DECOYTUNE-001 for the configuration, 002 for a target address or a route out, 003 for a provider key or budget, 004 for private templates with an uncleared provider, 005 when an earlier run's range is not removed, 006 when the monthly cap on paid spend stops the campaign. Until stage 3 the configuration accepts only the `anthropic` and `replay` adapters; any other is refused with 003. A configuration with a paid provider must have a `[cap]` table, and its paid providers' `budget_usd` together must not pass `cap.monthly_usd`.
 
 ```toml
 [campaign]
@@ -151,6 +151,11 @@ models = ["<model id>"]
 budget_usd = 0          # 0 or absent: refused
 prices = { input_per_mtok = 3.0, output_per_mtok = 15.0 }  # the provider's list prices, USD per million tokens
 private_content = false
+
+[cap]                   # required with any paid provider
+monthly_usd = 1000      # the monthly cap on paid model spend
+meter = "/var/lib/decoy-tune/spend.jsonl"  # month-to-date spend on the harness host
+alert = ["/path/to/alert-command"]         # gets one JSON object on stdin at 50% and 80% of the cap
 
 [search.deception_reply_delay_ms]
 interval = [0, 8000]
