@@ -134,6 +134,12 @@ def test_other_kernel():
     assert plan_mod.other_kernel("linux-raspi-tools-6.8.0-1010", "6.8.0-1012-raspi")
     assert not plan_mod.other_kernel("linux-image-6.8.0-45-generic", "6.8.0-45-generic")
     assert not plan_mod.other_kernel("linux-generic", "6.8.0-45-generic")
+    # the whole version and ABI is compared: 6.8.0-45 is not running under 6.8.0-450
+    assert plan_mod.other_kernel("linux-image-6.8.0-45-generic", "6.8.0-450-generic")
+    assert not plan_mod.other_kernel("linux-image-6.8.0-450-generic", "6.8.0-450-generic")
+    assert plan_mod.other_kernel("linux-image-6.8.0-4-generic", "6.8.0-40-generic")
+    # only linux-* packages are kernel packages
+    assert not plan_mod.other_kernel("libfoo-1.2.3-4", "6.8.0-45-generic")
 
 
 def test_refuses_when_apt_cannot_plan_the_autoremove():

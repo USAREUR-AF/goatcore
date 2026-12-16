@@ -39,8 +39,9 @@ import re
 import subprocess
 import sys
 
-# A kernel version in a package name: linux-image-6.8.0-40-generic, linux-raspi-tools-6.8.0-1010.
-KVER = re.compile(r"\d+\.\d+\.\d+-\d+")
+# A kernel version and ABI, whole: 6.8.0-40 in linux-image-6.8.0-40-generic and in
+# linux-raspi-tools-6.8.0-40, never 6.8.0-4 of 6.8.0-40.
+KVER = re.compile(r"(?<![\d.])\d+\.\d+\.\d+-\d+(?!\d)")
 ENV = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
 
 
@@ -96,9 +97,11 @@ def pinned_packages(path):
 
 
 def other_kernel(name, running):
-    """True for a package of a kernel version other than the running one."""
-    m = KVER.search(name)
-    return bool(m) and m.group(0) not in running
+    """True for a linux-* package of a kernel version other than the running one."""
+    if not name.startswith("linux-"):
+        return False
+    m, r = KVER.search(name), KVER.search(running)
+    return bool(m) and (r is None or m.group(0) != r.group(0))
 
 
 def plan(spec, installed, manual, simulate, pinned=frozenset(), running=""):
