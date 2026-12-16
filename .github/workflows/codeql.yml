@@ -63,6 +63,15 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ github.token }}
+          # The blobless checkout keeps no credentials; the blobs this step reads
+          # from other revisions are fetched on demand. Git reads the token
+          # through gh for those fetches; nothing is written to the git config.
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: "!gh auth git-credential"
         run: |
           set -euo pipefail
           # Every tracked Go module, as the directory holding its go.mod.
