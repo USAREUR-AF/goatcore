@@ -7,12 +7,14 @@
 .cargo/config.toml
 .config/nextest.toml
 .github/dependabot.yml
+.github/workflows/_image-build.yml
 .github/workflows/_release-binary.yml
 .github/workflows/ci.yml
 .github/workflows/goat-relay-image.yml
 .github/workflows/goat-relay.yml
 .github/workflows/goatbuilder-pr.yml
 .github/workflows/goatbuilder-release.yml
+.github/workflows/ory-fips-image.yml
 .rustfmt.toml
 Cargo.lock
 Cargo.toml
@@ -95,6 +97,7 @@ docs/design/pqc-kill-switch.md
 docs/design/release-candidate-validation.md
 docs/design/release-graduation.md
 docs/design/rpi-ubuntu-2604-steps.md
+docs/design/sbom-and-provenance.md
 docs/design/simple-boundary-node.md
 docs/design/site-bundle.md
 docs/design/ssh-key-self-service.md
@@ -128,6 +131,7 @@ ops/bootstrap/hardware-classes.yaml
 ops/bootstrap/machine-names.yaml
 ops/ci/changed-paths.py
 ops/ci/check-assay-probe-identity.py
+ops/ci/check-built-vs-pinned.py
 ops/ci/check-i18n-embed-fl-floor.sh
 ops/ci/check-membership-reconcile.py
 ops/ci/check-mesh-reach-overgrant.sh

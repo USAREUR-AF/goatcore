@@ -70,12 +70,14 @@ jobs:
             .claude/**
             .github/actions/apt-failover/**
             .github/dependabot.yml
+            .github/workflows/_image-build.yml
             .github/workflows/_release-binary.yml
             .github/workflows/goat-id-console-image.yml
             .github/workflows/goat-relay-image.yml
             .github/workflows/goat-relay.yml
             .github/workflows/goatbuilder-pr.yml
             .github/workflows/goatbuilder-release.yml
+            .github/workflows/ory-fips-image.yml
             .gitignore
             CLAUDE.md
             Cargo.toml
@@ -109,6 +111,7 @@ jobs:
             ops/ci/*/*.md
             ops/ci/changed-paths.py
             ops/ci/check-assay-probe-identity.py
+            ops/ci/check-built-vs-pinned.py
             ops/ci/check-error-catalog.py
             ops/ci/check-goatbuilder-compat.sh
             ops/ci/check-goatbuilder-portable.py

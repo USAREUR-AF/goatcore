@@ -168,7 +168,7 @@ scan needs.
 |---|---|---|
 | `goatbuilder update`, `goatbuilder update verify-release` | for each asset it installs or verifies: a provenance attestation and an SBOM attestation, signed under the same identity checks as the `SHA256SUMS` signature (gate row E4 checks 1–6), whose subject is the asset's SHA-256 | designed (PR-D) |
 | goat-get serving deploy (gate row E4) | the same, by running `goatbuilder update verify-release` (`ops/ansible/roles/goat-get/tasks/goatbuilder.yml`) | designed (PR-D) |
-| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | `deploy` and `preflight` built; a deviation value is refused until its `source_commit` is recorded; `verify` designed |
+| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for every index digest the deployment runs (the pin's `fleet` value and each goatnet's deviation value alike), signed under the image identity below, before any host is touched | `deploy` and `preflight` built, reading attestations from GitHub's API only. A deviation value is held to the `source_commit` recorded beside it (ADR 1318 decision 7, section 6); no pin tool writes that field yet (designed: `goatbuilder pins` `edit_set_deviation` and `ops/scripts/rc.sh` `set_deviation`), so a deviation of an attested image is refused until one does. Reading an image's attestations from ADR 1317's offline bundle is designed, not built; a deploy with no route to GitHub is refused (GB-680). `verify` designed |
 
 The verifier is the attestation reader goatbuilder already uses for `release` components
 (`crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`; `goatbuilder-build-targets.md`
@@ -182,7 +182,8 @@ read from GitHub's attestation API by digest (for an image: `crates/goatbuilder/
 `ops/errors/catalog.d/`, naming the artifact, its digest and which attestation failed.
 
 Verification without network access to GitHub reads the same attestations from ADR 1317's offline
-bundle.
+bundle: built for release assets; designed, not built, for images, which until then are refused
+(GB-680) where GitHub cannot be reached.
 
 **Which identity.** Every certificate names GitHub Actions as issuer and a repository in
 `RELEASE_SIGNERS` as source repository. A release asset's attestations must also name the release tag
@@ -283,7 +284,9 @@ fixes it. The overlay's own workflow runs this once its goatcore ref includes PR
 
 **Deviation values.** A goatnet's deviation value that pins an image of a row with an `image_workflow`
 carries its own `source_commit` beside its `value` (ADR 1318 decision 7), and the check holds it to the
-row's rules. Designed: the check reads deviations in its own follow-up change after PR-C3b.
+row's rules. Designed: the check reads deviations in its own follow-up change after PR-C3b, and the
+pin tools that set a deviation write its `source_commit`. `goatbuilder deploy` and `preflight` already
+read it (built), so a deviation of an attested image deploys once it is recorded.
 
 **A newer build that is not pinned.** `ops/ci/check-built-vs-pinned.py` runs every hour from
 `.github/workflows/built-vs-pinned.yml` (built). For each row whose image this repository builds and
