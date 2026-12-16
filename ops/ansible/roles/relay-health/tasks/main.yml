@@ -1351,14 +1351,44 @@
   until: relay_health_oauth2_proxy_svid_current.rc == 0
   when: relay_health_oauth2_proxy_listener_mtls | bool
 
+# A gate in restart backoff reports Running=true between restarts (a key it
+# cannot load stops it before 4443 binds), so the status word must be
+# "running" and the restart count must hold still across a settle window, as
+# in oauth2-proxy-surface.
 - name: relay-health | the gate is running with its mutual-TLS listener
   ansible.builtin.command:
-    argv: [docker, inspect, -f, "{{ '{{' }}.State.Running{{ '}}' }}", oauth2-proxy-relay-health]
+    argv: [docker, inspect, -f, "{{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }}", oauth2-proxy-relay-health]
   register: relay_health_oauth2_proxy_mtls_running
   changed_when: false
   retries: 10
   delay: 3
-  until: relay_health_oauth2_proxy_mtls_running.stdout | default('') == 'true'
+  until: (relay_health_oauth2_proxy_mtls_running.stdout | default('')).split(' ') | first == 'running'
+  when: relay_health_oauth2_proxy_listener_mtls | bool
+
+- name: relay-health | let the gate settle before believing it
+  ansible.builtin.pause:
+    seconds: 15
+  when: relay_health_oauth2_proxy_listener_mtls | bool
+
+- name: relay-health | the gate's status and restart count after the settle window
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }}", oauth2-proxy-relay-health]
+  register: relay_health_oauth2_proxy_mtls_settled
+  changed_when: false
+  when: relay_health_oauth2_proxy_listener_mtls | bool
+
+- name: relay-health | the gate must not be restarting
+  ansible.builtin.assert:
+    that:
+      - relay_health_oauth2_proxy_mtls_settled.stdout | trim == relay_health_oauth2_proxy_mtls_running.stdout | trim
+    fail_msg: >-
+      oauth2-proxy-relay-health went from
+      "{{ relay_health_oauth2_proxy_mtls_running.stdout | trim }}" to
+      "{{ relay_health_oauth2_proxy_mtls_settled.stdout | trim }}" (status,
+      restart count) during a 15 s settle window, so its mutual-TLS listener is
+      not serving; the ledger row is not promoted. Read `docker logs
+      oauth2-proxy-relay-health`; a key that does not match svid.pem stops it
+      before 4443 binds.
   when: relay_health_oauth2_proxy_listener_mtls | bool
 
 - name: relay-health | wait for the standalone dashboard on its host port
