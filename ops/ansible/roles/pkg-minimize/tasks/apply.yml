@@ -49,7 +49,7 @@
     mode: "0640"
   become: true
 
-- name: pkg-minimize | mark every package that stays manually installed
+- name: pkg-minimize | mark the packages the purge orphans manually installed
   ansible.builtin.command:
     argv: "{{ ['apt-mark', 'manual'] + _pm_plan.decision.mark_manual }}"
   become: true

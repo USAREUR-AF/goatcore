@@ -5,7 +5,8 @@
 #
 # The simulate phase reads the host and writes nothing to it: the plan script runs as
 # the connecting user (no become) from the command line, and calls only dpkg-query,
-# apt-mark showmanual and apt-get -s, and reads the role's pin file.
+# apt-mark showmanual and apt-get -s (the purge, the purge with --auto-remove, and
+# autoremove), and reads the role's pin file.
 
 - name: pkg-minimize | the phase is simulate or apply
   ansible.builtin.assert:
@@ -80,7 +81,7 @@
     msg:
       - "host: {{ _pm_plan.host.os }}, kernel {{ _pm_plan.host.kernel }}, {{ _pm_plan.host.installed_count }} packages"
       - "purge ({{ _pm_plan.decision.purge | length }}): {{ _pm_plan.decision.purge | map(attribute='package') | join(', ') or 'nothing' }}"
-      - "mark manually installed: {{ _pm_plan.decision.mark_manual | length }} packages (every one not purged; listed in the report)"
+      - "mark manually installed (the purge orphans them): {{ _pm_plan.decision.mark_manual | join(', ') or 'nothing' }}"
       - "pinned never to install: {{ _pm_plan.decision.pin_never_install | join(', ') or 'nothing' }}"
       - "pins dropped, now on the keep list: {{ _pm_plan.decision.unpin | join(', ') or 'none' }}"
       - "refusals: {{ _pm_plan.refusals | join(' | ') or 'none' }}"

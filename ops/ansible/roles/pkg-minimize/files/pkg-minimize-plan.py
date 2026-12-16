@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """pkg-minimize-plan.py — what package removal would do on this host, and whether it may.
 
-Runs on the host, reads only: dpkg-query, apt-mark showmanual, the role's pin file and
+Runs on the host, reads only: dpkg-query, apt-mark showmanual, the role's pin file,
 `apt-get -s purge --no-auto-remove` (the exact command the apply phase runs,
-simulated). It writes nothing and takes no apt lock.
+simulated), the same purge with --auto-remove, and `apt-get -s autoremove`. It writes
+nothing and takes no apt lock.
 
 Input (JSON on stdin):
   keep        [pattern, ...]   always-kept + diagnostic + role-installed + host extras
@@ -13,8 +14,10 @@ Patterns are shell globs on the package name without its architecture.
 
 Output (JSON on stdout): the host's state, the decision and its sha256. The decision
 is what a person reviews and approves: the packages purged (with versions), the
-packages marked manually installed (every installed package not purged, so no later
-`apt autoremove` takes what the purged packages pulled in), the packages pinned
+packages marked manually installed (those the purge orphans: what the purge with
+--auto-remove takes beyond the purge itself, less what `apt-get autoremove` takes
+already, plus every keep-list package autoremove would take; never a package of a
+kernel other than the running one, so old kernels stay removable), the packages pinned
 (earlier purges and this one) and the earlier pins dropped because the package is now
 on the keep list (`unpin`, so a role can install it again). The hash covers
 only the decision, so the same host in the same state gives the same hash, and any
@@ -25,16 +28,19 @@ Refusals (exit 1, still printing the report):
   - the purge would take a package not named in a purge group;
   - the purge would take a package on the keep list;
   - the purge would install or upgrade anything;
-  - apt-get cannot plan the purge.
+  - apt-get cannot plan the purge, or its autoremove.
 """
 import fnmatch
 import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 
+# A kernel version in a package name: linux-image-6.8.0-40-generic, linux-raspi-tools-6.8.0-1010.
+KVER = re.compile(r"\d+\.\d+\.\d+-\d+")
 ENV = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
 
 
@@ -89,7 +95,13 @@ def pinned_packages(path):
     return names
 
 
-def plan(spec, installed, manual, simulate, pinned=frozenset()):
+def other_kernel(name, running):
+    """True for a package of a kernel version other than the running one."""
+    m = KVER.search(name)
+    return bool(m) and m.group(0) not in running
+
+
+def plan(spec, installed, manual, simulate, pinned=frozenset(), running=""):
     keep_pat = spec.get("keep", [])
     groups = spec.get("candidates", {})
     refusals = []
@@ -106,6 +118,7 @@ def plan(spec, installed, manual, simulate, pinned=frozenset()):
         named = {f: p for f, p in named.items() if p["name"] not in both}
 
     taken, installs, sim_error = set(), set(), ""
+    orphaned, before = set(), set()
     if named:
         r = simulate(sorted(named))
         if r.returncode != 0:
@@ -113,6 +126,25 @@ def plan(spec, installed, manual, simulate, pinned=frozenset()):
             refusals.append(f"apt-get cannot plan the purge: {sim_error}")
         else:
             taken, installs = parse_simulation(r.stdout)
+            ra = simulate(sorted(named), "purge-auto")
+            rb = simulate([], "autoremove")
+            if ra.returncode != 0 or rb.returncode != 0:
+                bad = ra if ra.returncode != 0 else rb
+                sim_error = (bad.stderr or bad.stdout).strip()
+                refusals.append(f"apt-get cannot plan the autoremove: {sim_error}")
+            else:
+                with_auto, _ = parse_simulation(ra.stdout)
+                before, _ = parse_simulation(rb.stdout)
+                orphaned = with_auto - taken - before
+    if not named:
+        rb = simulate([], "autoremove")
+        if rb.returncode != 0:
+            sim_error = (rb.stderr or rb.stdout).strip()
+            refusals.append(f"apt-get cannot plan the autoremove: {sim_error}")
+        else:
+            before, _ = parse_simulation(rb.stdout)
+    # After the purge, autoremove would take what it takes now plus what the purge orphans.
+    keep_autoremoved = {n for n in (before | orphaned) if n in set(keep_installed)}
     named_names = {p["name"] for p in named.values()}
     unnamed = sorted(taken - named_names)
     keep_taken = sorted(taken & set(keep_installed))
@@ -123,14 +155,17 @@ def plan(spec, installed, manual, simulate, pinned=frozenset()):
     if installs:
         refusals.append(f"the purge would install or upgrade: {', '.join(sorted(installs))}")
 
-    # Every installed package that stays is marked manual: a later `apt autoremove`
-    # (mgmt-host-baseline.yml runs one) then takes nothing this review did not name.
-    staying = {p["name"] for p in installed.values()} - named_names
+    # Marked manual: what the purge orphans, and every keep-list package autoremove would
+    # take. A later `apt autoremove` (mgmt-host-baseline.yml runs one) then takes nothing
+    # more because of this purge and nothing on the keep list. A package of a kernel other
+    # than the running one is never marked: old kernels stay removable, so /boot does not
+    # fill.
     unpin = sorted(n for n in pinned if matches(n, keep_pat))
     decision = {
         "purge": [{"package": f, "version": p["version"], "group": p["group"]}
                   for f, p in sorted(named.items())],
-        "mark_manual": sorted(staying - manual),
+        "mark_manual": sorted(n for n in (orphaned | keep_autoremoved) - manual
+                              if not other_kernel(n, running)),
         "pin_never_install": sorted((set(pinned) - set(unpin)) | named_names),
         "unpin": unpin,
         "install_recommends": False,
@@ -138,12 +173,13 @@ def plan(spec, installed, manual, simulate, pinned=frozenset()):
     digest = hashlib.sha256(json.dumps(decision, sort_keys=True, separators=(",", ":"))
                             .encode()).hexdigest()
     return {
-        "schema": "goat-pkg-minimize-plan/v2",
+        "schema": "goat-pkg-minimize-plan/v3",
         "decision": decision,
         "sha256": digest,
         "refusals": refusals,
         "simulation": {"taken": sorted(taken), "unnamed": unnamed, "keep_taken": keep_taken,
-                       "installs": sorted(installs), "error": sim_error},
+                       "installs": sorted(installs), "error": sim_error,
+                       "orphaned": sorted(orphaned), "autoremovable_before": sorted(before)},
         "keep_installed": keep_installed,
     }
 
@@ -169,12 +205,15 @@ def main():
     r = run(["apt-mark", "showmanual"])
     manual = set(r.stdout.split()) if r.returncode == 0 else set()
 
-    def simulate(pkgs):
-        return run(["apt-get", "-s", "-o", "Debug::NoLocking=1", "purge", "--no-auto-remove",
-                    "-y", *pkgs])
+    def simulate(pkgs, mode="purge"):
+        base = ["apt-get", "-s", "-o", "Debug::NoLocking=1"]
+        if mode == "autoremove":
+            return run([*base, "autoremove", "-y"])
+        flag = "--auto-remove" if mode == "purge-auto" else "--no-auto-remove"
+        return run([*base, "purge", flag, "-y", *pkgs])
 
     pinned = pinned_packages(spec["pin_file"]) if spec.get("pin_file") else set()
-    out = plan(spec, installed, manual, simulate, pinned)
+    out = plan(spec, installed, manual, simulate, pinned, platform.release())
     out["host"] = host_state(installed)
     json.dump(out, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")

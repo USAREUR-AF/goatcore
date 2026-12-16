@@ -10,8 +10,9 @@
 # The keep list has three parts. The first two are below; the third, every package a
 # goat role or playbook installs, is generated into vars/role-installed.yml by
 # ops/ci/pkg-minimize-keep-list.py, and CI fails when it is stale. A package on the keep
-# list is never purged. Apply marks every installed package it does not purge manually
-# installed, so a later autoremove takes nothing the review did not name.
+# list is never purged. Apply marks manually installed the packages the purge orphans
+# and the keep-list packages autoremove would take (never an old kernel's), so a later
+# autoremove takes nothing more because of the purge and nothing on the keep list.
 # Patterns are shell globs on the package name.
 
 pkg_minimize_phase: simulate          # simulate | apply
@@ -176,8 +177,8 @@ pkg_minimize_purge_groups:
   # PROPOSED for the sign-off: this group is not in the hardening plan's list of groups.
   # On a stock Ubuntu server the purge of the groups above also takes these, because they
   # depend on a purged package; without them every simulation refuses. Removing a meta
-  # package removes nothing else: what it pulled in stays installed, marked manually
-  # installed by apply, so a later autoremove does not take it either.
+  # package removes nothing else: what it alone pulled in stays installed, marked
+  # manually installed by apply, so a later autoremove does not take it either.
   dependants-of-the-groups:
     - ubuntu-server
     - ubuntu-server-minimal

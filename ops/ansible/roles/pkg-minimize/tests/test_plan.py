@@ -16,9 +16,13 @@ def pkgs(*names):
     return {n: {"name": n.split(":")[0], "version": "1.0"} for n in names}
 
 
-def sim(lines, rc=0, err=""):
-    def f(argv):
-        return subprocess.CompletedProcess(argv, rc, stdout="\n".join(lines), stderr=err)
+def sim(lines, rc=0, err="", auto=(), before=()):
+    """apt-get -s: `lines` for the purge; the purge with --auto-remove adds `auto`;
+    autoremove alone takes `before`."""
+    def f(argv, mode="purge"):
+        out = {"purge": list(lines), "purge-auto": list(lines) + list(auto),
+               "autoremove": list(before)}[mode]
+        return subprocess.CompletedProcess(argv, rc, stdout="\n".join(out), stderr=err)
     return f
 
 
@@ -28,8 +32,7 @@ def test_clean_purge_names_only_its_groups():
                         sim(["Purg byobu [5.1]", "Purg tmux [3.4]", "Conf x"]))
     assert out["refusals"] == []
     assert [p["package"] for p in out["decision"]["purge"]] == ["byobu", "tmux"]
-    # every package that stays, kept or not, unless already manual
-    assert out["decision"]["mark_manual"] == ["openssh-server", "vim-tiny"]
+    assert out["decision"]["mark_manual"] == []  # the purge orphans nothing
     assert out["decision"]["pin_never_install"] == ["byobu", "tmux"]
     assert out["decision"]["unpin"] == []
     assert out["decision"]["install_recommends"] is False
@@ -71,10 +74,11 @@ def test_refuses_when_apt_cannot_plan():
 
 def test_hash_follows_the_decision_only():
     a = plan_mod.plan(SPEC, pkgs("tmux"), set(), sim(["Purg tmux [3]"]))
-    b = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), {"vim-tiny"}, sim(["Purg tmux [3]"]))
-    assert a["sha256"] == b["sha256"]  # an unrelated manual package does not change the decision
-    auto = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), set(), sim(["Purg tmux [3]"]))
-    assert auto["sha256"] != a["sha256"]  # an auto-installed one is marked manual: a new decision
+    b = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), set(), sim(["Purg tmux [3]"]))
+    assert a["sha256"] == b["sha256"]  # an unrelated package does not change the decision
+    c = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), set(),
+                      sim(["Purg tmux [3]"], auto=["Remv vim-tiny [9]"]))
+    assert c["sha256"] != a["sha256"]  # a package the purge orphans is a new decision
     newer = pkgs("tmux")
     newer["tmux"]["version"] = "1.1"
     c = plan_mod.plan(SPEC, newer, set(), sim(["Purg tmux [3]"]))
@@ -95,14 +99,52 @@ def test_parse_simulation():
     assert taken == {"a", "b"} and installs == {"c"}
 
 
-def test_what_a_purged_meta_pulled_in_is_marked_manual():
-    # ubuntu-server is purged; what it pulled in (auto-installed) stays and is marked
-    # manual, so a later apt autoremove cannot take it unreviewed.
+def test_what_a_purged_meta_pulled_in_is_marked_manual_and_old_kernels_are_not():
+    # ubuntu-server is purged; lvm2, which only it held, is orphaned and marked manual, so
+    # a later apt autoremove cannot take it unreviewed. The old kernel autoremove takes
+    # already is not marked, so it stays removable and /boot does not fill.
     spec = {"keep": [], "candidates": {"dependants": ["ubuntu-server"]}}
-    out = plan_mod.plan(spec, pkgs("ubuntu-server", "lvm2", "openssh-server"), {"openssh-server"},
-                        sim(["Purg ubuntu-server [1.539]"]))
+    installed = pkgs("ubuntu-server", "lvm2", "openssh-server",
+                     "linux-image-6.8.0-40-generic", "linux-modules-6.8.0-40-generic")
+    old = ["Remv linux-image-6.8.0-40-generic [6.8.0-40.40]",
+           "Remv linux-modules-6.8.0-40-generic [6.8.0-40.40]"]
+    out = plan_mod.plan(spec, installed, {"openssh-server"},
+                        sim(["Purg ubuntu-server [1.539]"], auto=["Remv lvm2 [2.03]"] + old,
+                            before=old))
     assert out["refusals"] == []
     assert out["decision"]["mark_manual"] == ["lvm2"]
+    assert out["simulation"]["orphaned"] == ["lvm2"]
+
+
+def test_a_keep_package_autoremove_would_take_is_marked_but_not_an_old_kernel():
+    spec = {"keep": ["curl", "linux-modules-extra-*"], "candidates": {"c": ["nano"]}}
+    installed = pkgs("nano", "curl", "linux-modules-extra-6.8.0-40-generic",
+                     "linux-modules-extra-6.8.0-45-generic")
+    before = ["Remv curl [8]", "Remv linux-modules-extra-6.8.0-40-generic [6.8.0-40.40]",
+              "Remv linux-modules-extra-6.8.0-45-generic [6.8.0-45.45]"]
+    out = plan_mod.plan(spec, installed, set(), sim(["Purg nano [7]"], auto=before, before=before),
+                        running="6.8.0-45-generic")
+    assert out["refusals"] == []
+    # curl and the running kernel's modules are kept from autoremove; the old kernel's are not
+    assert out["decision"]["mark_manual"] == ["curl", "linux-modules-extra-6.8.0-45-generic"]
+
+
+def test_other_kernel():
+    assert plan_mod.other_kernel("linux-image-6.8.0-40-generic", "6.8.0-45-generic")
+    assert plan_mod.other_kernel("linux-raspi-tools-6.8.0-1010", "6.8.0-1012-raspi")
+    assert not plan_mod.other_kernel("linux-image-6.8.0-45-generic", "6.8.0-45-generic")
+    assert not plan_mod.other_kernel("linux-generic", "6.8.0-45-generic")
+
+
+def test_refuses_when_apt_cannot_plan_the_autoremove():
+    def f(argv, mode="purge"):
+        rc = 100 if mode == "autoremove" else 0
+        return subprocess.CompletedProcess(argv, rc, stdout="Purg nano [7]", stderr="E: held")
+    out = plan_mod.plan(SPEC, pkgs("nano"), set(), f)
+    assert any("cannot plan the autoremove: E: held" in r for r in out["refusals"])
+    # with nothing to purge, the keep list's marking still needs the autoremove: refuse too
+    out = plan_mod.plan(SPEC, pkgs("vim-tiny"), set(), f)
+    assert any("cannot plan the autoremove: E: held" in r for r in out["refusals"])
 
 
 def test_earlier_pins_stay_and_a_pin_now_kept_is_dropped():
