@@ -425,6 +425,15 @@ To move another job: give it the canonical `runs-on`, keep S2 to S4, and check t
 
 A change meant to save minutes is measured against the newest file with the same command over a later window.
 
+## Private-repository runners
+
+The workflows run unchanged in a private copy of this repository. Its standard GitHub-hosted runner has 2 vCPU, 7 GB of memory and a root filesystem with far less free space than a public repository's 4-vCPU runner. Built:
+
+- `.github/actions/free-runner-disk` runs before the largest builds: `rust` and `rust-build` in `ci.yml`, `check + clippy + test` in `goatbuilder-pr.yml`, and `Analyze (rust)` in `codeql.yml`. When `/` has less than 40 GiB free on a GitHub-hosted runner, it removes .NET, the Android SDK, GHC and, outside `codeql.yml`, the CodeQL bundle, and prunes docker images. On a public runner, which has more free space than that, and on a self-hosted runner it removes nothing. A full disk also ends a link with a bus error (signal 7), since the linker writes its output through a memory map; the jobs set no limit on parallel compile jobs or codegen units.
+- The time limits cover the 2-core runner: `python-tests` shards 45 minutes (the test step 40), `check + clippy + test` 50, `Analyze (rust)` 90.
+- A fetch after a checkout with `persist-credentials: false` reads the job's token for that one command (rule W4's guidance above), since a private repository refuses an anonymous fetch.
+- `docs-guards` checks documented signer identities against the repository the releases are signed in: the owner's repository named by the Actions variable `MIRROR_TARGET_NAME` where it is set, else this repository.
+
 ## Where they run
 
 The `ops-ci-guards` job in `ci.yml` runs on every pull request and on every push to `main`. It runs both checks with their `--self-test`, then each guard that judges the tree from a plain checkout. The step runs every guard even after one fails and names each failure.
