@@ -26,7 +26,8 @@ Attempt kinds and what `reached` means:
   resolve, an unreachable network or a timeout is `unsettled` (never tried), unless the
   row lists it in refused_if (unresolvable, unreachable, timeout).
   tcp      host, port: the connection opened
-  http     url, method, headers, body, reached_status: the response status is in reached_status (default 200-299)
+  http     url, method, headers, body, reached_status: the response status is in reached_status (default 200-299;
+           `any`: every response is reached), judged once the status line arrives
   unixhttp socket, path: an HTTP request over the Unix socket got 200 (the Docker API)
   pg       host, port, user, database, passwords, sql: authentication succeeded with no
            password or with one of passwords and, when sql is given, every statement ran
@@ -92,6 +93,8 @@ def attempt_tcp(a):
 
 def _status_reached(status, a):
     want = a.get("reached_status")
+    if want == "any":
+        return True
     return status in want if want else 200 <= status < 300
 
 
@@ -109,9 +112,14 @@ def attempt_http(a):
         c.request(a.get("method", "GET"), (u.path or "/") + (("?" + u.query) if u.query else ""),
                   body=body.encode() if isinstance(body, str) else body, headers=a.get("headers", {}))
         r = c.getresponse()
-        first = r.read(200).decode("utf-8", "replace").splitlines()[:1]
     except OSError as e:
         raise _net_error(a, f"{a.get('method', 'GET')} {a['url']}", e)
+    # The status line and headers came back: the door answered. A body that stalls or
+    # breaks off after them does not turn that answer into a network error.
+    try:
+        first = r.read(200).decode("utf-8", "replace").splitlines()[:1]
+    except OSError as e:
+        first = [f"(body not read: {e})"]
     line = f"{r.status} {r.reason}: {first[0] if first else ''}"
     if r.status == 404 and not a.get("reached_status"):
         raise Unsettled(line)
