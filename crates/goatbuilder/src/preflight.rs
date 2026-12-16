@@ -1160,6 +1160,23 @@ mod tests {
     }
 
     #[test]
+    fn the_script_avenue_enforces_exactly_when_goatbuilder_does() {
+        // ops/scripts/deploy-component.sh carries its own copy of the switch, for
+        // when goatbuilder is absent or too old to run the check.
+        let script = include_str!("../../../ops/scripts/deploy-component.sh");
+        let want = format!(
+            "\nIMAGE_ATTESTATIONS_ENFORCED={}\n",
+            u8::from(IMAGE_ATTESTATIONS_ENFORCED)
+        );
+        assert!(
+            script.contains(&want),
+            "deploy-component.sh does not set {}",
+            want.trim()
+        );
+        assert_eq!(script.matches("\nIMAGE_ATTESTATIONS_ENFORCED=").count(), 1);
+    }
+
+    #[test]
     fn a_deviation_value_is_held_to_the_source_commit_recorded_beside_it() {
         let pin: serde_yaml::Value = serde_yaml::from_str(
             r#"

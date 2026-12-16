@@ -436,6 +436,11 @@ fi
 # code goatbuilder deploy runs, so both avenues decide alike. Report-only for now:
 # the verb answers `warning` for a digest that does not verify and exits 0, and
 # the deploy goes on. A pin that names no image_workflow is not held.
+# IMAGE_ATTESTATIONS_ENFORCED mirrors goatbuilder's preflight::IMAGE_ATTESTATIONS_ENFORCED
+# (a goatbuilder unit test holds the two equal). While it is 0, a check that could not
+# run (no goatbuilder here, or one too old to know the verb) is a warning that the
+# attestations were NOT CHECKED, and the deploy goes on.
+IMAGE_ATTESTATIONS_ENFORCED=0
 IMAGE_WF="$(printf '%s' "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("image_workflow", False))')"
 if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
   GOATBUILDER_BIN="${GOATBUILDER_BIN:-goatbuilder}"
@@ -451,11 +456,13 @@ if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
     # verify is named, and the deploy goes on, as goatbuilder deploy does.
     printf '%s\n' "$_att" | sed -n 's/^warning //p' | while IFS= read -r _l; do note "goatbuilder-warning: attestations: $_l"; done
   fi
-  if [ -n "$_att_refused" ]; then
+  if [ -n "$_att_refused" ] && [ "$IMAGE_ATTESTATIONS_ENFORCED" = 1 ]; then
     _line="GB-678 REFUSE — $_att_refused"
     [ "$DRY" = 1 ] || die "$_line"
     note "$_line"
     dry_refuse image-attestations
+  elif [ -n "$_att_refused" ]; then
+    note "goatbuilder-warning: attestations NOT CHECKED (report-only, the deploy goes on): $_att_refused"
   fi
 fi
 

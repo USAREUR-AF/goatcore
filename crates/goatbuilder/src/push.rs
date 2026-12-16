@@ -1374,9 +1374,11 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             would_refuse.push("digest".into());
         }
     }
-    // Each deployed digest's attestations (ADR 1324 decision 12): a digest
-    // whose provenance or SBOM does not verify under its pin, or whose
-    // attestations could not be read, is not deployed. Before any host.
+    // Each deployed digest's attestations (ADR 1324 decision 12), before any
+    // host. Report-only while preflight::IMAGE_ATTESTATIONS_ENFORCED is false:
+    // a digest whose provenance or SBOM does not verify under its pin, or whose
+    // attestations could not be read, is a warning and the deploy goes on. Once
+    // enforced, such a digest is not deployed.
     if !o.verify_only {
         let r = resolve(repo, o.component, o.goatnet, o.only_group)?;
         let refs: Vec<String> = r
