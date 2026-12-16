@@ -249,6 +249,16 @@
 # 1. Artifacts + www dir.  The prober/conf/html are committed at
 #    ops/relay/health (PR #1203); copy them onto the host.
 # ---------------------------------------------------------------------------
+# Before the first task that changes the host. A host the guard refuses keeps
+# its files and queues no restart handler, so the next run still renders,
+# notifies and restarts what a bind-mounted file change needs. It also
+# precedes every compose up below, the reload handler's included. A standalone
+# host comes up from ops/compose/relay-health-standalone/, which creates no
+# network of ops/ci/frontdoor-networks.yaml, so it is not checked.
+- name: relay-health | refuse a host that routes the per-service network range
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/frontdoor-range-guard.yml"
+  when: not (relay_health_standalone | bool)
+
 - name: relay-health | create dirs
   ansible.builtin.file:
     path: "{{ item }}"
@@ -1161,10 +1171,6 @@
 # so a Thor with no dashboard keeps its feeder pointed at the current box.
 - name: relay-health | peer-names resolver (ADR 1055)
   ansible.builtin.include_tasks: peer-names.yml
-
-# Before the flush: the reload handler is itself a compose up.
-- name: relay-health | refuse a host that routes the per-service network range
-  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/frontdoor-range-guard.yml"
 
 - name: relay-health | flush handlers (bring containers up before the smoke)
   ansible.builtin.meta: flush_handlers
