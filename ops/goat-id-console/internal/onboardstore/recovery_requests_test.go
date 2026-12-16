@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgtest"
 )
@@ -77,7 +78,7 @@ func TestRecoveryRequestApproveThenUseOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sponsor := []string{"sponsor@example.org"}
+	sponsor := RecoveryRequester{Email: "sponsor@example.org"}
 	if _, err := s.UseRecoveryRequest(ctx, id, sponsor, 200); !errors.Is(err, ErrRecoveryNotApproved) {
 		t.Fatalf("use before approval: %v", err)
 	}
@@ -90,7 +91,7 @@ func TestRecoveryRequestApproveThenUseOnce(t *testing.T) {
 	if err := s.ApproveRecoveryRequest(ctx, id, "iam2@example.org", iamAdmin, 210); !errors.Is(err, ErrRecoveryAlreadyApproved) {
 		t.Fatalf("second approval at the same site: %v", err)
 	}
-	if _, err := s.UseRecoveryRequest(ctx, id, []string{"iam@example.org"}, 220); !errors.Is(err, ErrRecoveryNotRequester) {
+	if _, err := s.UseRecoveryRequest(ctx, id, RecoveryRequester{Email: "iam@example.org"}, 220); !errors.Is(err, ErrRecoveryNotRequester) {
 		t.Fatalf("approver releases: %v", err)
 	}
 	r, err := s.UseRecoveryRequest(ctx, id, sponsor, 230)
@@ -133,5 +134,103 @@ func TestRecoveryRequestExpires(t *testing.T) {
 	}
 	if _, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", Requester: "s@example.org", Reason: "r", IdP: "tenant", RequestedAt: 5, ExpiresAt: 5}); err == nil {
 		t.Fatal("a request that expires when it is made was written")
+	}
+}
+
+// Release admits only the person who asked: by identity id when the request
+// recorded one, so an address change keeps the requester and a second
+// administrator with a plus-tag or other near-identical address is refused;
+// by exact address when it did not.
+func TestRecoveryReleaseMatchesTheRequesterExactly(t *testing.T) {
+	ctx := context.Background()
+	s := openRecoveryRequestStore(t)
+	mk := func(requester, requesterID string) string {
+		t.Helper()
+		id, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", SubjectEmail: "subject@example.org",
+			Requester: requester, RequesterID: requesterID, Reason: "re-bind", IdP: "tenant", RequestedAt: 100, ExpiresAt: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApproveRecoveryRequest(ctx, id, "iam@example.org", iamAdmin, 200); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	withID := mk("ops+one@example.org", "id-req")
+	for _, c := range []RecoveryRequester{
+		{Email: "ops+two@example.org", IdentityID: "id-other"},
+		{Email: "ops+one@example.org", IdentityID: "id-other"},
+		{Email: "ops+one@example.org"},
+	} {
+		if _, err := s.UseRecoveryRequest(ctx, withID, c, 210); !errors.Is(err, ErrRecoveryNotRequester) {
+			t.Fatalf("%+v released a request made by id-req: %v", c, err)
+		}
+	}
+	if _, err := s.UseRecoveryRequest(ctx, withID, RecoveryRequester{Email: "changed@example.org", IdentityID: "id-req"}, 220); err != nil {
+		t.Fatalf("the requester, address changed: %v", err)
+	}
+	noID := mk("ops+one@example.org", "")
+	for _, c := range []string{"ops+two@example.org", "ops@example.org", "ops+one@example.org.evil"} {
+		if _, err := s.UseRecoveryRequest(ctx, noID, RecoveryRequester{Email: c}, 230); !errors.Is(err, ErrRecoveryNotRequester) {
+			t.Fatalf("%s released a request made by ops+one@: %v", c, err)
+		}
+	}
+	if _, err := s.UseRecoveryRequest(ctx, noID, RecoveryRequester{Email: "OPS+one@example.org"}, 240); err != nil {
+		t.Fatalf("the requester, other case: %v", err)
+	}
+}
+
+// A requester whose address changed is still a party: the identity id the
+// request recorded refuses their approval.
+func TestRecoveryApprovalRefusesTheRequesterUnderANewAddress(t *testing.T) {
+	ctx := context.Background()
+	s := openRecoveryRequestStore(t)
+	id, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", SubjectEmail: "subject@example.org",
+		Requester: "alice@example.org", RequesterID: "id-alice", Reason: "re-bind", IdP: "tenant", RequestedAt: 100, ExpiresAt: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := RecoveryApprover{IDs: []string{"bob@example.org", "id-alice"}, Groups: []string{"IAM-ADMIN"}}
+	if err := s.ApproveRecoveryRequest(ctx, id, "bob@example.org", a, 200); !errors.Is(err, ErrRecoveryApproverIsParty) {
+		t.Fatalf("the requester under a new address approved: %v", err)
+	}
+}
+
+// LockRecoverySubject holds one subject at a time and leaves others free.
+func TestLockRecoverySubjectSerializes(t *testing.T) {
+	ctx := context.Background()
+	s := openRecoveryRequestStore(t)
+	release, err := s.LockRecoverySubject(ctx, "id-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.LockRecoverySubject(ctx, "id-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	got := make(chan func(), 1)
+	go func() {
+		r, err := s.LockRecoverySubject(ctx, "id-1")
+		if err != nil {
+			t.Error(err)
+			close(got)
+			return
+		}
+		got <- r
+	}()
+	select {
+	case <-got:
+		t.Fatal("a second lock on id-1 was taken while the first was held")
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	select {
+	case r, ok := <-got:
+		if ok {
+			r()
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second lock on id-1 was not taken after the first was released")
 	}
 }

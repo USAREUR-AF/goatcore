@@ -2293,6 +2293,18 @@ func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// Whether this is the subject's first mint, and the record of the mint,
+	// are decided under one lock on the subject, so two mints at once cannot
+	// both take the first-enrolment exception.
+	if s.Onboard != nil {
+		release, err := s.Onboard.LockRecoverySubject(r.Context(), target.ID)
+		if err != nil {
+			s.emitAudit(r, actor, "mint_recovery_link", target, idp.Key, nil, nil, false, "error", err.Error())
+			s.renderError(w, r, 503, err.Error())
+			return
+		}
+		defer release()
+	}
 	if s.requestRecoveryIfNeeded(w, r, cli, target, actor, idp.Key, mintReasonAdmin) {
 		return
 	}

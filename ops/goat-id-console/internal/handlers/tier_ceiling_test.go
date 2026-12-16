@@ -361,3 +361,53 @@ func TestRecoveryLink_isRecorded(t *testing.T) {
 		t.Fatalf("recorded mints for %s: %+v", tcU, got)
 	}
 }
+
+// An administrator's mint waits for the subject's lock: whether it is the
+// subject's first mint and the record of the mint are decided under it, so
+// two mints at once cannot both take the first-enrolment exception.
+func TestRecoveryLink_waitsForTheSubjectLock(t *testing.T) {
+	s, rt := tcServer(t)
+	release, err := s.Onboard.LockRecoverySubject(context.Background(), tcU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- tcPost(t, s, tcAsIAM, "/users/"+tcU+"/recovery-link?idp=tenant", url.Values{}).Code
+	}()
+	select {
+	case code := <-done:
+		release()
+		t.Fatalf("the mint answered %d while another mint held the subject", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != http.StatusOK || len(rt.mints) != 1 {
+			t.Fatalf("mint after the lock was released: %d mints=%v", code, rt.mints)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the mint did not run after the subject's lock was released")
+	}
+}
+
+// Releasing an approved code holds the direct mint's tier ceiling: a group
+// the matrix grants console admin ranks below IAM-ADMIN there, so its holder
+// releases no code for an identity administrator.
+func TestRecoveryRelease_holdsTheDirectMintCeiling(t *testing.T) {
+	s, _ := tcServer(t)
+	s.Permissions.Groups = append(s.Permissions.Groups, permissions.Group{Name: "CONSOLE-OPS",
+		Grants: []permissions.Grant{{Service: "id-admin-console", Access: "admin"}}})
+	cli := s.Kratos["tenant"]
+	target, err := cli.GetIdentity(context.Background(), tcIAM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := Actor{Email: "ops@example.org", IdentityID: "id-ops", Groups: []string{"CONSOLE-OPS"}}
+	req := &onboardstore.RecoveryRequest{Subject: tcIAM, Privileged: true}
+	r := httptest.NewRequest(http.MethodPost, "/recovery-requests/x/mint", nil)
+	if got := s.recoveryReleaseTierRefusal(r, cli, actor, target, req); got != tierCeilingRefusal {
+		t.Fatalf("CONSOLE-OPS releasing an IAM-ADMIN's code: refusal %q, want the tier ceiling", got)
+	}
+}

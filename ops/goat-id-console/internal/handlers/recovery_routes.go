@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
@@ -56,6 +55,7 @@ func (s *Server) requestRecoveryIfNeeded(w http.ResponseWriter, r *http.Request,
 		SubjectEmail: target.Email(),
 		IdP:          idpKey,
 		Requester:    actor.Email,
+		RequesterID:  actor.IdentityID,
 		Reason:       reason,
 		Privileged:   class.Privileged,
 		RequestedAt:  now.Unix(),
@@ -99,13 +99,13 @@ func (s *Server) handleRecoveryRequest(w http.ResponseWriter, r *http.Request) {
 		RecoveryApproveBy: approveBy,
 		ExpiresAt:         time.Unix(req.ExpiresAt, 0).UTC().Format(time.RFC3339),
 		CanApprove:        live && req.Approver == "" && onboardstore.RecoveryApprovalCheck(req, s.recoveryApproverFor(actor)) == nil,
-		CanRelease:        live && req.Approver != "" && !req.UsedHere && sameAsAny(actor, req.Requester),
+		CanRelease:        live && req.Approver != "" && !req.UsedHere && onboardstore.IsRecoveryRequester(req, recoveryRequesterOf(actor)),
 	})
 }
 
-// sameAsAny reports whether actor's address is the requester's.
-func sameAsAny(actor Actor, requester string) bool {
-	return strings.EqualFold(strings.TrimSpace(actor.Email), strings.TrimSpace(requester))
+// recoveryRequesterOf is the session as the release check reads it.
+func recoveryRequesterOf(actor Actor) onboardstore.RecoveryRequester {
+	return onboardstore.RecoveryRequester{IdentityID: actor.IdentityID, Email: actor.Email}
 }
 
 // handleRecoveryRequestApprove records a second person's approval, behind the
@@ -204,7 +204,7 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 		s.renderError(w, r, http.StatusForbidden, refusal)
 		return
 	}
-	req, err = s.Onboard.UseRecoveryRequest(r.Context(), id, []string{actor.Email, actor.IdentityID}, time.Now().Unix())
+	req, err = s.Onboard.UseRecoveryRequest(r.Context(), id, recoveryRequesterOf(actor), time.Now().Unix())
 	if err != nil {
 		s.emitAudit(r, actor, "release_recovery_code", target, idp.Key, nil, map[string]interface{}{"request": id}, false, "refused", err.Error())
 		s.renderError(w, r, http.StatusForbidden, err.Error())
@@ -240,6 +240,12 @@ func (s *Server) recoveryReleaseTierRefusal(r *http.Request, cli *kratos.Client,
 		if !self && s.targetAdminRank7788(target) > s.adminBearingRank(actor.Groups) {
 			return adminTierRefusal
 		}
+	}
+	// The direct mint's own ceiling (handleUserMintRecovery), which ranks a
+	// configured admin-bearing group below IAM-ADMIN; the check above ranks it
+	// level with it, so alone it allows what the direct mint refuses.
+	if targetOutranksActor(actor, target) {
+		return tierCeilingRefusal
 	}
 	if !req.Privileged && classifyRecoverySubject(s.readRecoverySubjectFacts(r.Context(), cli, target.ID), time.Now(), s.recoveryLifespan()).Privileged {
 		return recoveryPromotedRefusal

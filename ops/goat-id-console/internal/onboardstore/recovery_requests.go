@@ -16,8 +16,8 @@ import (
 // a second person before it is released (ADR 1319 decision 11,
 // docs/design/recovery-code-approval.md §3):
 //
-//   - recovery_mint_requests: one row per request, random id; the requester,
-//     the subject (identity id and its address at request time), the reason,
+//   - recovery_mint_requests: one row per request, random id; the requester
+//     (address, and identity id when the session has one), the subject (identity id and its address at request time), the reason,
 //     whether the subject is privileged, and an expiry;
 //   - recovery_mint_approvals: a second person's approval, one row per
 //     (request, site);
@@ -34,6 +34,7 @@ var recoveryRequestsSQL = []string{
     subject_email  TEXT COLLATE "C" NOT NULL DEFAULT '',
     idp            TEXT COLLATE "C" NOT NULL DEFAULT '',
     requester      TEXT COLLATE "C" NOT NULL,
+    requester_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
     reason         TEXT COLLATE "C" NOT NULL,
     privileged     BOOLEAN NOT NULL,
     requested_at   BIGINT NOT NULL,
@@ -105,8 +106,11 @@ type RecoveryRequest struct {
 	SubjectEmail string `db:"subject_email"`
 	// IdP is the identity provider (Kratos) the subject was read from; the
 	// code is minted there only.
-	IdP         string `db:"idp"`
-	Requester   string `db:"requester"`
+	IdP       string `db:"idp"`
+	Requester string `db:"requester"`
+	// RequesterID is the requester's identity id, or empty when the session
+	// that asked had none.
+	RequesterID string `db:"requester_id"`
 	Reason      string `db:"reason"`
 	Privileged  bool   `db:"privileged"`
 	RequestedAt int64  `db:"requested_at"`
@@ -153,9 +157,9 @@ func (s *Store) CreateRecoveryRequest(ctx context.Context, r RecoveryRequest) (s
 	}
 	var id string
 	err := s.db.GetContext(ctx, &id, `
-		INSERT INTO recovery_mint_requests (subject, subject_email, idp, requester, reason, privileged, requested_at, expires_at, site)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
-		r.Subject, r.SubjectEmail, r.IdP, r.Requester, r.Reason, r.Privileged, r.RequestedAt, r.ExpiresAt, s.site.Site)
+		INSERT INTO recovery_mint_requests (subject, subject_email, idp, requester, requester_id, reason, privileged, requested_at, expires_at, site)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
+		r.Subject, r.SubjectEmail, r.IdP, r.Requester, strings.TrimSpace(r.RequesterID), r.Reason, r.Privileged, r.RequestedAt, r.ExpiresAt, s.site.Site)
 	if err != nil {
 		return "", fmt.Errorf("recovery request for %s: %w", r.Subject, err)
 	}
@@ -163,7 +167,7 @@ func (s *Store) CreateRecoveryRequest(ctx context.Context, r RecoveryRequest) (s
 }
 
 const recoveryRequestSelect = `
-	SELECT q.id::text AS id, q.subject, q.subject_email, q.idp, q.requester, q.reason, q.privileged,
+	SELECT q.id::text AS id, q.subject, q.subject_email, q.idp, q.requester, q.requester_id, q.reason, q.privileged,
 	       q.requested_at, q.expires_at, q.site,
 	       COALESCE((SELECT a.approver FROM recovery_mint_approvals a WHERE a.request_id = q.id
 	                  ORDER BY a.approved_at, a.site LIMIT 1), '') AS approver,
@@ -227,7 +231,9 @@ func RecoveryApprovalCheck(r *RecoveryRequest, a RecoveryApprover) error {
 	if len(approver) == 0 {
 		return fmt.Errorf("%w: no approver identity was presented", ErrRecoveryApproverUnknown)
 	}
-	parties := trimNonEmpty([]string{r.Requester, r.SubjectEmail, r.Subject})
+	// The requester's identity id is a party too: a requester whose address
+	// changed is still the requester.
+	parties := trimNonEmpty([]string{r.Requester, r.RequesterID, r.SubjectEmail, r.Subject})
 	if selfcheck.AnySame(approver, parties) {
 		return ErrRecoveryApproverIsParty
 	}
@@ -300,7 +306,7 @@ func (s *Store) ApproveRecoveryRequest(ctx context.Context, id, approver string,
 // that then fails leaves the request used and the requester asks again; a
 // code is never released twice from one request at one site. It returns the
 // request, whose Approver goes into the mint's record.
-func (s *Store) UseRecoveryRequest(ctx context.Context, id string, requesterIDs []string, now int64) (*RecoveryRequest, error) {
+func (s *Store) UseRecoveryRequest(ctx context.Context, id string, caller RecoveryRequester, now int64) (*RecoveryRequest, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("use recovery request: %w", err)
@@ -313,7 +319,7 @@ func (s *Store) UseRecoveryRequest(ctx context.Context, id string, requesterIDs 
 	if err != nil {
 		return nil, err
 	}
-	if !selfcheck.AnySame(trimNonEmpty(requesterIDs), []string{r.Requester}) {
+	if !IsRecoveryRequester(r, caller) {
 		return nil, ErrRecoveryNotRequester
 	}
 	if r.ExpiresAt <= now {
@@ -335,6 +341,51 @@ func (s *Store) UseRecoveryRequest(ctx context.Context, id string, requesterIDs 
 	}
 	r.UsedHere = true
 	return r, nil
+}
+
+// RecoveryRequester is the session that asks to release a code: its identity
+// id, when it has one, and its address.
+type RecoveryRequester struct {
+	IdentityID string
+	Email      string
+}
+
+// IsRecoveryRequester reports whether caller is the person who asked for r's
+// code; the release and the page both call it. Release admits a person, so it
+// compares exactly, never with the selfcheck fold (which treats plus tags and
+// confusable spellings as one person, right for refusing a party): by
+// identity id when the request recorded one, otherwise by address, ASCII
+// only and equal after lowercasing.
+func IsRecoveryRequester(r *RecoveryRequest, caller RecoveryRequester) bool {
+	if want := strings.TrimSpace(r.RequesterID); want != "" {
+		return strings.TrimSpace(caller.IdentityID) == want
+	}
+	return onApproverList([]string{caller.Email}, []string{r.Requester})
+}
+
+// recoverySubjectLockKey is the advisory-lock key of a subject's
+// first-enrolment decision.
+func recoverySubjectLockKey(subject string) string { return "recovery-subject:" + subject }
+
+// LockRecoverySubject holds a lock on subject at this site until the
+// returned release is called. An administrator's mint decides under it
+// whether the subject has an earlier mint (the first-enrolment exception,
+// docs/design/recovery-code-approval.md §2) and records its own mint before
+// releasing it, so a second mint for the same subject waits, then sees the
+// first one's record and becomes a request. Only the subject's owning site
+// mints (ADR 1205 D6), so a lock at that site is enough. The lock is a
+// transaction's, so it is released when the transaction ends, whatever
+// happens to the caller.
+func (s *Store) LockRecoverySubject(ctx context.Context, subject string) (release func(), err error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("lock recovery subject: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, recoverySubjectLockKey(subject)); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("lock recovery subject: %w", err)
+	}
+	return func() { _ = tx.Rollback() }, nil
 }
 
 // onApproverList reports whether any of ids is exactly an address on list:
