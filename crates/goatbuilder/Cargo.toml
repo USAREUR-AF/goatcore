@@ -41,7 +41,7 @@ flate2 = "1"
 sha2 = "0.10"
 chrono = "0.4"
 base64 = "0.22"
-similar = "2"
+similar = "3"
 # Languages (ADR 1024, docs/design/goat-cli-i18n.md §"goatbuilder"): goat's
 # stack, goat's provenance file, catalogs embedded — no runtime files.
 # i18n-embed-fl 0.10 sorts fl! named arguments by name before emitting them;
