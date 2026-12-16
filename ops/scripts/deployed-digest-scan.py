@@ -16,7 +16,10 @@ the report reader, accepted-risk list and unpullable classifier of
 ops/scripts/trivy-scan.py.
 
 Findings are reported and exit 0. Exit 1 when a scan errors, a report cannot
-be read or the report cannot be written ("an error is not a clean scan").
+be read or the report cannot be written ("an error is not a clean scan"), when
+the registry refuses the credential ("unauthorized"), or when no digest could
+be pulled at all: an expired credential would otherwise make every digest
+"not pullable" and the run look clean.
 Exit 2 when no goatnet could be read. A goatnet whose read failed is listed
 as not scanned, never as clean.
 
@@ -51,6 +54,18 @@ DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 # JSON is complete in that case too.
 SURVEY_OK_EXITS = (0, 3)
 DEFAULT_STALE_HOURS = 48
+# trivy-scan.py counts "unauthorized:" as not pullable, since its CI pulls are
+# anonymous. Here the machine pulls with a registry credential, so the
+# registry refusing it is a credential failure, not an unpublished image.
+CREDENTIAL_REMOTE_CODES = ("unauthorized:",)
+NOT_PULLED = ("not pullable", "credential error")
+
+
+def credential_refused(output: str) -> bool:
+    return any(
+        "remote error:" in line and any(code in line for code in CREDENTIAL_REMOTE_CODES)
+        for line in output.lower().splitlines()
+    )
 
 
 def scan_ref(ref: str) -> tuple[str, str] | None:
@@ -157,7 +172,10 @@ def scan_digests(
         command.extend(("--format", "json", "--output", str(report_path), ref))
         returncode, output = trivy_scan.scan(command)
         if returncode != 0:
-            if trivy_scan.image_is_unpullable(output):
+            if credential_refused(output):
+                print(f"scan of {ref}: the registry refused the credential", file=sys.stderr)
+                results[digest] = {"status": "credential error"}
+            elif trivy_scan.image_is_unpullable(output):
                 results[digest] = {"status": "not pullable"}
             else:
                 print(f"scan of {ref} failed (exit {returncode}):\n{output.rstrip()}", file=sys.stderr)
@@ -214,6 +232,7 @@ def build_report(
             "stale": age_h is None or age_h > stale_hours,
             "stale_after_hours": stale_hours,
         },
+        "no_digest_pulled": bool(results) and all(r["status"] in NOT_PULLED for r in results.values()),
         "goatnets": out_goatnets,
         "digests": {
             d: {k: v for k, v in r.items() if k in ("status", "report", "findings")} for d, r in sorted(results.items())
@@ -242,8 +261,10 @@ def summary_line(report: dict) -> str:
         f"deployed-digest-scan: {scanned} goatnet(s) scanned, {len(gs) - scanned} not scanned; "
         f"{len(statuses)} digest(s): {statuses.count('scanned')} scanned, "
         f"{statuses.count('not pullable')} not pullable, "
-        f"{len(statuses) - statuses.count('scanned') - statuses.count('not pullable')} error; "
+        f"{statuses.count('credential error')} credential error, "
+        f"{len(statuses) - statuses.count('scanned') - sum(statuses.count(s) for s in NOT_PULLED)} error; "
         f"critical {crit} ({fcrit} fixable), high {high} ({fhigh} fixable); {db_text}"
+        + ("; NO DIGEST PULLED: check the registry credential" if report["no_digest_pulled"] else "")
     )
 
 
@@ -332,7 +353,9 @@ def main(argv: list[str] | None = None) -> int:
 
     results = scan_digests(trivy, refs, run_dir, args.platform, args.skip_db_update)
     report = build_report(survey, goatnets, results, trivy_db_updated_at(trivy), args.stale_hours, now)
-    failures = sum(1 for r in results.values() if r["status"] in ("error", "report error"))
+    failures = sum(1 for r in results.values() if r["status"] in ("error", "report error", "credential error"))
+    if report["no_digest_pulled"] and failures == 0:
+        failures = 1
     try:
         (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         write_html(run_dir / "report.html", report)
@@ -344,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
     print(line)
     print(f"report: {run_dir}", file=sys.stderr)
     if failures:
+        if report["no_digest_pulled"]:
+            print("no digest could be pulled; check the registry credential.", file=sys.stderr)
         print(f"{failures} scan(s) failed; an error is not a clean scan.", file=sys.stderr)
         return 1
     return 0

@@ -48,7 +48,7 @@ The report names goatnets and components, so it stays in the operator's private 
 carries counts only:
 
 ```text
-deployed-digest-scan: 2 goatnet(s) scanned, 1 not scanned; 5 digest(s): 4 scanned, 1 not pullable, 0 error; critical 3 (2 fixable), high 7 (1 fixable); db 6.5h
+deployed-digest-scan: 2 goatnet(s) scanned, 1 not scanned; 5 digest(s): 4 scanned, 1 not pullable, 0 credential error, 0 error; critical 3 (2 fixable), high 7 (1 fixable); db 6.5h
 ```
 
 "Fixable" counts findings that have a fixed version and are not on the accepted-risk list in
@@ -59,11 +59,14 @@ deployed-digest-scan: 2 goatnet(s) scanned, 1 not scanned; 5 digest(s): 4 scanne
 | Exit | Means |
 |---|---|
 | 0 | every digest was scanned or is not pullable. Findings, if any, are in the report |
-| 1 | at least one scan failed or one report could not be read or written. An error is not a clean scan |
+| 1 | at least one scan failed, the registry refused the credential for a digest, no digest could be pulled at all, or a report could not be read or written. An error is not a clean scan |
 | 2 | no goatnet could be read (the survey failed, or every goatnet's read failed). Nothing was scanned |
 
 A goatnet whose read failed is listed as **not scanned** with the survey's reason, never as clean. A digest
 the registry does not serve (denied, unknown manifest) is **not pullable**: a warning, as in the weekly scan.
+A digest the registry answers with `unauthorized` is a **credential error**: the machine's registry credential
+was refused. When no digest at all could be pulled, the summary line ends `NO DIGEST PULLED: check the registry
+credential` and the run exits 1, since an expired credential can make every digest look unpublished.
 The vulnerability database's age is in the report; past 48 hours (`--stale-hours`) the run marks it
 **stale**, since an old database misses recent advisories.
 

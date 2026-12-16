@@ -42,6 +42,9 @@ out = args[args.index("--output") + 1]
 if os.environ.get("FAKE_TRIVY_FAIL", "-") in ref:
     print("FATAL\tFatal error\trun error: image scan error: context deadline exceeded")
     sys.exit(1)
+if os.environ.get("FAKE_TRIVY_UNAUTHORIZED", "-") in ref:
+    print("\t* remote error: GET https://registry.example.org/v2/goat/x/manifests/y: UNAUTHORIZED: authentication required")
+    sys.exit(1)
 if os.environ.get("FAKE_TRIVY_UNPULLABLE", "-") in ref:
     print("\t* remote error: GET https://registry.example.org/v2/goat/x/manifests/y: MANIFEST_UNKNOWN: manifest unknown")
     sys.exit(1)
@@ -56,7 +59,7 @@ with open(out, "w") as f:
 '''
 
 
-def run(tmp, *extra, survey=_SURVEY, db="2026-12-16T00:00:00.123456789Z", fail=E, unpullable="-"):
+def run(tmp, *extra, survey=_SURVEY, db="2026-12-16T00:00:00.123456789Z", fail=E, unpullable="-", unauthorized="-"):
     tmp = pathlib.Path(tmp)
     bin_dir = tmp / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -70,6 +73,7 @@ def run(tmp, *extra, survey=_SURVEY, db="2026-12-16T00:00:00.123456789Z", fail=E
         FAKE_TRIVY_DB=db,
         FAKE_TRIVY_FAIL=fail,
         FAKE_TRIVY_UNPULLABLE=unpullable,
+        FAKE_TRIVY_UNAUTHORIZED=unauthorized,
     )
     out_root = tmp / "out"
     proc = subprocess.run(
@@ -152,6 +156,27 @@ def test_an_unpullable_digest_is_a_warning_not_a_failure():
         assert proc.returncode == 0, proc.stderr
         assert images(report, "zagros-dev")[D]["status"] == "not pullable"
         assert "1 not pullable" in proc.stdout
+        assert report["no_digest_pulled"] is False
+
+
+def test_a_refused_credential_is_its_own_result_and_exits_1():
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, report, _log, _ = run(tmp, fail="-", unauthorized=C)
+        assert proc.returncode == 1, proc.stdout
+        assert images(report, "zagros-dev")[C]["status"] == "credential error"
+        assert "1 credential error, 0 error" in proc.stdout, proc.stdout
+        assert "refused the credential" in proc.stderr
+
+
+def test_no_digest_pulled_exits_1_not_clean():
+    # An expired credential that the registry answers with "denied" makes
+    # every digest look unpublished; all of them at once is not a clean run.
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, report, _log, _ = run(tmp, fail="-", unpullable="registry.example.org")
+        assert proc.returncode == 1, proc.stdout
+        assert report["no_digest_pulled"] is True
+        assert "5 not pullable" in proc.stdout and "NO DIGEST PULLED" in proc.stdout
+        assert "check the registry credential" in proc.stderr
 
 
 def test_an_old_db_is_marked_stale():
