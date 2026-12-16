@@ -121,7 +121,7 @@ Decision 4 says: "Falco's rule language carries no goat detection logic; the Fal
 
 **13. A finding names its container's workload.** A root timer on each host records one JSON line per running container: its ID, name, image and image digest. `goat-edr` reads that record as an input and joins each event that carries a container ID to it, so a finding names the workload and the image. It is a stage-1 bridge to decision 5's SPIFFE tagging, which names the workload by identity.
 
-[endpoint-detection.md](../design/endpoint-detection.md) holds the status of each part. Status: Proposed. Built: the six rules in Falco's language, each `detect-only` (rule 11.3), and `rule_matching: all` (rule 11.5). Designed, not built: Falco loading goat's pack only (rule 11.1) and no command line in alert output with its tests (rule 11.4); #3744 (open) builds both, and they hold once it merges; NIST tags on the six rules (rule 11.2); role variables for the six rules' literal paths and program lists (rule 11.6); the catalogue's remaining rules; the review-by metrics and alert (12); the container record and `goat-edr`'s join (13).
+[endpoint-detection.md](../design/endpoint-detection.md) holds the status of each part. Status: Proposed. Built: the six rules in Falco's language, each `detect-only` (rule 11.3); `rule_matching: all` (rule 11.5); Falco loading goat's pack only (rule 11.1) and no command line in alert output with its tests (rule 11.4), both by #3744. Designed, not built: NIST tags on the six rules (rule 11.2); role variables for the six rules' literal paths and program lists (rule 11.6); the catalogue's remaining rules; the review-by metrics and alert (12); the container record and `goat-edr`'s join (13).
 
 Added triggers for revisit:
 
