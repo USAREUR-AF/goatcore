@@ -27,6 +27,11 @@ test refuses a GODEBUG line in any file under ops/ named `.env`, `env.*` or
 GODEBUG setting in any Ansible YAML file under ops/ansible that is not a compose
 file, which could write an env file or a container's environment.
 
+CI runs this test only on a change to one of its inputs: the globs
+ops/ci/python-inputs.py names for it in ops/ci/python-job-inputs.txt. The test
+checks that every file it reads, and every name form its file rules accept,
+matches one of those globs, so the two cannot drift apart.
+
 Run: python3 tests/test_compose_godebug_is_literal.py
 """
 import pathlib
@@ -39,6 +44,7 @@ LIST_FORM = re.compile(r"""^\s*-\s*(["']?)GODEBUG(?:=(?P<v>.*?))?\1\s*(?:\s#.*)?
 MAP_FORM = re.compile(r"""^\s*(["']?)GODEBUG\1\s*:(?P<v>.*?)\s*(?:\s#.*)?$""")
 NOT_LITERAL = ("$", "{{", "{%")
 ENV_NAME = re.compile(r"(^|.*\.)env(\..*)?$")
+INPUTS = ROOT / "ops/ci/python-job-inputs.txt"
 SETS_GODEBUG = re.compile(r"(?<![A-Za-z0-9_])GODEBUG[\"']?\s*[=:]")
 
 
@@ -46,6 +52,20 @@ def compose_files():
     for p in sorted((ROOT / "ops").rglob("*compose*")):
         if p.is_file() and p.name.endswith(SUFFIXES):
             yield p
+
+
+def glob_rx(glob):
+    """A GitHub `paths` glob as ops/ci/goatbuilder-pr-inputs.py reads it."""
+    out = ""
+    for part in re.split(r"(\*\*/|\*\*|\*)", glob):
+        out += ("(?:.*/)?" if part == "**/" else ".*" if part == "**"
+                else "[^/]*" if part == "*" else re.escape(part))
+    return re.compile(out + "$")
+
+
+def input_globs():
+    return [glob_rx(s) for s in (l.strip() for l in INPUTS.read_text().splitlines())
+            if s and not s.startswith("#")]
 
 
 def is_compose(p):
@@ -147,6 +167,29 @@ class ComposeGodebugIsLiteral(unittest.TestCase):
         for line in ("# GODEBUG=fips140=on", "{# GODEBUG=x #}", "DefaultGODEBUG=(.*,)?fips140=only",
                      "      and fips140=only in its default GODEBUG. go version -m reports:"):
             self.assertEqual(godebug_settings(line), [], line)
+
+    def test_every_file_read_is_a_ci_input(self):
+        globs = input_globs()
+        read = sorted({p.relative_to(ROOT).as_posix()
+                       for p in (*compose_files(), *env_sources(), *ansible_yaml())})
+        self.assertGreater(len(read), 100)
+        missed = [f for f in read if not any(g.match(f) for g in globs)]
+        self.assertEqual(missed, [], "a file this test reads is not in %s" % INPUTS.relative_to(ROOT))
+
+    def test_every_name_form_read_is_a_ci_input(self):
+        # A new file of any form the rules read starts the test in CI.
+        # The names are built from parts: none is a file in the tree.
+        globs = input_globs()
+        new, ansible_new = "/".join(("ops", "new")), "/".join(("ops", "ansible", "new"))
+        names = ["%s/%scompose%s" % (new, a, s) for a in ("", "docker-", "x.") for s in SUFFIXES]
+        names += ["%s/%s" % (new, n) for n in (".env", "env", "env.sh", "env.conf.j2", "a.env", "a.env.j2",
+                                               ".env.example", "a.env.tmpl")]
+        names += ["%s/%s" % (ansible_new, n) for n in ("tasks/main.yml", "defaults/main.yaml")]
+        for n in names:
+            p = pathlib.PurePosixPath(n)
+            self.assertTrue(is_compose(p) or ENV_NAME.match(p.name) or n.startswith(ansible_new), n)
+        self.assertEqual([n for n in names if not any(g.match(n) for g in globs)], [],
+                         "a name this test reads is not in %s" % INPUTS.relative_to(ROOT))
 
     def test_the_godebug_lines_in_the_tree_are_read(self):
         # Each compose file that sets GODEBUG today is scanned, and its value

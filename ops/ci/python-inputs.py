@@ -167,10 +167,10 @@ NARROW = {
         "it walks ops for compose files only (rglob('*compose*'), .yml and .yml.j2) and reads each one's services",
     ),
     ("ops/**", "tests/test_compose_godebug_is_literal.py"): (
-        ("ops/**/*compose*.yml", "ops/**/*compose*.yml.j2", "ops/**/*compose*.yml.tmpl",
-         "ops/**/env", "ops/**/env.*", "ops/**/*.env.*", "ops/ansible/**"),
+        ("ops/**/*compose*.y*", "ops/**/env", "ops/**/env.*", "ops/**/*.env*", "ops/ansible/**"),
         "it walks ops for compose files (rglob('*compose*'), .yml, .yaml, .yml.j2, .yml.tmpl), env file sources "
-        "(.env, env.*, *.env*) and the YAML under ops/ansible, and reads each one's GODEBUG lines",
+        "(.env, env.*, *.env*) and the YAML under ops/ansible, and reads each one's GODEBUG lines; the globs are as wide "
+        "as its names (*compose*.y* holds .yml, .yaml, .yml.j2 and .yml.tmpl; *.env* holds .env and *.env)",
     ),
     ("ops/**/*.envrc", "tests/test_compose_godebug_is_literal.py"): (
         (),

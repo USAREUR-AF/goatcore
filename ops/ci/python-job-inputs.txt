@@ -131,10 +131,10 @@ goat-relay/benches/ready_gate.rs
 goat-relay/benches/routing_dispatch.rs
 goat-relay/src/**
 goat-relay/tests/bench_ready_gate.rs
-ops/**/*.env.*
+ops/**/*.env*
+ops/**/*compose*.y*
 ops/**/*compose*.yml
 ops/**/*compose*.yml.j2
-ops/**/*compose*.yml.tmpl
 ops/**/env
 ops/**/env.*
 ops/README.md
