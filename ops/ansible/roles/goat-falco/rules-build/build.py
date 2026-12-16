@@ -53,12 +53,19 @@ MACROS = [
      "evt.type in (connect, accept, accept4) and evt.dir=< and fd.l4proto in (tcp, udp)"),
 ]
 # Sigma field -> (Falco field, kind). kind: text (iglob), number, ip, initiated.
+# A text field may name two Falco fields; a value then matches either.
 FIELDS = {
     "process_creation": {
         "Image": ("proc.exepath", "text"),
         "CommandLine": ("proc.exeline", "text"),
         "ParentImage": ("proc.pexepath", "text"),
-        "ParentCommandLine": ("proc.pcmdline", "text"),
+        # Sigma's ParentCommandLine starts with the parent's argv[0]. Falco's
+        # proc.pcmdline starts with the parent's name (no path, at most 15
+        # characters) and proc.pexe holds its argv[0], so a value matches
+        # either: "/bin/java" finds a Java parent through proc.pexe, a
+        # script's path finds its interpreter through proc.pcmdline. A single
+        # value that spans argv[0]'s path and the arguments matches neither.
+        "ParentCommandLine": (("proc.pcmdline", "proc.pexe"), "text"),
         "User": ("user.name", "text"),
         "CurrentDirectory": ("proc.cwd", "text"),
         "ProcessId": ("proc.pid", "number"),
@@ -129,12 +136,17 @@ def item_condition(category, key, values):
     if any(v is None for v in values):
         raise Unmapped(f"{key} matches an empty value")
     if mods == ["exists"]:
-        return f"{falco} exists" if values[0] is True else f"not {falco} exists"
+        first = falco[0] if isinstance(falco, tuple) else falco
+        return f"{first} exists" if values[0] is True else f"not {first} exists"
     parts = []
     if kind == "text":
         if len(mods) > 1 or (mods and mods[0] not in TEXT_MODIFIERS):
             raise Unmapped(f"modifier {'|'.join(mods)} on {name}")
-        parts = [f"{falco} iglob {quote(glob_of(v, mods[0] if mods else None))}" for v in values]
+        fields = falco if isinstance(falco, tuple) else (falco,)
+        for v in values:
+            g = quote(glob_of(v, mods[0] if mods else None))
+            either = [f"{f} iglob {g}" for f in fields]
+            parts.append(either[0] if len(either) == 1 else "(" + " or ".join(either) + ")")
     elif kind == "number":
         if mods:
             raise Unmapped(f"modifier {'|'.join(mods)} on {name}")
@@ -262,7 +274,10 @@ def convert(rule, category):
         cond = cond[0]
     det.pop("timeframe", None)
     conds = {n: selection_condition(category, s) for n, s in det.items()}
-    return f"{CATEGORIES[category]} and ({parse_condition(cond, list(det), conds)})"
+    condition = f"{CATEGORIES[category]} and ({parse_condition(cond, list(det), conds)})"
+    if JINJA.search(condition):
+        raise Unmapped("a condition value holds template markup")
+    return condition
 
 
 def author_of(rule):

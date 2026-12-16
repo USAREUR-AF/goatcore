@@ -153,6 +153,15 @@ class SigmaConversion(unittest.TestCase):
         self.assertEqual(c, "sigma_inet_connection and ((evt.type=connect and fd.sport in (4444, 8080))"
                             " and not fd.snet=10.0.0.0/8)")
 
+    def test_a_parent_command_line_value_matches_the_parent_s_name_line_or_argv0(self):
+        # proc.pcmdline starts with the parent's name, not its path, so a
+        # value naming the parent's path is found through proc.pexe.
+        c = self.b.item_condition("process_creation", "ParentCommandLine|contains|all", ["/bin/java", "tomcat"])
+        self.assertEqual(c, '((proc.pcmdline iglob "*/bin/java*" or proc.pexe iglob "*/bin/java*")'
+                            ' and (proc.pcmdline iglob "*tomcat*" or proc.pexe iglob "*tomcat*"))')
+        c = self.b.item_condition("process_creation", "ParentCommandLine|exists", True)
+        self.assertEqual(c, "proc.pcmdline exists")
+
     def test_condition_grammar(self):
         c = self.rule({"a": {"User": "root"}, "b": {"Image": "/x"}, "c": {"Image": "/y"},
                        "condition": "(a and not b) or c"})
@@ -170,6 +179,7 @@ class SigmaConversion(unittest.TestCase):
             ({"keywords": ["evil"], "condition": "keywords"}, "keyword"),
             ({"selection": {"User": "a"}, "condition": "selection | count() > 3"}, "aggregation"),
             ({"selection": {"User": "a"}, "condition": "1 of filter_*"}, "no selection matches"),
+            ({"selection": {"CommandLine|contains": "{{ x }}"}, "condition": "selection"}, "template markup"),
         ]
         for det, why in cases:
             with self.assertRaisesRegex(self.b.Unmapped, why):

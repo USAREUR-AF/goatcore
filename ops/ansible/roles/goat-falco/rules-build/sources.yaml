@@ -17,7 +17,7 @@ falco_rules:
 sigma:
   repo: https://github.com/SigmaHQ/sigma
   tag: r2026-07-01
-  commit: 19aee0af973becc96465791d9401272ca2841bf1
+  commit: 552f3fee420ef232a8e5790c4fae591847e32347  # r2026-07-01^{}, the commit the annotated tag names
   license: DRL-1.1
   license_text: rules-build/sigma/LICENSE.Detection.Rules.md
   # rules/linux, vendored under rules-build/sigma less the files in omitted.
