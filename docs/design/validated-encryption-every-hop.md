@@ -325,7 +325,7 @@ A Go program in FIPS mode negotiates X25519MLKEM768 unless it sets its group lis
 
 ## 8. Inventory: each component, its module today, and the probe that proves it
 
-Read from goatcore `main` at `c1963824` (the rows for the data router, Kratos and Hydra, Traefik, `goat-pod-api` and grant-crypto at `224530a8`) and goatstuff `main` on 2026-12-08: each image's Dockerfile and lock file, the role defaults that name upstream images, and `ops/pins/fleet-pins.yaml`. "Module today" is what the image that goatnets run links now. A component counts as validated only when the probe in its row passes on a running goatnet (§6, validation) and its module's certificate is in §3. The probe column names the probe of §2 for that component: where it exists in the tree, its path; otherwise the design row that adds it.
+Read from goatcore `main` at `c1963824` (the rows for the data router, Kratos and Hydra, Traefik, `goat-pod-api` and grant-crypto at `224530a8`; the `goat-relay` source build and the `crates/` row from the root and `crates/` `Cargo.lock` as #3695 leaves them) and goatstuff `main` on 2026-12-08: each image's Dockerfile and lock file, the role defaults that name upstream images, and `ops/pins/fleet-pins.yaml`. "Module today" is what the image that goatnets run links now. A component counts as validated only when the probe in its row passes on a running goatnet (§6, validation) and its module's certificate is in §3. The probe column names the probe of §2 for that component: where it exists in the tree, its path; otherwise the design row that adds it.
 
 ### 8.1 Components
 
