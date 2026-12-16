@@ -20,7 +20,8 @@ A component whose exposure is `none` declares that and nothing else.
 Reported: a component with no stanza; a missing or unknown field; an exposure or
 switch outside the lists; a switch without its argument; a play that does not exist
 or lacks a throw or lift tag; no drill; a drill record that does not exist; a drill
-that finished before the last commit to the component's stanza or its deploy_playbook
+that finished before the last commit to the component's stanza (its drill: line left out)
+or its deploy_playbook
 (in a shallow clone that history is missing, and the drill's age is reported as unread).
 
 Until every component has a stanza this reports and exits 0 (ADR 1340: "the check
@@ -82,26 +83,34 @@ def _tags_in(node, out):
     return out
 
 
-def _stanza_lines(text, component):
-    """1-based first and last line of the component's mitigation: stanza in the pin table."""
+def _stanza_ranges(text, component):
+    """1-based (first, last) line ranges of the component's mitigation: stanza, without its
+    drill: line: the tool writes that line after the drill finishes, so it never dates the stanza."""
     lines = text.splitlines()
     try:
         i = lines.index(f"  {component}:") + 1
     except ValueError:
-        return None
+        return []
     while i < len(lines) and lines[i] != "    mitigation:":
         if re.match(r"^  [A-Za-z0-9_-]+:", lines[i]):
-            return None
+            return []
         i += 1
     if i == len(lines):
-        return None
-    first = last = i
+        return []
+    keep = [i]
     for j in range(i + 1, len(lines)):
         if lines[j].startswith("      "):
-            last = j
+            if not lines[j].startswith("      drill:"):
+                keep.append(j)
         elif lines[j].strip():
             break
-    return first + 1, last + 1
+    ranges = []
+    for n in keep:
+        if ranges and ranges[-1][1] == n:
+            ranges[-1][1] = n + 1
+        else:
+            ranges.append([n + 1, n + 1])
+    return [tuple(r) for r in ranges]
 
 
 def _git_time(repo, *args):
@@ -145,9 +154,9 @@ def _check_drill(repo, name, entry, stanza, text, out):
         out.append(Finding(name, "drill-age-unread", "shallow clone: the stanza's and play's history is not here"))
         return
     changed = []
-    span = _stanza_lines(text, name)
-    if span:
-        t = _git_time(repo, f"-L{span[0]},{span[1]}:{PINS}")
+    ranges = _stanza_ranges(text, name)
+    if ranges:
+        t = _git_time(repo, *[f"-L{a},{b}:{PINS}" for a, b in ranges])
         if t:
             changed.append(("its mitigation: stanza", t))
     play = entry.get("deploy_playbook")
@@ -199,8 +208,11 @@ def _check_stanza(repo, name, entry, text, out):
         if not isinstance(play, dict) or any(k not in play for k in PLAY_KEYS):
             out.append(Finding(name, "missing-field", "play needs playbook, throw and lift"))
         else:
-            path = os.path.join(repo, "ops/ansible", str(play["playbook"]))
-            if not os.path.isfile(path):
+            base = os.path.realpath(os.path.join(repo, "ops/ansible"))
+            path = os.path.realpath(os.path.join(base, str(play["playbook"])))
+            if os.path.commonpath([base, path]) != base:
+                out.append(Finding(name, "missing-play", f"{play['playbook']} is not under ops/ansible/"))
+            elif not os.path.isfile(path):
                 out.append(Finding(name, "missing-play", f"ops/ansible/{play['playbook']} does not exist"))
             else:
                 try:
