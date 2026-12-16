@@ -177,7 +177,9 @@ func (s *Server) loadMeshMoveReviews(r *http.Request, user *userDetail) {
 	if !user.CanMovePeer || actor.IdentityID == "" || s.Onboard == nil {
 		return
 	}
-	rows, err := s.Onboard.ListMeshMoveReviews(r.Context(), actor.IdentityID, idpFromCtx(r.Context()).Key,
+	ctx, cancel := context.WithTimeout(r.Context(), meshMovePageReadBudget)
+	defer cancel()
+	rows, err := s.Onboard.ListMeshMoveReviews(ctx, actor.IdentityID, idpFromCtx(r.Context()).Key,
 		r.PathValue("id"), strings.TrimSpace(s.Cfg.NotifyGoatnet), time.Now())
 	if err != nil {
 		slog.WarnContext(r.Context(), "could not load mesh move reviews", "error", err)

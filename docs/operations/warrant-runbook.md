@@ -346,6 +346,15 @@ cannot tell whether that file is current: `membership.py --check` with the same
    `../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini warrant-membership.yml -e target=<site>_hosts`.
    The converger applies it on its next pass.
 
+**When a replacement device has taken a bound name,** verify the replacement's
+live NetBird ID and the previous ID in the ordinary declaration. To write a
+quarantine hold for the replacement, run the usual governed hold command with
+`--peer-id <replacement-id> --strip-others --write-entry
+--replace-stale-binding <previous-id>`. Review what the change means for both
+devices, including where the previous device now gets its membership. An
+existing quarantine or dormancy hold needs a separate reviewed correction.
+Verify that the converger applies the reviewed hold to the replacement ID.
+
 ### Roll out console Move Group
 
 For each enforcing scope, upgrade the warrant converger before enabling the

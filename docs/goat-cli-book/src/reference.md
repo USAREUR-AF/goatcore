@@ -2758,6 +2758,7 @@ Selects the peers currently in --from (all of them, or the subset named by --han
 | `--mgmt-url <MGMT_URL>` | Override the NetBird mgmt URL (else the profile's) |  |
 | `--json` | Emit the plan/result as JSON |  |
 | `--write-entry` | On a scope governed by warrant (its `ops/warrant/membership/<scope>/_scope.yaml` says `converge: enforce`), add the entry that expresses this move to the scope directory instead of changing the mesh: edited in place where the peer already has an entry, else into `holds.yaml` / `services.yaml` / `people.yaml` by kind. Commit it and open a PR; the converger applies it |  |
+| `--replace-stale-binding <REPLACE_STALE_BINDING>` | When writing a quarantine hold for --peer-id, replace the stale ordinary binding only if it still names this previous ID |  |
 | `--owner <OWNER>` | `owner:` of the written/printed entry (default: your operator handle) |  |
 | `--reason <REASON>` | `reason:` of the written/printed entry (≤200 chars) |  |
 | `--expires <EXPIRES>` | `expires:` (YYYY-MM-DD) of the written/printed entry. Default: 7 days for a quarantine hold, 90 days for P2P / PLATFORM-ADMIN / BREAKGLASS / EXTERNAL-INFRA, none otherwise |  |

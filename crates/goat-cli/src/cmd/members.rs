@@ -114,6 +114,10 @@ pub enum MembersCmd {
         /// the converger applies it.
         #[arg(long)]
         write_entry: bool,
+        /// When writing a quarantine hold for --peer-id, replace the stale
+        /// ordinary binding only if it still names this previous ID.
+        #[arg(long, requires_all = ["peer_id", "write_entry", "strip_others"], conflicts_with = "apply")]
+        replace_stale_binding: Option<String>,
         /// `owner:` of the written/printed entry (default: your operator handle).
         #[arg(long)]
         owner: Option<String>,
@@ -147,6 +151,7 @@ pub async fn run(ctx: &super::Ctx, op: MembersCmd) -> anyhow::Result<()> {
             mgmt_url,
             json,
             write_entry,
+            replace_stale_binding,
             owner,
             reason,
             expires,
@@ -170,6 +175,7 @@ pub async fn run(ctx: &super::Ctx, op: MembersCmd) -> anyhow::Result<()> {
                     mgmt_url,
                     json,
                     write_entry,
+                    replace_stale_binding,
                     owner,
                     reason,
                     expires,
@@ -197,6 +203,7 @@ struct MoveArgs {
     mgmt_url: Option<String>,
     json: bool,
     write_entry: bool,
+    replace_stale_binding: Option<String>,
     owner: Option<String>,
     reason: Option<String>,
     expires: Option<String>,
@@ -717,6 +724,13 @@ async fn run_move(ctx: &super::Ctx, a: MoveArgs) -> anyhow::Result<()> {
         BTreeSet::new()
     };
 
+    if a.replace_stale_binding.is_some() {
+        anyhow::ensure!(
+            to_g.name == format!("{prefix}-QUARANTINED"),
+            "--replace-stale-binding applies only to a quarantine hold"
+        );
+    }
+
     let now = chrono::Utc::now();
     let plan = build_plan(&peers, &from_g.name, &to_g.name, &sel, now);
 
@@ -896,6 +910,10 @@ async fn run_move(ctx: &super::Ctx, a: MoveArgs) -> anyhow::Result<()> {
     }
 
     if plan.movers.is_empty() && !((ory_plane || markers) && !selectors.is_empty()) {
+        anyhow::ensure!(
+            a.replace_stale_binding.is_none(),
+            "--replace-stale-binding requires the selected peer to be in the source group"
+        );
         eprintln!("nothing to do (idempotent: selection already at destination or empty)");
         return Ok(());
     }
@@ -1293,7 +1311,7 @@ fn prepare_move_declaration(
         .or_else(|| default_expires(&form));
     let mut entry = MembershipEntry::with_form(&mover.name, form, &owner, &reason, expires);
     entry.peer_id = Some(mover.peer_id.clone());
-    let prepared = prepare_entry(dir, &decl, target, entry)?;
+    let prepared = prepare_entry(dir, &decl, target, entry, None)?;
     let excluded = super::warrant::membership_excluded_prefixes(ctx, env, None, "members move")?;
     let effective = super::warrant::review_membership_move(
         decl,
@@ -1326,7 +1344,7 @@ fn governed_move(
     plan: &Plan,
 ) -> anyhow::Result<()> {
     use super::warrant::{
-        entry_yaml, load_decl, membership_path, target_fragment, write_entry, EntryForm,
+        entry_yaml, load_decl, membership_path, target_fragment, write_entry_edit, EntryForm,
         MembershipEntry,
     };
     let form = move_form(prefix, from, to, a.strip_others)?;
@@ -1401,7 +1419,8 @@ fn governed_move(
         })?;
         let mut written = BTreeSet::new();
         for e in entries {
-            let (_, file) = write_entry(&p, env, target, e)?;
+            let (_, file) =
+                write_entry_edit(&p, env, target, e, a.replace_stale_binding.as_deref())?;
             written.insert(file.display().to_string());
         }
         eprintln!(

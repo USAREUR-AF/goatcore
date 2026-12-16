@@ -1939,6 +1939,7 @@ func (s *Server) resolveAccess(ctx context.Context, identity *kratos.Identity) m
 }
 
 func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
+	moveReadDeadline := time.Now().Add(meshMoveRequestBudget)
 	idp := idpFromCtx(r.Context())
 	id := r.PathValue("id")
 	cli := s.Kratos[idp.Key]
@@ -1962,8 +1963,6 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		MovePreviewAvailable: s.movePlannerAvailable(),
 	}
 	ud.Access = s.resolveAccess(r.Context(), identity)
-	s.loadMeshMoveControls(r.Context(), identity, ud)
-	s.loadMeshMoveReviews(r, ud)
 	if ud.CanMovePeer {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -2009,6 +2008,12 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 			AudienceCSV:  strings.Join(cs.GrantAccessTokenAudience, ", "),
 		})
 	}
+	// Keep optional Move Group reads within the page budget after the other
+	// sections have loaded, with time left to render the response.
+	moveCtx, cancelMoveReads := context.WithDeadline(r.Context(), moveReadDeadline)
+	defer cancelMoveReads()
+	s.loadMeshMoveControls(moveCtx, identity, ud)
+	s.loadMeshMoveReviews(r.WithContext(moveCtx), ud)
 	s.render(w, r, "user_detail", &pageVars{
 		Title:               identity.Email() + " — " + idp.Label,
 		User:                ud,

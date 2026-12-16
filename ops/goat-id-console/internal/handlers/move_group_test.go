@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 )
@@ -21,9 +22,11 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 		status      int
 		token       string
 		watcherDown bool
+		slowGroups  bool
 	}{
 		{name: "empty group list", status: http.StatusOK, token: "fixture-planner"},
 		{name: "group lookup fails", status: http.StatusBadGateway, token: "fixture-planner"},
+		{name: "group lookup times out", status: http.StatusOK, token: "fixture-planner", slowGroups: true},
 		{name: "watcher unavailable", status: http.StatusOK, token: "fixture-planner", watcherDown: true},
 		{name: "planner not configured"},
 		{name: "planner shares watcher token", token: "fixture-watcher"},
@@ -77,6 +80,14 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 						w.WriteHeader(http.StatusForbidden)
 						return
 					}
+					if tc.slowGroups {
+						select {
+						case <-r.Context().Done():
+						case <-time.After(meshMovePageReadBudget + time.Second):
+							t.Error("planner group lookup exceeded the page budget")
+						}
+						return
+					}
 					w.WriteHeader(tc.status)
 					if tc.watcherDown {
 						_, _ = w.Write([]byte(`[{"name":"ZAGROS-OBSERVER"},{"name":"zagros-observer"}]`))
@@ -108,6 +119,12 @@ func TestUserDetailMoveGroup_DestinationGroupsUnavailable(t *testing.T) {
 			if tc.status == 0 {
 				wantLookups = 0
 				wantCopy = []string{peerName, "Move preview is currently unavailable."}
+			}
+			if tc.slowGroups {
+				wantCopy = []string{peerName, "ZAGROS-DEVELOPER", "Move preview is currently unavailable."}
+				if strings.Contains(rec.Body.String(), "data-move-preview-url") {
+					t.Error("timed-out planner exposes the preview URL")
+				}
 			}
 			if got := groupLookups.Load(); got != wantLookups {
 				t.Fatalf("group lookups = %d, want %d", got, wantLookups)

@@ -38,8 +38,9 @@ type meshMovePlan struct {
 // The route budget includes authorization and target lookup and stays below
 // the console server's write timeout. Keep a reserve for saving a receipt.
 const (
-	meshMoveRequestBudget = 25 * time.Second
-	meshMoveReceiptBudget = 2 * time.Second
+	meshMoveRequestBudget  = 25 * time.Second
+	meshMoveReceiptBudget  = 2 * time.Second
+	meshMovePageReadBudget = 2 * time.Second
 )
 
 func meshMoveWithin(budget time.Duration, next http.HandlerFunc) http.Handler {
@@ -182,6 +183,8 @@ func (s *Server) loadMeshMoveControls(ctx context.Context, identity *kratos.Iden
 	if !user.CanMovePeer || !user.MovePreviewAvailable {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, meshMovePageReadBudget)
+	defer cancel()
 	client := s.movePlannerClient()
 	view, err := s.resolveMeshMoveAccess(ctx, identity, client)
 	if err != nil {
@@ -194,6 +197,9 @@ func (s *Server) loadMeshMoveControls(ctx context.Context, identity *kratos.Iden
 	groups, err := meshMoveGroups(ctx, client)
 	if err != nil {
 		slog.WarnContext(ctx, "could not load move destination groups", "identity_id", identity.ID, "error", err)
+		if ctx.Err() != nil {
+			return
+		}
 	}
 	user.MoveGroups = groups
 	watcherPeers := make(map[string]bool, len(user.Access.Peers))

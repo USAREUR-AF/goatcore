@@ -244,11 +244,12 @@ The warrant planner requires the name to identify exactly one live peer with
 that ID. If the name is ambiguous or its ID differs, the planner reports a
 blocked change. If the name is absent, the planner reports the missing name.
 A stale binding blocks ordinary reconciliation for the conflicting name and
-ID. A separately declared quarantine or dormancy hold, or a declaration whose
-effective changes only remove current access, can still apply when the
-current name identifies a unique peer and satisfies its own binding, if
-present. Entries that omit `peer_id` retain name-based matching. Adding,
-changing or dropping a binding requires widening review.
+ID. A separately declared quarantine or dormancy hold can still apply when
+the current name identifies a unique peer and satisfies its own binding, if
+present. The same rule allows an independently resolved declaration or baseline
+to remove access without adding any groups. Entries that omit `peer_id`
+retain name-based matching. Adding, changing or dropping a binding requires
+widening review.
 
 For a governed console move, the CLI substitutes the generated entry in an
 in-memory declaration and runs the same membership planner as the converger.
@@ -445,7 +446,10 @@ For report-only and explicitly ungoverned scopes, Move Group confirmation
 provides a copyable, mesh-only CLI command scoped to the reviewed peer and
 groups. The operator runs it with their administrator profile. The CLI
 resolves authority and checks the exact peer's source and lifecycle
-membership again before adding it to the destination.
+membership again before adding it to the destination. The live NetBird write
+is a separate request, so a hold can take effect between that check and the
+write. Use the hold and release workflow for a device undergoing a lifecycle
+change.
 When the console cannot establish authority, it shows which configuration to
 check and withholds the handoff.
 
@@ -462,7 +466,13 @@ and groups with `MOVE_PLANNER_NB_TOKEN` on the HTTPS read-only management route.
 An unavailable enrollment watcher leaves planner-owned devices available
 for Move Group. Access and hold release continue to use watcher data. A
 missing planner token or reuse of the enrollment watcher's token disables
-the planner. The governed operator CLI creates the hold via `--strip-others`.
+the planner. The identity page gives its optional planner and receipt reads
+their own time limits inside the page budget, so a slow planner leaves the
+other identity sections available. The governed operator CLI creates the hold
+via `--strip-others`. When a unique replacement has taken the device name, an
+exact-ID quarantine hold can explicitly replace a stale ordinary binding with
+`--replace-stale-binding`. The writer requires the previous declared ID and
+the new live ID. Existing containment requires a separate reviewed correction.
 
 Quarantine is a `hold: quarantine` entry; release is reverting the commit that
 added it. A peer has one entry, so a hold replaces any `grant`/`absent`/`exact`

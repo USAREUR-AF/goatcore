@@ -216,10 +216,9 @@ pub fn plan_membership(
             }),
             _ => false,
         };
-        let removes_only = entry.is_some()
-            && desired
-                .as_ref()
-                .is_some_and(|groups| groups.is_subset(&current));
+        let removes_only = desired
+            .as_ref()
+            .is_some_and(|groups| groups.is_subset(&current));
         let safe_independent_change = (containment || removes_only)
             && names.get(p.name.as_str()).copied().flatten() == Some(p.id.as_str());
         if blocked_names.contains(p.name.as_str())
@@ -652,6 +651,34 @@ mod tests {
             assert_eq!(independently_held.remove, ["ZAGROS-DEV-DEVELOPER"]);
         }
     }
+    #[test]
+    fn stale_binding_allows_baseline_removals_after_a_rename() {
+        let declaration = decl(
+            "enforce",
+            "\n  - peer: old-name\n    peer_id: peer-a\n    exact: [ZAGROS-DEV-DEVELOPER]\n    owner: operator\n    reason: move",
+        );
+        let peers = [
+            peer(
+                "peer-a",
+                "current-name",
+                &["ZAGROS-DEV-DEVELOPER", "ZAGROS-DEV-OBSERVER"],
+            ),
+            peer("peer-b", "old-name", &["ZAGROS-DEV-DEVELOPER"]),
+        ];
+        let groups = all_groups();
+        let baseline = BTreeMap::from([("peer-a".into(), key(&["ZAGROS-DEV-OBSERVER"]))]);
+        let plan = plan_membership(&declaration, P, &[], &peers, &baseline, &groups).unwrap();
+        let renamed = row(&plan, "current-name");
+        assert_eq!(renamed.status, Status::Drift);
+        assert_eq!(renamed.remove, ["ZAGROS-DEV-DEVELOPER"]);
+        assert!(renamed.add.is_empty());
+        assert_eq!(row(&plan, "old-name").status, Status::Blocked);
+
+        let baseline = BTreeMap::from([("peer-a".into(), key(&["ZAGROS-DEV-P2P"]))]);
+        let plan = plan_membership(&declaration, P, &[], &peers, &baseline, &groups).unwrap();
+        assert_eq!(row(&plan, "current-name").status, Status::Blocked);
+    }
+
     #[test]
     fn stale_binding_allows_only_effective_removals_under_an_independent_name() {
         let declaration = decl(

@@ -94,11 +94,17 @@ what the device actually listens on.
 ## Revoke — and the sweep that keeps the clique honest
 
 In an enforcing Warrant scope, revoke P2P in the device's membership
-declaration. Remove the P2P grant from `grant` or `exact`. If the baseline
-also grants P2P, remove it from the baseline or explicitly list P2P under
-`absent` in a grant/absent entry. Review, merge and deploy the declaration, then
-verify the converger removed P2P and the device retained its role groups.
-Update the setup key if it still grants P2P.
+declaration. Remove P2P from `grant` or `exact`. If that leaves the entry
+with no groups or other membership change, delete the entry when the baseline
+already gives the device the intended groups. When the baseline still grants
+P2P, remove P2P from the baseline or use a grant/absent entry with P2P under
+`absent`. Preserve any other grants and removals the device still needs.
+
+For a persistent `absent` entry, remove the original P2P expiry if no remaining
+grant requires it. If the entry must expire, remove P2P from the baseline so
+expiry cannot restore it. Review, merge and deploy the declaration, then verify
+the converger removed P2P and the device retained its role groups. Update the
+setup key if it still grants P2P.
 
 Where direct membership writes are authorized, remove the peer from
 `<SCOPE>-P2P` and remove P2P from its key if present. Direct removal takes
