@@ -76,6 +76,15 @@ class Wiring(unittest.TestCase):
             if "token" in str(t.get("ansible.builtin.copy", {}).get("content", "")).lower() \
                     or "slurp" in str(t) or "_cfg" in str(t):
                 self.assertTrue(t.get("no_log"), f"{t['name']}: hides the token and the host's other logins")
+        tok = [t for t in login[0]["block"] if "READ_TOKEN" in str(t)]
+        self.assertEqual(len(tok), 1, "one task handles the token")
+        self.assertIn("ansible.builtin.command", tok[0], "the token goes on stdin, not as a copy's content")
+        self.assertIn("READ_TOKEN", tok[0]["ansible.builtin.command"]["stdin"])
+        self.assertNotIn("READ_TOKEN", str(tok[0]["ansible.builtin.command"]["argv"]), "never in argv")
+        self.assertTrue(tok[0].get("no_log"))
+        for t in flat(login[0]["block"]):
+            self.assertNotIn("READ_TOKEN", str(t.get("ansible.builtin.copy", {})),
+                             f"{t['name']}: a copy's content is staged in a temp file on disk")
         self.assertNotIn("docker login", LOGIN.read_text().replace("`docker login` cannot", ""),
                          "the host is never logged in with a stored credential")
         for t in main:

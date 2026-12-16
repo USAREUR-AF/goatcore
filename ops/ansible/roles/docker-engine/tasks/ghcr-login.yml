@@ -56,14 +56,25 @@
         quiet: true
       when: docker_registry_token_dir_require_tmpfs | default(true) | bool
 
+    # Given on stdin, never as a copy's content: `copy` stages its content in a
+    # temp file under the controller's ~/.ansible/tmp and the host's remote_tmp,
+    # both on disk. A command's stdin travels inside the module's arguments, which
+    # pipelining (ops/ansible/ansible.cfg) sends over the SSH session with no file
+    # on either side. The file is written beside its final name in the RAM
+    # directory and renamed into place, so a reader sees the old token or the new.
     - name: The token for ghcr.io (user name, then token)
-      ansible.builtin.copy:
-        dest: "{{ _token_dir }}/ghcr.io"
-        content: "{{ ghcr_login_user | default('goat-deploy') }}\n{{ lookup('env', 'GOAT_REGISTRY_READ_TOKEN') | default(lookup('env', 'GHCR_READ_TOKEN'), true) }}\n"
-        owner: "{{ _owner }}"
-        mode: "0600"
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - 'umask 077 && cat > "$1.new" && chown "$2" "$1.new" && mv -f "$1.new" "$1"'
+          - sh
+          - "{{ _token_dir }}/ghcr.io"
+          - "{{ _owner }}"
+        stdin: "{{ ghcr_login_user | default('goat-deploy') }}\n{{ lookup('env', 'GOAT_REGISTRY_READ_TOKEN') | default(lookup('env', 'GHCR_READ_TOKEN'), true) }}"
       no_log: true
-      diff: false
+      # Replaced by each run's token, which is the point; not a drift to report.
+      changed_when: false
 
     - name: The credential helper Docker reads the token through
       ansible.builtin.copy:
@@ -88,14 +99,19 @@
         owner: "{{ _owner }}"
         mode: "0700"
 
+    # On stdin, as the token: the config holds the host's other registry logins.
     - name: Docker asks the helper for ghcr.io, and holds no stored ghcr.io login
-      ansible.builtin.copy:
-        dest: "{{ _client_config }}"
-        content: "{{ _cfg | to_nice_json }}\n"
-        owner: "{{ _owner }}"
-        mode: "0600"
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - 'umask 077 && cat > "$1.new" && chown "$2" "$1.new" && mv -f "$1.new" "$1"'
+          - sh
+          - "{{ _client_config }}"
+          - "{{ _owner }}"
+        stdin: "{{ _cfg | to_nice_json }}"
       no_log: true
-      diff: false
+      changed_when: false
       vars:
         _was: "{{ (ghcr_docker_config.content | default('') | b64decode | from_json) if (ghcr_docker_config.content | default('') | length > 0) else {} }}"
         _helper: "{{ _helper_path | basename | regex_replace('^docker-credential-', '') }}"

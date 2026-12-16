@@ -231,7 +231,7 @@ pub(super) fn site_phase_command(repo: &Path, s: &Site, cmd: &str, rs: &RunState
     }
     c.envs(rs.minted.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     // The registry read token for the phase's plays (src/registry_token.rs).
-    crate::registry_token::apply(&mut c);
+    crate::registry_token::apply(repo, &mut c);
     c
 }
 

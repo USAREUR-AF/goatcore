@@ -34,13 +34,16 @@ operator's secret store; no host holds anything that can mint a new token.
 | Step | Where | What |
 |---|---|---|
 | Mint | `crates/goatbuilder/src/registry_token.rs`, called from `push::ansible_cmd` (every play goatbuilder runs) and `standup::phases::site_phase_command` (every standup phase) | signs a JWT with the App key (RS256), asks `POST /app/installations/<id>/access_tokens` for `{"permissions": {"packages": "read"}}`, and hands the token to the play as `GOAT_REGISTRY_READ_TOKEN`. A held token is reused while it has 30 minutes left. The token is withheld from every line of output. A failure is GB-685, said once per run |
-| Hold | `ops/ansible/roles/docker-engine/tasks/ghcr-login.yml` | writes the user name and token to `/run/goat/registry/ghcr.io` (root, 0600, in a 0700 directory), after checking the directory is on tmpfs; nothing is written when it is not |
+| Hold | `ops/ansible/roles/docker-engine/tasks/ghcr-login.yml` | writes the user name and token to `/run/goat/registry/ghcr.io` (root, 0600, in a 0700 directory), after checking the directory is on tmpfs; nothing is written when it is not. The token reaches the host on a command's standard input, never as a `copy` task's content, which Ansible stages in a temp file on disk |
 | Read | `ops/ansible/roles/docker-engine/files/docker-credential-goat`, installed as `/usr/local/bin/docker-credential-goat` | `credHelpers: {"ghcr.io": "goat"}` in root's Docker config makes every pull on the host (`docker pull`, `docker compose pull`, `community.docker` modules, `docker manifest inspect`) ask the helper. `get` serves the file, `store` is refused, so `docker login` cannot write a credential back |
 | Migrate | the same tasks | a stored `ghcr.io` login in root's Docker config is removed the first time a token is put in its place; other registries' logins and helpers are kept |
 
 The App needs one permission, read access to packages, and is installed on the
-packages the goatnet pins. goatbuilder reads three variables, resolved from the
-secret store for the command:
+packages the goatnet pins. goatbuilder reads three variables from its own
+environment (a run under `ops/scripts/with-secrets`, or values exported); when
+that holds none of them and the declared secret store does, it reads them once a
+run through `ops/scripts/with-secrets`, which prints them to goatbuilder over a
+pipe, so they are held in its memory only:
 
 | Variable | Holds |
 |---|---|
@@ -51,6 +54,14 @@ secret store for the command:
 
 `goatbuilder doctor` reports the row `secret:registry-app`: configured, declared
 in the store, configured in part (GB-685), or not configured.
+
+No token is written to the controller's disk or the host's disk on the way.
+goatbuilder hands it to `ansible-playbook` in the environment; the task gives it
+to the host in its module arguments, and with pipelining (`pipelining = true` in
+`ops/ansible/ansible.cfg`) those travel over the SSH session with no temp file on
+either side. A host reached without pipelining (an SSM connection) gets the
+module, token included, as a file under its `remote_tmp` for the length of that
+one task, which Ansible removes when the task ends.
 
 Each play starts with at least 30 minutes of its token left. A pull later
 than that in the same play fails with `unauthorized`; the run resumes from that

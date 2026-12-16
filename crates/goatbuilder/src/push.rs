@@ -993,7 +993,7 @@ pub(crate) fn ansible_cmd(repo: &Path, tool: &str, args: &[String]) -> Cmd {
     if tool == "preflight" {
         // A play's hosts pull with the registry read token minted for it, when
         // the checkout configures the App (src/registry_token.rs).
-        crate::registry_token::apply(&mut c);
+        crate::registry_token::apply(repo, &mut c);
         c.arg("../scripts/ansible-preflight.sh");
     } else {
         c.arg(tool);

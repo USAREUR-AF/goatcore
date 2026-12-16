@@ -11,6 +11,9 @@
 //! Nothing is minted when no App is configured: a deploy that pulls only public
 //! images, or one still supplying GHCR_READ_TOKEN, runs as before.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -176,12 +179,105 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// The App's variables, wherever the operator keeps them: goatbuilder's own
+/// environment (a run under ops/scripts/with-secrets, or exported), else the
+/// declared secret store. `store` is asked only when the environment holds none.
+pub(crate) fn resolve_app(
+    get: &dyn Fn(&str) -> Option<String>,
+    store: &dyn Fn() -> Option<HashMap<String, String>>,
+) -> Option<Result<App, String>> {
+    if let Some(found) = from_env(get) {
+        return Some(found);
+    }
+    let held = store()?;
+    from_env(&|k| held.get(k).cloned())
+}
+
+/// The App's variable names, in the order [`store_read_cmd`] prints them.
+const NAMES: [&str; 4] = [APP_ID, INSTALLATION_ID, APP_KEY, API_URL];
+
+/// The command that reads the App's variables from the declared store:
+/// ops/scripts/with-secrets resolves the checkout's references for one `sh`,
+/// which prints the four values NUL-separated to this process over a pipe. No
+/// value is in an argument, a file or the output.
+pub(crate) fn store_read_cmd(repo: &Path) -> Cmd {
+    let script = NAMES
+        .iter()
+        .map(|n| format!("\"${{{n}:-}}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut c = Cmd::new(repo.join("ops/scripts/with-secrets"));
+    c.args(["sh", "-c", &format!("printf '%s\\0' {script}")])
+        .current_dir(repo);
+    c
+}
+
+/// The NUL-separated values [`store_read_cmd`] prints, by name; an empty one is
+/// left out.
+pub(crate) fn parse_store_read(out: &[u8]) -> HashMap<String, String> {
+    NAMES
+        .iter()
+        .zip(out.split(|b| *b == 0))
+        .filter_map(|(n, v)| {
+            let v = String::from_utf8_lossy(v).to_string();
+            (!v.is_empty()).then(|| (n.to_string(), v))
+        })
+        .collect()
+}
+
+static STORE: Mutex<Option<Option<HashMap<String, String>>>> = Mutex::new(None);
+
+/// The App's variables from the declared store, read once per run: `None` when
+/// the store declares none of them (nothing is resolved then) or the read failed
+/// (said once, as GB-685).
+fn from_store(repo: &Path) -> Option<HashMap<String, String>> {
+    let mut held = STORE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(done) = held.as_ref() {
+        return done.clone();
+    }
+    let names: Vec<String> = NAMES[..3].iter().map(|n| n.to_string()).collect();
+    let got = if crate::secrets::available(repo, &names).is_empty() {
+        None
+    } else {
+        match store_read_cmd(repo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                let vals = parse_store_read(&o.stdout);
+                for v in vals.values() {
+                    crate::redact::known(v);
+                }
+                Some(vals)
+            }
+            Ok(o) => {
+                let why = String::from_utf8_lossy(&o.stderr);
+                report_once(&format!(
+                    "GB-685: the secret store declares the registry App, and ops/scripts/with-secrets could not read it ({})",
+                    why.trim().lines().last().unwrap_or("no message")
+                ));
+                None
+            }
+            Err(e) => {
+                report_once(&format!(
+                    "GB-685: could not start ops/scripts/with-secrets to read the registry App: {e}"
+                ));
+                None
+            }
+        }
+    };
+    *held = Some(got.clone());
+    got
+}
+
 /// The token for the next play: the held one while it has 30 minutes left,
 /// else a new one. `None` with no App configured. A failure is reported once
 /// per run on stderr and leaves the play without a minted token; the host's
 /// read check then stops the deploy before it changes anything (GB-683).
-pub(crate) fn for_play(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let app = match from_env(get)? {
+pub(crate) fn for_play(repo: &Path) -> Option<String> {
+    let app = match resolve_app(&|k| std::env::var(k).ok(), &|| from_store(repo))? {
         Ok(app) => app,
         Err(why) => {
             report_once(&why);
@@ -219,8 +315,8 @@ fn report_once(why: &str) {
 }
 
 /// Hand a play's command the token, when an App is configured.
-pub(crate) fn apply(c: &mut Cmd) {
-    if let Some(t) = for_play(&|k| std::env::var(k).ok()) {
+pub(crate) fn apply(repo: &Path, c: &mut Cmd) {
+    if let Some(t) = for_play(repo) {
         c.env(TOKEN_ENV, t);
     }
 }
@@ -248,7 +344,7 @@ pub(crate) fn doctor_row(
         ),
         None if stored => crate::shared::ok(
             NAME,
-            "declared in the secret store: each play's hosts pull with a packages:read token minted for it, valid one hour".to_string(),
+            "declared in the secret store: goatbuilder reads it from the store once a run and mints each play's packages:read token, valid one hour".to_string(),
         ),
         None if pat => crate::shared::check(
             NAME,
@@ -271,32 +367,78 @@ mod tests {
     use std::net::TcpListener;
     use std::process::Command;
 
-    /// A throwaway RSA key in GitHub's format (PKCS#1 PEM), and its public half.
-    fn key() -> (tempfile::TempDir, String, std::path::PathBuf) {
+    /// A throwaway RSA key as PEM, and its public half. `pkcs1` gives GitHub's
+    /// format (an RSA private key); otherwise PKCS#8. Made with commands OpenSSL
+    /// and LibreSSL both have: PKCS#8 first, then its inner RSA key cut out with
+    /// asn1parse (for a 2048-bit key the inner key's OCTET STRING is at offset 22).
+    fn key_as(pkcs1: bool) -> (tempfile::TempDir, String, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let k = dir.path().join("app.pem");
-        let p = dir.path().join("app.pub");
+        let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
         let ok = |args: &[&str]| {
             let o = Command::new("openssl").args(args).output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         };
+        ok(&["genrsa", "-out", &p("any.pem"), "2048"]);
         ok(&[
-            "genrsa",
-            "-traditional",
+            "pkcs8",
+            "-topk8",
+            "-nocrypt",
+            "-in",
+            &p("any.pem"),
             "-out",
-            k.to_str().unwrap(),
-            "2048",
+            &p("p8.pem"),
         ]);
         ok(&[
             "rsa",
             "-in",
-            k.to_str().unwrap(),
+            &p("any.pem"),
             "-pubout",
             "-out",
-            p.to_str().unwrap(),
+            &p("app.pub"),
         ]);
-        let pem = std::fs::read_to_string(&k).unwrap();
-        (dir, pem, p)
+        let pem = if pkcs1 {
+            ok(&[
+                "asn1parse",
+                "-in",
+                &p("p8.pem"),
+                "-strparse",
+                "22",
+                "-noout",
+                "-out",
+                &p("p1.der"),
+            ]);
+            let der = std::fs::read(p("p1.der")).unwrap();
+            assert_eq!(der[0], 0x30, "the cut is the inner RSA key's SEQUENCE");
+            // The banner is assembled: the repository's credential scan refuses
+            // a literal one in a tracked file (tests/build.bats).
+            let kind = format!("RSA {} KEY", "PRIVATE");
+            let body = base64::engine::general_purpose::STANDARD.encode(der);
+            format!("-----BEGIN {kind}-----\n{body}\n-----END {kind}-----\n")
+        } else {
+            std::fs::read_to_string(p("p8.pem")).unwrap()
+        };
+        let public = dir.path().join("app.pub");
+        (dir, pem, public)
+    }
+
+    fn key() -> (tempfile::TempDir, String, std::path::PathBuf) {
+        key_as(true)
+    }
+
+    #[test]
+    fn both_key_formats_sign() {
+        for pkcs1 in [true, false] {
+            let (_d, pem, _) = key_as(pkcs1);
+            assert_eq!(pem.contains("BEGIN RSA"), pkcs1, "{pem:.40}");
+            let app = from_env(&env(&[
+                (APP_ID, "1"),
+                (INSTALLATION_ID, "2"),
+                (APP_KEY, &pem),
+            ]))
+            .unwrap()
+            .unwrap();
+            assert_eq!(jwt(&app, 1_000).unwrap().split('.').count(), 3);
+        }
     }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -310,7 +452,76 @@ mod tests {
     #[test]
     fn nothing_configured_mints_nothing() {
         assert!(from_env(&env(&[])).is_none());
-        assert!(for_play(&env(&[])).is_none());
+        assert!(resolve_app(&env(&[]), &|| None).is_none());
+    }
+
+    #[test]
+    fn an_app_only_in_the_secret_store_is_found_there() {
+        let (_d, pem, _) = key();
+        let store: HashMap<String, String> = [
+            (APP_ID, "41"),
+            (INSTALLATION_ID, "9"),
+            (APP_KEY, pem.as_str()),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let asked = std::cell::Cell::new(0);
+        let found = resolve_app(&env(&[]), &|| {
+            asked.set(asked.get() + 1);
+            Some(store.clone())
+        });
+        assert!(matches!(found, Some(Ok(ref a)) if a.id == "41" && a.installation == "9"));
+        assert_eq!(asked.get(), 1);
+        // The environment, when it holds the App, wins and the store is not asked.
+        asked.set(0);
+        let found = resolve_app(
+            &env(&[(APP_ID, "7"), (INSTALLATION_ID, "8"), (APP_KEY, &pem)]),
+            &|| {
+                asked.set(asked.get() + 1);
+                Some(store.clone())
+            },
+        );
+        assert!(matches!(found, Some(Ok(ref a)) if a.id == "7"));
+        assert_eq!(
+            asked.get(),
+            0,
+            "the store is not read when the environment answers"
+        );
+    }
+
+    #[test]
+    fn the_store_read_carries_no_value_and_its_answer_parses_by_name() {
+        let c = store_read_cmd(Path::new("/r"));
+        let line = format!("{c:?}");
+        assert!(line.contains("/r/ops/scripts/with-secrets"), "{line}");
+        for n in NAMES {
+            assert!(line.contains(&format!("${{{n}:-}}")), "{n}: {line}");
+        }
+        // Run the same sh line against a stand-in environment.
+        let argv: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let o = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env(APP_ID, "12")
+            .env(INSTALLATION_ID, "34")
+            .env(APP_KEY, "line one\nline two")
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        let got = parse_store_read(&o.stdout);
+        assert_eq!(got.get(APP_ID).map(String::as_str), Some("12"));
+        assert_eq!(got.get(INSTALLATION_ID).map(String::as_str), Some("34"));
+        assert_eq!(
+            got.get(APP_KEY).map(String::as_str),
+            Some("line one\nline two"),
+            "a PEM's newlines survive"
+        );
+        assert!(!got.contains_key(API_URL), "an unset value is left out");
     }
 
     #[test]
