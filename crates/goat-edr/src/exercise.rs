@@ -322,7 +322,9 @@ impl RunLedger {
     /// only one records it. An id is recorded with its newline in one write and
     /// counts as admitted only once that write is synced, so a last line without
     /// its newline is a write cut short, never an admission: it is cut off, not
-    /// read as an id, before the new id is written.
+    /// read as an id, before the new id is written. The ledger's directory is
+    /// synced after the write too, so a ledger created by this claim is still
+    /// found by its name after a crash and the id cannot be admitted again.
     fn claim(&self, run_id: &str) -> Result<bool> {
         let ctx = || format!("ledger {}", self.path.display());
         let mut f = OpenOptions::new()
@@ -343,8 +345,18 @@ impl RunLedger {
         }
         f.write_all(format!("{run_id}\n").as_bytes())
             .and_then(|()| f.sync_all())
+            .and_then(|()| File::open(ledger_dir(&self.path))?.sync_all())
             .with_context(ctx)?;
         Ok(true)
+    }
+}
+
+/// The directory that holds `path`'s entry: its parent, or the current
+/// directory for a bare file name.
+fn ledger_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
     }
 }
 
@@ -581,6 +593,15 @@ mod tests {
         assert_eq!(claimed, 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-x\n");
         assert!(RunLedger::new(&path).claim("run-y").unwrap());
+    }
+
+    #[test]
+    fn the_ledger_directory_is_its_parent_or_the_current_directory() {
+        assert_eq!(
+            ledger_dir(Path::new("/var/lib/x/runs")),
+            Path::new("/var/lib/x")
+        );
+        assert_eq!(ledger_dir(Path::new("runs")), Path::new("."));
     }
 
     #[test]
