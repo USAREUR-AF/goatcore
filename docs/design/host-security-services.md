@@ -15,10 +15,10 @@
 | Step | Role | What it sets on the host |
 |---|---|---|
 | 1 | `goat-host-journal` | `/etc/systemd/journald.conf.d/10-persistent.conf`: `Storage=persistent`, `SystemMaxUse=2G`, `SystemKeepFree=1G`, `MaxRetentionSec=30day` (the `journald_*` variables a goatnet already sets still apply). Restarts journald when the file changes, then checks the journal writes under `/var/log/journal`. `mgmt-host-baseline.yml` writes the same file with the same bytes (below). |
-| 2 | `goat-host-tmp` | `/tmp` and `/var/tmp` mounted `nodev,nosuid,noexec`, live, no reboot. A directory that is not its own mount (stock Ubuntu) becomes a bind mount of itself (`tmp.mount`, `var-tmp.mount` in `/etc/systemd/system`), so its contents stay visible. A directory that is already a mount gets a drop-in with its current options plus these three, then a remount. apt is pointed at `/var/lib/goat-apt-tmp` for debconf config scripts (`APT::ExtractTemplates::TempDir`), which it would otherwise run from `/tmp`. |
+| 2 | `goat-host-tmp` | `/tmp` and `/var/tmp` mounted `nodev,nosuid,noexec`, live, no reboot. A directory that is not its own mount (stock Ubuntu) becomes a bind mount of itself (`tmp.mount`, `var-tmp.mount` in `/etc/systemd/system`), so its contents stay visible. A directory that is already a mount gets a drop-in with its current options plus these three, then a remount. The role owns these three flags: one taken out of `goat_host_tmp_options` is cleared, also on a mount whose fstab line or unit set it. apt is pointed at `/var/lib/goat-apt-tmp` for debconf config scripts (`APT::ExtractTemplates::TempDir`), which it would otherwise run from `/tmp`. |
 | 3 | `goat-auditd` | The existing STIG rule set, plus the container engine (below). |
-| 4 | `goat-aide` | Installs AIDE, writes `/etc/aide/aide.conf.d/99_goat` (audit tools and excludes, below), checks the configuration parses, enables `dailyaidecheck.timer`. |
-| last | `goat-aide` `init` | `aideinit` when there is no database. An existing database is kept unless `-e goat_aide_reinit=true`: a rebuild after an unreviewed change would record that change as the reference. |
+| 4 | `goat-aide` | Installs AIDE, writes `/etc/aide/aide.conf.d/99_goat` (audit tools and excludes, below), checks the configuration parses, writes the daily check (`/usr/local/sbin/goat-aide-check`, `goat-aide-check.service`, `goat-aide-check.timer`) and turns Ubuntu's `dailyaidecheck.timer` off. |
+| last | `goat-aide` `init` | `aideinit` when there is no database. An existing database is kept unless `-e goat_aide_reinit=true`: a rebuild after an unreviewed change would record that change as the reference. Then `goat-aide-check.timer` is turned on, only if the database exists: a run that stops earlier leaves the check off instead of failing daily on a missing database. |
 
 ## The journal file written by two plays
 
@@ -54,6 +54,26 @@ Not watched, because their contents change by design (`goat_aide_excludes`; a go
 | `/tmp`, `/var/tmp` | Temporary files |
 
 Configuration stays watched, including each service's compose directory under `/opt/<service>`.
+
+### The daily check and its alerts
+
+`goat-aide-check.timer` runs `aide --check` once a day at 03:30 plus up to an hour. The report goes to the journal (`journalctl -u goat-aide-check`); the result goes to the node-exporter textfile collector as `goat_aide.prom`:
+
+| Metric | Value |
+|---|---|
+| `goat_aide_database_present` | 1 when `/var/lib/aide/aide.db` exists |
+| `goat_aide_check_exit_code` | 0 no change; 1 to 7 files added, removed or changed; 14 and up an AIDE error; 255 not run, no database |
+| `goat_aide_check_last_run_timestamp_seconds` | When the check last finished |
+
+goat-obs `ops/compose/goat-obs/prometheus/rules/host-integrity.yml` alerts on it, all `severity: warning`:
+
+| Alert | Fires when |
+|---|---|
+| `HostIntegrityChanged` | Exit code 1 to 7. Each change is matched to a package update or deploy; once all are, the database is rebuilt with `-e goat_aide_reinit=true`. |
+| `HostIntegrityCheckFailed` | Exit code 14 and up, or no database |
+| `HostIntegrityCheckStale` | No result for 30 hours: the timer stopped |
+
+A result stays until the next check replaces it, so an alert stays firing until the host is clean or the database is rebuilt. Ubuntu's `dailyaidecheck.timer` is turned off: its result reaches only the journal and mail, and by default it writes `aide.db.new` every night.
 
 ## Per host
 

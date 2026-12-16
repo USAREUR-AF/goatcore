@@ -2,9 +2,11 @@
 # ops/ansible/roles/goat-aide — file integrity with AIDE (SI-7;
 # docs/design/host-security-services.md).
 #
-# tasks/main.yml installs AIDE, writes goat's rules and turns on the daily
-# check. tasks/init.yml builds the database; host-security-services.yml runs it
-# as the LAST step, so the database records the finished host.
+# tasks/main.yml installs AIDE, goat's rules and the daily check. tasks/init.yml
+# builds the database and only then turns the daily check on;
+# host-security-services.yml runs it as the LAST step, so the database records
+# the finished host, and a run that stops earlier leaves the check off rather
+# than failing every day on a missing database.
 
 goat_aide_packages:
   - aide
@@ -50,6 +52,15 @@ goat_aide_audit_tools_rule: p+i+n+u+g+s+b+acl+xattrs+sha512
 # would record a tampered host as the reference.
 goat_aide_reinit: false
 
-# Ubuntu's aide-common ships the daily check as dailyaidecheck.timer; its
-# result goes to the journal.
-goat_aide_timer: dailyaidecheck.timer
+# The daily check: goat-aide-check.timer runs aide --check as root, its report
+# to the journal and its exit code to the node-exporter textfile collector
+# (goat_aide.prom), which goat-obs rules/host-integrity.yml alerts on.
+goat_aide_check_script: /usr/local/sbin/goat-aide-check
+goat_aide_check_calendar: "*-*-* 03:30:00"
+goat_aide_check_delay: 1h
+goat_aide_textfile_dir: "{{ node_exporter_textfile_host_dir | default('/var/lib/node_exporter/textfile') }}"
+
+# Ubuntu's aide-common ships its own daily job, dailyaidecheck.timer. Its result
+# goes only to the journal and mail, and by default it writes aide.db.new every
+# night. goat's check replaces it, so it is turned off.
+goat_aide_distro_timer: dailyaidecheck.timer

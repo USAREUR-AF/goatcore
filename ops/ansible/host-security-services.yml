@@ -17,11 +17,14 @@
 #   findmnt -o TARGET,OPTIONS /tmp /var/tmp     # nodev,nosuid,noexec
 #   sudo auditctl -l | grep -c 'container_'     # container engine rules
 #   sudo aide --check --config /etc/aide/aide.conf   # 0 changes on a fresh database
+#   systemctl list-timers goat-aide-check.timer      # the daily check is on
+#   cat /var/lib/node_exporter/textfile/goat_aide.prom   # after its first run
 #
 # Roll back, per piece: journal: delete /etc/systemd/journald.conf.d/10-persistent.conf
 # and restart systemd-journald. /tmp: systemctl disable --now tmp.mount var-tmp.mount
 # and delete them (or the *.mount.d/50-goat-options.conf drop-ins, then remount).
-# Audit: goat-auditd-deploy.yml roll back. AIDE: disable dailyaidecheck.timer.
+# Audit: goat-auditd-deploy.yml roll back. AIDE: systemctl disable --now
+# goat-aide-check.timer.
 
 - name: host security services, one host
   hosts: "{{ target | mandatory }}"

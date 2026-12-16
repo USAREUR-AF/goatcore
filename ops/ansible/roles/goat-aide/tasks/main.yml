@@ -1,6 +1,7 @@
 ---
-# ops/ansible/roles/goat-aide — install AIDE and goat's rules; the daily check.
-# The database is built by tasks/init.yml, last (host-security-services.yml).
+# ops/ansible/roles/goat-aide — install AIDE, goat's rules and the daily check.
+# The database is built by tasks/init.yml, last (host-security-services.yml),
+# which then turns the daily check on.
 
 - name: goat-aide | install AIDE
   ansible.builtin.apt:
@@ -31,8 +32,39 @@
   check_mode: false
   when: not ansible_check_mode
 
-- name: goat-aide | the daily check runs
+- name: goat-aide | Ubuntu's own daily job is off; goat's check replaces it
   ansible.builtin.systemd:
-    name: "{{ goat_aide_timer }}"
-    enabled: true
-    state: started
+    name: "{{ goat_aide_distro_timer }}"
+    enabled: false
+    state: stopped
+
+- name: goat-aide | node-exporter textfile directory
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/node-exporter-textfile-dir.yml"
+  vars:
+    textfile_dir_path: "{{ goat_aide_textfile_dir }}"
+
+- name: goat-aide | daily check script
+  ansible.builtin.template:
+    src: goat-aide-check.sh.j2
+    dest: "{{ goat_aide_check_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+# Written here; tasks/init.yml turns the timer on once the database exists.
+- name: goat-aide | daily check units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - goat-aide-check.service
+    - goat-aide-check.timer
+  register: _goat_aide_units
+
+- name: goat-aide | systemd reads the units
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: _goat_aide_units is changed
