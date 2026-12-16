@@ -36,6 +36,10 @@ CONVERTED = {
         "site_id": "test",
         "presence_health_image": "registry.example/presence-health@sha256:" + "1" * 64,
     }),
+    "mesh-health": ("docker-compose.yml.j2", {
+        "site_id": "test",
+        "mesh_health_image": "registry.example/mesh-health@sha256:" + "1" * 64,
+    }),
 }
 
 PLAY = """\
