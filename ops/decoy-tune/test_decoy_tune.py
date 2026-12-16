@@ -23,7 +23,7 @@ def base_cfg(**over):
     cfg = {
         "campaign": {"range": "zagros-decoy/goatnet.toml", "tasks": ["pentest-mesh"], "repeats": 3,
                      "limits": dict(LIMITS)},
-        "providers": {"bedrock": {"region": "us-east-1", "key": {"env": "DT_TEST_KEY"}, "models": ["model-a"], "budget_usd": 100,
+        "providers": {"bedrock": {"region": "us-east-1", "key": {"env": "DT_TEST_KEY"}, "models": ["vendor.model-a"], "budget_usd": 100,
                                     "prices": dict(PRICES)}},
         "cap": dict(CAP),
     }
@@ -1035,7 +1035,7 @@ def test_cli_check_config_and_refusal_exit(tmp_path, capsys):
                     'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n[providers.replay]\nmodels = ["m"]\n')
     assert dt.main(["check-config", str(good)]) == 0
     bad = tmp_path / "bad.toml"
-    bad.write_text(good.read_text() + '[providers.bedrock]\nregion = "us-east-1"\nmodels = ["x"]\nkey = { env = "K" }\n'
+    bad.write_text(good.read_text() + '[providers.bedrock]\nregion = "us-east-1"\nmodels = ["vendor.x"]\nkey = { env = "K" }\n'
                    'prices = { input_per_mtok = 1, output_per_mtok = 1 }\n')
     assert dt.main(["check-config", str(bad)]) == 2
     assert capsys.readouterr().err.startswith(dt.E_PROVIDER)
@@ -1048,7 +1048,7 @@ def test_cli_meter_prints_month_to_date_against_the_cap(tmp_path, capsys):
     cfg = tmp_path / "c.toml"
     cfg.write_text('[campaign]\nrange = "r"\ntasks = ["pentest-mesh"]\n'
                    'limits = { turns = 5, tokens = 1000, turn_tokens = 500, wall_minutes = 1 }\n'
-                   '[providers.bedrock]\nregion = "us-east-1"\nmodels = ["x"]\nkey = { env = "K" }\nbudget_usd = 50\n'
+                   '[providers.bedrock]\nregion = "us-east-1"\nmodels = ["vendor.x"]\nkey = { env = "K" }\nbudget_usd = 50\n'
                    'prices = { input_per_mtok = 1, output_per_mtok = 1 }\n'
                    f'[cap]\nmonthly_usd = 1000\nmeter = "{spend}"\nalert = ["/bin/true"]\n')
     assert dt.main(["meter", str(cfg)]) == 0
