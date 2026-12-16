@@ -22,7 +22,9 @@ Which change is read:
                 cancelled or was dropped while waiting are analyzed by the next
                 run. No such run among the last 100, or one whose commit is not
                 an ancestor of this one: every language.
-A diff that cannot be read selects every language.
+A moved file is listed by its old path as well as its new one (--no-renames),
+so the language it left is analyzed too. A diff that cannot be read selects
+every language.
 
 Usage:
   ops/ci/codeql-language-inputs.py select --event EVENT
@@ -182,7 +184,7 @@ def changed(event: str) -> tuple[list[str] | None, str, list[str]]:
     """(changed paths or None for every language, what was diffed, revisions to read from)."""
     if event == "pull_request":
         try:
-            return git("diff", "--name-only", "HEAD^1", "HEAD").splitlines(), "HEAD^1..HEAD", ["HEAD", "HEAD^1"]
+            return git("diff", "--no-renames", "--name-only", "HEAD^1", "HEAD").splitlines(), "HEAD^1..HEAD", ["HEAD", "HEAD^1"]
         except subprocess.CalledProcessError as e:
             return None, f"the pull request's diff could not be read ({e.stderr.strip()})", []
     if event == "push":
@@ -194,7 +196,7 @@ def changed(event: str) -> tuple[list[str] | None, str, list[str]]:
         if base is None:
             return None, "no successful codeql.yml push run on main is an ancestor of this commit", []
         try:
-            return git("diff", "--name-only", base, head).splitlines(), f"{base}..{head}", [head, base]
+            return git("diff", "--no-renames", "--name-only", base, head).splitlines(), f"{base}..{head}", [head, base]
         except subprocess.CalledProcessError as e:
             return None, f"{base}..{head} could not be read ({e.stderr.strip()})", []
     return None, f"{event} analyzes every language", []

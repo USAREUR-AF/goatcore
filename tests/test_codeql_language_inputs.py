@@ -9,7 +9,9 @@ change every language's selection exist and are the ones the workflow runs.
 """
 
 import importlib.util
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -81,6 +83,29 @@ class CodeqlLanguageInputs(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn("ops/ci/codeql-language-inputs.py select --event", text)
         self.assertIn("ops/ci/codeql-language-inputs.py --self-test", text)
+
+
+    def test_a_moved_file_selects_the_language_it_left(self):
+        """A Python file moved under tests/ (not a Python input) still selects
+        Python: the diff lists its old path too."""
+        with tempfile.TemporaryDirectory() as t:
+            def g(*a):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *a],
+                               cwd=t, check=True, capture_output=True)
+            os.makedirs(f"{t}/ops")
+            with open(f"{t}/ops/x.py", "w") as f:
+                f.write("".join(f"v{i} = {i}\n" for i in range(40)))
+            g("init", "-q")
+            g("add", "-A")
+            g("commit", "-q", "--no-gpg-sign", "-m", "base")
+            os.makedirs(f"{t}/ops/tests")
+            g("mv", "ops/x.py", "ops/tests/x.py")
+            g("commit", "-q", "--no-gpg-sign", "-m", "move")
+            env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+            r = subprocess.run(["python3", str(SCRIPT), "select", "--event", "pull_request"],
+                               cwd=t, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('languages=["python"]', r.stdout)
 
 
 if __name__ == "__main__":
