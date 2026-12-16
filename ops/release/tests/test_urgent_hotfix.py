@@ -69,7 +69,10 @@ def run(comp, a):
         except SystemExit as e:
             code = e.code
     path = os.path.join(a.into or "", "example", NAME)
-    written = yaml.safe_load(open(path)) if a.into and os.path.exists(path) else None
+    written = None
+    if a.into and os.path.exists(path):
+        with open(path) as f:
+            written = yaml.safe_load(f)
     return code, err.getvalue(), written
 
 
