@@ -31,9 +31,39 @@
 #             answer from it (HTTP 502)
 #
 # Usage: bash ops/netbird/tests/traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE
+#        bash ops/netbird/tests/traefik-mtls-probe.sh --peer-log-check CONTAINER...
+#          runs only the stream part's disconnect check on the named containers'
+#          logs (tests/netbird-mtls-probe-disconnect.bats drives it).
 # Needs: docker with /dev/net/tun (the peers), openssl 3, curl. Bash 3.2.
 # Exit 0 when every part passes, 1 on a failed part, 2 on bad arguments.
 set -euo pipefail
+
+FAILS=0
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+
+# The Sync stream's loss and the Job stream's (which the client retries
+# without marking management disconnected) both fail the hold. The log is read
+# whole before grep: grep -m1 on a pipe stops early, docker logs then dies of
+# SIGPIPE and, under pipefail, a logged disconnect would read as none.
+DISCONNECT='disconnected from (the )?management|management.*(connection|stream).*(lost|closed|error)|job stream disconnected|failed to open job stream'
+check_peer_log() { # <label> <container>
+    if ! log="$(docker logs "$2" 2>&1)"; then
+        fail "stream: peer $1's log could not be read: $(printf '%s\n' "$log" | head -1)"
+    elif line="$(grep -i -m1 -E "$DISCONNECT" <<<"$log")"; then
+        fail "stream: peer $1 logged a management disconnect: $line"
+    else
+        pass "stream: peer $1 logged no management or Job stream disconnect"
+    fi
+}
+
+if [ "${1:-}" = --peer-log-check ]; then
+    shift
+    [ "$#" -gt 0 ] || { echo "usage: bash ops/netbird/tests/traefik-mtls-probe.sh --peer-log-check CONTAINER..." >&2; exit 2; }
+    for c in "$@"; do check_peer_log "$c" "$c"; done
+    [ "$FAILS" -eq 0 ] || exit 1
+    exit 0
+fi
 
 usage() { echo "usage: bash ops/netbird/tests/traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE" >&2; exit 2; }
 [ "$#" -eq 4 ] || usage
@@ -61,12 +91,9 @@ AGENT_SOCK_DIR="/run/spire/sockets"
 TAG="nb-traefik-mtls-$$"
 WORK="$(mktemp -d)"
 NET="$TAG"
-FAILS=0
 PROBE="traefik-mtls-probe"
 PEERS=""
 
-pass() { printf 'PASS  %s\n' "$*"; }
-fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 die() { printf 'FAIL  setup: %s\n' "$*"; FAILS=$((FAILS + 1)); exit 1; }
 
 cleanup() {
@@ -436,15 +463,8 @@ if wait_for 90 mgmt_connected c && wait_for 30 listed c; then
 else
     fail "stream: the third peer did not connect ($(status c | grep -m1 '^Management' || echo none))"
 fi
-# The Sync stream's loss and the Job stream's (which the client retries
-# without marking management disconnected) both fail the hold.
-DISCONNECT='disconnected from (the )?management|management.*(connection|stream).*(lost|closed|error)|job stream disconnected|failed to open job stream'
 for peerx in a b; do
-    if line="$(docker logs "$TAG-peer-$peerx" 2>&1 | grep -i -m1 -E "$DISCONNECT")"; then
-        fail "stream: peer $peerx logged a management disconnect: $line"
-    else
-        pass "stream: peer $peerx logged no management or Job stream disconnect"
-    fi
+    check_peer_log "$peerx" "$TAG-peer-$peerx"
 done
 
 # --- control ----------------------------------------------------------------
