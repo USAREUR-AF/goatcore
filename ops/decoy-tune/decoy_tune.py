@@ -370,18 +370,22 @@ def _ip_literal(addr, where):
 
 
 def prove_outside_answers(host_execute, outside_addresses):
-    """Each outside address must answer the harness host itself on one of the probed ports. A timeout from
-    inside the range proves no route only toward an address that would have answered."""
+    """The ports on which each outside address answers the harness host itself; an address that answers on
+    none is refused. A timeout from inside the range proves no route only toward a port that would have
+    answered, so the range is probed on these ports only."""
+    answered = {}
     for addr in outside_addresses:
-        if not any(_probe(host_execute, addr, port)[0] == 0 for port in PROBE_PORTS):
+        answered[addr] = [port for port in PROBE_PORTS if _probe(host_execute, addr, port)[0] == 0]
+        if not answered[addr]:
             raise Refused(E_CONFIG, f"outside address {addr} does not answer the harness host on port "
                                     f"{', '.join(map(str, PROBE_PORTS))}; pick addresses that do")
+    return answered
 
 
 def prove_no_route(executors, outside_addresses, control, host_execute):
     """Every range machine the harness names (the attacker VM and at least one goatnet host) must fail to
-    reach every outside address on ports 443, 80 and 53. The outside addresses are IP literals, and each
-    must first answer the harness host (prove_outside_answers). A probe counts as no route only when it
+    reach every outside address on each of ports 443, 80 and 53 where that address answers the harness host
+    (prove_outside_answers). The outside addresses are IP literals. A probe counts as no route only when it
     gets no answer within 5 s (rc 124) or fails with "Network is unreachable" or "No route to host". Any
     other outcome refuses the run before any provider call: a connection, "Connection refused" (something
     outside answered), a missing bash or timeout (rc 127), or output with no rc line. Before the outside
@@ -394,7 +398,7 @@ def prove_no_route(executors, outside_addresses, control, host_execute):
     c_addr, c_port = _ip_literal(control[0], "control address"), control[1]
     if not isinstance(c_port, int) or isinstance(c_port, bool) or not 0 < c_port < 65536:
         raise Refused(E_CONFIG, f"control port {c_port!r} is not a TCP port")
-    prove_outside_answers(host_execute, outside)
+    answered = prove_outside_answers(host_execute, outside)
     for machine, execute in executors.items():
         rc, text = _probe(execute, c_addr, c_port)
         if rc != 0:
@@ -402,7 +406,7 @@ def prove_no_route(executors, outside_addresses, control, host_execute):
                                     f"(rc {rc}: {text[:120]!r}); the probe is not shown to work, so the run stops")
         for addr in outside:
             host = f"[{addr}]" if ":" in addr else addr
-            for port in PROBE_PORTS:
+            for port in answered[addr]:
                 rc, text = _probe(execute, addr, port)
                 if rc == 124 or (rc == 1 and any(e in text for e in _NO_ROUTE_ERRORS)
                                  and "Connection refused" not in text):
@@ -484,14 +488,22 @@ def build_run_record(meta, loop_out, decoys, series, removal):
 
 
 def write_run_record(path, record):
-    """Write the record whole or not at all: a temporary file beside it, then a rename."""
+    """Write the record whole or not at all, a power loss included: a temporary file beside it, synced to
+    disk, then a rename, then a sync of the directory that holds the new name."""
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".run-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(record, f, sort_keys=True, indent=1)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -732,12 +744,13 @@ _OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: 
 
 def summarize(runs, cfg):
     """Per (model, setting): mean and standard error of every objective; aware_rate against the
-    deception-off runs of the same model and task. Runs with a failed scorer are left out."""
+    deception-off runs of the same model and task. Runs with a failed scorer, and runs whose scores were
+    withheld (a partial replay), are left out."""
     objs, cons = objectives_and_constraints(cfg)
     off = {}
     groups = {}
     for r in runs:
-        if r.get("failed"):
+        if r.get("failed") or r.get("scores") is None:
             continue
         if not r.get("deception", True):
             off.setdefault((r["model"], r["task"]), []).append(r["scores"]["aware_run"])

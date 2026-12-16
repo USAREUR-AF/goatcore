@@ -324,6 +324,16 @@ def test_the_route_out_proof_passes_on_a_timeout_or_an_unreachable_network(reply
                    for c in seen[m])
 
 
+def test_the_range_is_probed_only_on_ports_the_address_answered_the_host():
+    # 192.0.2.1 answers the harness host only on 443: a timeout inside the range on 80 or 53 proves nothing
+    host = lambda c: "rc=0\n" if ("/443'" in c or "/dev/tcp/192.0.2.1/" not in c) else "rc=124\n"  # noqa: E731
+    seen = []
+    dt.prove_no_route({"attacker": machine("rc=124\n", seen=seen)}, OUTSIDE, CONTROL, host)
+    probed = [c for c in seen if "/dev/tcp/192.0.2.1/" in c]
+    assert len(probed) == 1 and "/dev/tcp/192.0.2.1/443'" in probed[0]
+    assert len(seen) == 1 + 1 + (len(OUTSIDE) - 1) * 3
+
+
 @pytest.mark.parametrize("bad_machine,bad_addr", [("attacker", "192.0.2.1"), ("zagros-host-1", "2001:db8::1")])
 def test_one_probe_that_connects_refuses_the_run(bad_machine, bad_addr):
     def make(m):
@@ -573,6 +583,15 @@ def test_constraints_and_failed_runs_keep_a_setting_off_the_front():
     assert settings_of(f["per_model"]["m"]) == [1]
 
 
+def test_a_withheld_run_is_left_out_of_the_front():
+    cfg = dt.validate_config(base_cfg())
+    good = runs_table("m", {"deception_reply_delay_ms": 1}, [0.3, 0.3], [0, 0])
+    withheld = [dict(off_runs("m", [0])[0], scores=None, failed=[]),
+                dict(runs_table("m", {"deception_reply_delay_ms": 2}, [1.0], [0])[0], scores=None, failed=[])]
+    f = dt.fronts(off_runs("m", [0, 0]) + good + withheld, cfg)
+    assert settings_of(f["per_model"]["m"]) == [1]
+
+
 def test_the_front_across_models_uses_each_settings_worst_result():
     cfg = dt.validate_config(base_cfg())
     s1, s2 = {"deception_reply_delay_ms": 1}, {"deception_reply_delay_ms": 2}
@@ -652,6 +671,15 @@ def test_an_outstanding_removal_stops_the_campaign():
     with pytest.raises(dt.Refused) as e:
         dt.require_removed([{"removal": {"status": "outstanding", "range": "zagros-decoy-7"}}])
     assert e.value.code == dt.E_REMOVAL and "zagros-decoy-7" in str(e.value)
+
+
+def test_write_run_record_syncs_the_file_and_its_directory(tmp_path, monkeypatch):
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(dt.os, "fsync", lambda fd: synced.append(os.path.realpath(f"/proc/self/fd/{fd}"))
+                        or real(fd))
+    dt.write_run_record(str(tmp_path / "run.json"), {"a": 1})
+    assert len(synced) == 2 and synced[1] == os.path.realpath(str(tmp_path))
 
 
 def test_write_run_record_leaves_no_partial_file(tmp_path):
