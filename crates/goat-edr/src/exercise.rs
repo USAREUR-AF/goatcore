@@ -319,9 +319,10 @@ impl RunLedger {
     /// Records `run_id` when the ledger does not hold it yet, and says whether
     /// it did. An exclusive lock on the ledger file spans the read and the
     /// append, so of two admissions of one run id, in this process or another,
-    /// only one records it. The id and its newline go in one write; a last line
-    /// left without its newline (a write cut short) is ended first, so the new
-    /// id never joins it.
+    /// only one records it. An id is recorded with its newline in one write and
+    /// counts as admitted only once that write is synced, so a last line without
+    /// its newline is a write cut short, never an admission: it is cut off, not
+    /// read as an id, before the new id is written.
     fn claim(&self, run_id: &str) -> Result<bool> {
         let ctx = || format!("ledger {}", self.path.display());
         let mut f = OpenOptions::new()
@@ -333,12 +334,14 @@ impl RunLedger {
         f.lock().with_context(ctx)?;
         let mut held = String::new();
         f.read_to_string(&mut held).with_context(ctx)?;
-        if held.lines().any(|l| l == run_id) {
+        let whole = held.rfind('\n').map_or(0, |i| i + 1);
+        if held[..whole].lines().any(|l| l == run_id) {
             return Ok(false);
         }
-        let torn = !held.is_empty() && !held.ends_with('\n');
-        let line = format!("{}{run_id}\n", if torn { "\n" } else { "" });
-        f.write_all(line.as_bytes())
+        if whole < held.len() {
+            f.set_len(whole as u64).with_context(ctx)?;
+        }
+        f.write_all(format!("{run_id}\n").as_bytes())
             .and_then(|()| f.sync_all())
             .with_context(ctx)?;
         Ok(true)
@@ -581,15 +584,21 @@ mod tests {
     }
 
     #[test]
-    fn a_last_line_without_its_newline_is_ended_before_the_next_id() {
+    fn a_last_line_without_its_newline_is_cut_off_and_never_a_claim() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("runs");
-        std::fs::write(&path, "run-a").unwrap();
+        // run-a was admitted; a write of run-b was cut short after "run-".
+        std::fs::write(&path, "run-a\nrun-").unwrap();
         let ledger = RunLedger::new(&path);
-        assert!(ledger.claim("run-b").unwrap());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-a\nrun-b\n");
         assert!(!ledger.claim("run-a").unwrap());
-        assert!(!ledger.claim("run-b").unwrap());
+        // "run-" was never admitted, so a run with that id is.
+        assert!(ledger.claim("run-").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-a\nrun-\n");
+        std::fs::write(&path, "run-a\nrun-b").unwrap();
+        assert!(ledger.claim("run-c").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-a\nrun-c\n");
+        assert!(ledger.claim("run-b").unwrap());
+        assert!(!ledger.claim("run-c").unwrap());
     }
 
     #[test]
