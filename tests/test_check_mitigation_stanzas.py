@@ -109,6 +109,19 @@ def test_a_tag_not_in_the_play_is_reported(tmp_path):
     assert "missing-tag" in kinds(tmp_path)
 
 
+def test_a_playbook_outside_ops_ansible_is_reported(tmp_path):
+    repo(tmp_path, {"zenoh-router": GOOD.replace("playbook: mitigate.yml", "playbook: ../pins/fleet-pins.yaml")})
+    assert "missing-play" in kinds(tmp_path)
+
+
+def test_an_absolute_playbook_path_is_reported(tmp_path):
+    repo(tmp_path, {"zenoh-router": GOOD})
+    absolute = str(tmp_path / "ops/ansible/mitigate.yml")
+    repo_again = tmp_path / "again"
+    repo(repo_again, {"zenoh-router": GOOD.replace("playbook: mitigate.yml", f"playbook: {absolute}")})
+    assert "missing-play" in kinds(repo_again)
+
+
 def test_a_drill_record_that_does_not_exist_is_reported(tmp_path):
     repo(tmp_path, {"zenoh-router": GOOD.replace("drill: null", "drill: ops/release/drills/none.yaml")})
     assert "missing-drill-record" in kinds(tmp_path)
@@ -154,6 +167,30 @@ def test_a_change_to_another_component_does_not_make_the_drill_stale(tmp_path):
     pins.write_text(pins.read_text() + "  other:\n    rollback: pin-revert\n    mitigation:\n      exposure: none\n")
     _git(tmp_path, "commit", "-qam", "other", "--no-gpg-sign", when="2026-12-03T00:00:00Z")
     assert CMS.findings(str(tmp_path)) == []
+
+
+def test_writing_the_drill_record_after_the_drill_does_not_make_it_stale(tmp_path):
+    # The real order: the stanza lands with drill: null; the drill runs; the tool then
+    # writes the record and the drill: line in one commit, after finished_at.
+    repo(tmp_path, {"zenoh-router": GOOD}, deploy="zenoh-deploy.yml")
+    _git(tmp_path, "init", "-q", when="2026-12-01T00:00:00Z")
+    _git(tmp_path, "add", "-A", when="2026-12-01T00:00:00Z")
+    _git(tmp_path, "commit", "-q", "--no-gpg-sign", "-m", "stanza", when="2026-12-01T00:00:00Z")
+    pins = tmp_path / "ops/pins/fleet-pins.yaml"
+    pins.write_text(pins.read_text().replace("drill: null", "drill: ops/release/drills/zenoh-router.yaml"))
+    (tmp_path / "ops/release/drills").mkdir(parents=True)
+    (tmp_path / "ops/release/drills/zenoh-router.yaml").write_text("component: zenoh-router\nfinished_at: '2026-12-02T00:00:00Z'\n")
+    _git(tmp_path, "add", "-A", when="2026-12-02T00:05:00Z")
+    _git(tmp_path, "commit", "-q", "--no-gpg-sign", "-m", "drill", when="2026-12-02T00:05:00Z")
+    assert CMS.findings(str(tmp_path)) == []
+
+
+def test_a_change_to_the_stanza_after_the_drill_makes_it_stale(tmp_path):
+    _drilled(tmp_path, "2026-12-02T00:00:00Z")
+    pins = tmp_path / "ops/pins/fleet-pins.yaml"
+    pins.write_text(pins.read_text().replace("ports: [7447/tcp]", "ports: [7447/tcp, 7448/udp]"))
+    _git(tmp_path, "commit", "-qam", "ports", "--no-gpg-sign", when="2026-12-03T00:00:00Z")
+    assert kinds(tmp_path) == ["stale-drill"]
 
 
 def test_report_only_exits_zero_and_strict_refuses(tmp_path, capsys):
