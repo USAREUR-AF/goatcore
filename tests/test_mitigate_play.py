@@ -38,9 +38,9 @@ PINS = {
                 "drill": None,
             },
         },
-        "isitup": {
+        "example-web": {
             "rollback": "pin-revert",
-            "mitigation": {"exposure": "mesh", "switch": "stop", "service": "isitup.service"},
+            "mitigation": {"exposure": "mesh", "switch": "stop", "service": "example-web.service"},
         },
         "republisher": {
             "rollback": "pin-revert",
@@ -120,11 +120,11 @@ def test_both_tags_at_once_are_refused(env):
 
 @needs_ansible
 def test_stop_switch_stops_then_starts_the_unit(env):
-    r, calls = run(env, "--tags", "mitigate-throw", component="isitup")
+    r, calls = run(env, "--tags", "mitigate-throw", component="example-web")
     assert r.returncode == 0, r.stdout + r.stderr
-    r, calls = run(env, "--tags", "mitigate-lift", component="isitup")
+    r, calls = run(env, "--tags", "mitigate-lift", component="example-web")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert calls == ["systemctl stop isitup.service", "systemctl start isitup.service"]
+    assert calls == ["systemctl stop example-web.service", "systemctl start example-web.service"]
 
 
 @needs_ansible
