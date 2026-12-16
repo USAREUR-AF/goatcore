@@ -437,6 +437,13 @@ Panoscope derives a `ViewerScope` from the JWT groups
   `ops/permissions/data-access-roles.yaml:269`). `IAM-ADMIN` implies **no** data
   access (`data-access-roles.yaml:262-266`; `viewer.rs:105-107`).
 
+Device group move preview and confirmation require a group with
+`id-admin-console` admin access in the permissions matrix. The console
+rechecks the session and target tier at confirmation. The planner uses its
+dedicated service credential against the management read endpoint.
+See [Move Group](../../ops/goat-id-console/README.md#move-a-peer-between-mesh-groups)
+and [planner configuration](../../ops/goat-id-console/README.md#configure-the-planner).
+
 ### 4.5 Zenoh wire ACL
 - **Writes** are per-producer, matched by the cert **CN**: one write rule per
   vendor/slot, `<prefix>/**` + `volatile/<prefix>/**`

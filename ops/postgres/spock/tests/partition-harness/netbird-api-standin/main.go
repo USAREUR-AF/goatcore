@@ -17,11 +17,12 @@
 // It is not built in place (hence the build constraint): admin-stores.sh builds
 // it, without that line, with the portal's Go image.
 //
-//	netbird-api-standin <directory> <listen address> [write log]
+//	netbird-api-standin [-tls-cert cert.pem -tls-key key.pem] <directory> <listen address> [write log]
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -115,12 +116,19 @@ func (s *standin) write(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	if len(os.Args) != 3 && len(os.Args) != 4 {
-		log.Fatal("usage: netbird-api-standin <directory> <listen address> [write log]")
+	cert := flag.String("tls-cert", "", "PEM certificate for HTTPS")
+	key := flag.String("tls-key", "", "PEM private key for HTTPS")
+	flag.Parse()
+	args := flag.Args()
+	if len(args) != 2 && len(args) != 3 {
+		log.Fatal("usage: netbird-api-standin [-tls-cert cert.pem -tls-key key.pem] <directory> <listen address> [write log]")
 	}
-	s := &standin{dir: os.Args[1]}
-	if len(os.Args) == 4 {
-		s.writeLog = os.Args[3]
+	if (*cert == "") != (*key == "") {
+		log.Fatal("HTTPS requires both -tls-cert and -tls-key")
+	}
+	s := &standin{dir: args[0]}
+	if len(args) == 3 {
+		s.writeLog = args[2]
 	}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -132,6 +140,9 @@ func main() {
 			answer(w, http.StatusMethodNotAllowed, []byte(`{"message":"method not allowed"}`))
 		}
 	})
-	srv := &http.Server{Addr: os.Args[2], Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: args[1], Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	if *cert != "" {
+		log.Fatal(srv.ListenAndServeTLS(*cert, *key))
+	}
 	log.Fatal(srv.ListenAndServe())
 }

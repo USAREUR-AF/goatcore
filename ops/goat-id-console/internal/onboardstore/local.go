@@ -13,8 +13,9 @@ import (
 // onboard_security_advance holds the hub or single-site invitation history.
 // operator_key_secrets holds an approved operator key's secret until its one
 // collection (operatorkey_secret.go). onboard_proposal_keys holds a person's
-// NetBird keys at the proposal's owner site (proposal_keys.go).
-var LocalTables = []string{"ssh_key_installs", "offboard_claims", "operator_key_secrets", "onboard_proposal_keys", "onboard_security_advance"}
+// NetBird keys at the proposal's owner site (proposal_keys.go). Move reviews
+// and their audit records are saved at the confirming site.
+var LocalTables = []string{"ssh_key_installs", "offboard_claims", "operator_key_secrets", "onboard_proposal_keys", "onboard_security_advance", "mesh_move_reviews", "mesh_move_review_audit"}
 
 // localTablesSQL is migration version 7, applied only by a store opened with a
 // site. It moves the installer's reports on an ssh key off the replicated
