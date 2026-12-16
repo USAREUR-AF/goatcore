@@ -27,6 +27,9 @@
         - "{{ advisory_watch_textfile_dir }}/advisory_watch.prom"
         - "{{ advisory_watch_rules_dir }}/advisory-watch.rules.yml"
       when: item is match('^/[^/]+/.+/[^/]+$')
+      # Prometheus keeps a deleted rules file loaded until it reloads: without the
+      # reload, AdvisoryWatchNotReporting pages for a watcher turned off on purpose.
+      notify: reload prometheus rules
 
     - name: advisory-watch | reload systemd
       ansible.builtin.systemd:
