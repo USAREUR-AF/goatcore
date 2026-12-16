@@ -542,6 +542,25 @@ components:
     image_workflow: null
     ledger_component: goat-docs
     fleet: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    mitigation:
+      exposure: mesh
+      switch: route-off
+      route: goat-docs.yml
+      play:
+        playbook: mitigate.yml
+        throw: [mitigate-throw]
+        lift: [mitigate-lift]
+      degrades: "The goat docs site is unreachable: Traefik answers 404 for its hostname."
+      # Thrown when the route file is gone and Traefik, on this host, answers 404 for the
+      # hostname (a second file declaring the same Host() rule would still serve it).
+      verify: >-
+        d='{{ traefik_dynamic_dir | default("/etc/traefik/dynamic") }}';
+        h='{{ goat_docs_hostname | default("docs." ~ site_id ~ "." ~ site_dns_zone) }}';
+        test ! -e "$d/goat-docs.yml" || exit 1;
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+        c=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$h:443:127.0.0.1" "https://$h/");
+        [ "$c" = 404 ] && exit 0; sleep 1; done; exit 1
+      drill: null
   # Opt-in services (`opt_in: true`): each runs only on a goatnet whose row
   # lists it under `opt_in:`, so these rows move no other goatnet's resolved
   # components. The fleet value is the digest each role pins today; its play is

@@ -444,11 +444,15 @@ pub fn play_args(
     args
 }
 
-/// The ad-hoc words that run the stanza's verify on every host of a group, as root.
+/// The ad-hoc words that run the stanza's verify on every host of a group, as root. Ansible
+/// templates the command with each host's variables; `--playbook-dir .` loads the goatnet's
+/// group_vars, as a play from ops/ansible would.
 pub fn verify_args(inv: &[String], group: &str, verify: &str) -> Vec<String> {
     let mut args = inv.to_vec();
     args.push(group.to_string());
     args.extend([
+        "--playbook-dir".into(),
+        ".".into(),
         "-b".into(),
         "-m".into(),
         "shell".into(),
@@ -901,10 +905,23 @@ mod tests {
                 "play": {"playbook": "mitigate.yml", "throw": ["t"], "lift": ["l"]},
                 "verify": "test ! -e /etc/traefik/dynamic/goat-docs.yml"}})
         };
-        assert_eq!(switch("goat-docs", &docs(json!("goat-docs.yml")), false).unwrap().target, "goat-docs.yml");
-        for bad in [json!("../goat-docs.yml"), json!("/etc/passwd"), json!(".hidden"), json!(""), json!("a b")] {
+        assert_eq!(
+            switch("goat-docs", &docs(json!("goat-docs.yml")), false)
+                .unwrap()
+                .target,
+            "goat-docs.yml"
+        );
+        for bad in [
+            json!("../goat-docs.yml"),
+            json!("/etc/passwd"),
+            json!(".hidden"),
+            json!(""),
+            json!("a b"),
+        ] {
             assert!(
-                switch("goat-docs", &docs(bad.clone()), false).unwrap_err().contains("without a directory part"),
+                switch("goat-docs", &docs(bad.clone()), false)
+                    .unwrap_err()
+                    .contains("without a directory part"),
                 "{bad}"
             );
         }
@@ -947,7 +964,10 @@ mod tests {
         assert_eq!(vars["goat_mitigate_row"]["operator"], "ada");
         assert_eq!(&a[7..], ["-l", "zagros_core,localhost"]);
         let v = verify_args(&inv, "zagros_core", &sw.verify);
-        assert_eq!(&v[2..6], ["zagros_core", "-b", "-m", "shell"]);
+        assert_eq!(
+            &v[2..8],
+            ["zagros_core", "--playbook-dir", ".", "-b", "-m", "shell"]
+        );
         assert_eq!(v.last().unwrap(), "-o");
     }
 

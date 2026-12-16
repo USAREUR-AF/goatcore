@@ -65,7 +65,8 @@ goat_docs_stage_dir: "/opt/goat-docs/stage"
 # config in /etc/traefik/dynamic/, container on fd-goat-docs with the front door,
 # `le` cert resolver. Distinct filename + router name so a goat-docs
 # redeploy can't stomp the neighboring routes (incl. goat-get).
-goat_docs_traefik_dynamic_dir: "/etc/traefik/dynamic"
+# Traefik reads only its own dynamic directory, so this follows it.
+goat_docs_traefik_dynamic_dir: "{{ traefik_dynamic_dir | default('/etc/traefik/dynamic') }}"
 goat_docs_traefik_dynamic_filename: "goat-docs.yml"
 
 # A pre-rename filename to remove from the host on deploy. Leaving one
