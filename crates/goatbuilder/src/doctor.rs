@@ -350,6 +350,26 @@ pub fn run(
         ));
     }
 
+    // 2c'. The registry App goatbuilder mints each play's registry read token
+    // from (src/registry_token.rs), or the long-lived token it replaces.
+    {
+        let names: Vec<String> = [
+            crate::registry_token::APP_ID,
+            crate::registry_token::INSTALLATION_ID,
+            crate::registry_token::APP_KEY,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let get = |k: &str| std::env::var(k).ok();
+        let stored = crate::registry_token::from_env(&get).is_none()
+            && crate::secrets::available(repo, &names).len() == names.len();
+        let pat = std::env::var("GHCR_READ_TOKEN").is_ok_and(|v| !v.is_empty())
+            || crate::secrets::available(repo, &["GHCR_READ_TOKEN".to_string()])
+                .contains("GHCR_READ_TOKEN");
+        checks.push(crate::registry_token::doctor_row(&get, stored, pat));
+    }
+
     // 2d. The sessions and tools a release leans on and only discovers
     // mid-run: the 1Password session, the aws-vault credential, crane (rc.sh
     // resolves digests with it and discards its error), and the goat
