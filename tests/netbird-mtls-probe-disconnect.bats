@@ -1,8 +1,10 @@
 #!/usr/bin/env bats
 # The stream part's disconnect check in ops/netbird/tests/traefik-mtls-probe.sh,
-# run through its --peer-log-check mode against a stub docker on PATH. A log
-# longer than a pipe buffer with the disconnect line at its end is the case a
-# grep -m1 on a pipe misses under pipefail.
+# run through its --peer-log-check mode against a stub docker on PATH. A
+# disconnect line followed by more log than a pipe buffer holds is the case a
+# grep -m1 on a pipe misses under pipefail: grep stops, docker logs dies of
+# SIGPIPE and the pipeline fails. The stub exits with cat's status, as docker
+# logs does when SIGPIPE kills it.
 
 REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 PROBE="$REPO_ROOT/ops/netbird/tests/traefik-mtls-probe.sh"
@@ -12,7 +14,7 @@ setup() {
   cat > "$BATS_TEST_TMPDIR/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = logs ] || exit 99
-cat "$STUB_LOG"
+cat "$STUB_LOG" || exit $?
 exit "${STUB_RC:-0}"
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/docker"
