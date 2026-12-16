@@ -43,9 +43,10 @@ Commands:
                      refuses an unpinned digest or an open graduation set, and runs the deploys
                      through this binary
   mitigate           The switch that takes one component off the network while its fix is built (ADR
-                     1340 decision 2). `--list`: every component's mitigation stanza from
-                     fleet-pins.yaml, its exposure, its switch and what the switch breaks. Reads
-                     only. Throwing and lifting a switch are designed, not built
+                     1340 decision 2). Throws the component's mitigation switch on every goatnet it
+                     runs on, verifies it on every host and writes a record under
+                     ops/release/mitigations/; `--lift` reopens it. `--list`: every component's
+                     stanza, its exposure, its switch and what the switch breaks
   standup            A site from nothing to verified: the standup's phases in the doctrine's order
                      with a fail-closed gate at each end, the observability host as a parallel leg,
                      the rescue classes and the cross-goatnet surfaces last (ADR 1183). Replaces

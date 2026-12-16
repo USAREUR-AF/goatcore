@@ -24,3 +24,9 @@
     argv: ["{{ goat_mitigate_systemctl }}", mask, --runtime, --now, "{{ goat_mitigate_stanza.service }}"]
   changed_when: true
   when: goat_mitigate_stanza.switch == 'stop'
+
+- name: Record the throw
+  ansible.builtin.include_tasks: ledger.yml
+  vars:
+    goat_mitigate_action: throw
+  when: goat_mitigate_row is defined

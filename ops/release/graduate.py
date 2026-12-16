@@ -87,6 +87,8 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 LADDER = REPO / "ops/release/ladder.yaml"
 PINS = REPO / "ops/pins/fleet-pins.yaml"
 RECORDS = REPO / "ops/release/records"
+# The switches `goatbuilder mitigate` threw (ADR 1340 decision 2), one record per throw.
+MITIGATIONS = REPO / "ops/release/mitigations"
 SETS = REPO / "ops/release/sets"
 
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}")
@@ -303,6 +305,47 @@ def load_records():
         rec["_path"] = p
         out.append(rec)
     return out
+
+
+def load_mitigations():
+    """Every mitigation record not yet lifted; an unreadable one is kept with its error."""
+    out = []
+    if not MITIGATIONS.is_dir():
+        return out
+    for p in sorted(MITIGATIONS.glob("*.yaml")):
+        try:
+            rec = load_yaml(p)
+        except yaml.YAMLError as e:
+            out.append({"_path": p, "_error": str(e)})
+            continue
+        if not isinstance(rec, dict):
+            out.append({"_path": p, "_error": NOT_A_MAPPING})
+            continue
+        if rec.get("state") == "lifted":
+            continue
+        rec["_path"] = p
+        out.append(rec)
+    return out
+
+
+def thrown_switch_lines(thrown):
+    """The status lines of the switches still thrown: each until its lift closes the record."""
+    lines = []
+    for r in thrown:
+        rel = r["_path"].relative_to(REPO) if r["_path"].is_relative_to(REPO) else r["_path"]
+        if "_error" in r:
+            lines.append(f"  {rel}: unreadable: {r['_error']}")
+            continue
+        nets = r.get("goatnets") or {}
+        lifting = bool(r.get("lift"))
+        key = "lifted_at" if lifting else "verified_at"
+        pending = sorted(g for g, n in nets.items() if not (n or {}).get(key))
+        text = (f"  {r.get('component')}: {r.get('switch')} ({r.get('target')}) "
+                f"{'lifting' if lifting else r.get('state')} since {r.get('thrown_at')}")
+        if pending:
+            text += f"; not {'lifted' if lifting else 'verified'} on {' '.join(pending)}"
+        lines.append(f"{text}  ({rel})")
+    return lines
 
 
 def latest_record(records, comp, state=None, ref=None, cls=None):
@@ -557,6 +600,11 @@ def cmd_status(args):
         for r in open_recs:
             print(f"  {r['component']}: {r.get('class','ladder')} opened {r.get('opened')} "
                   f"ref …{str(r.get('candidate_ref'))[-19:]}  ({r['_path'].relative_to(REPO)})")
+    thrown = load_mitigations()
+    if thrown:
+        print(f"\nthrown switches ({len(thrown)}; lift with goatbuilder mitigate <component> --lift):")
+        for line in thrown_switch_lines(thrown):
+            print(line)
     return 0
 
 

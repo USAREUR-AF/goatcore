@@ -12,6 +12,7 @@ The play runs on localhost with a stand-in for goat-mitigate-nft and for systemc
 that record their arguments; nothing on the machine changes. The switch itself is
 proved in network namespaces by ops/ansible/roles/goat-mitigate/tests/netns-behavior.sh.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -185,3 +186,24 @@ def test_a_good_stanza_throws_on_a_target_host(env):
     r, calls = run(env, "--tags", "mitigate-throw", hosts="target-a")
     assert r.returncode == 0, r.stdout + r.stderr
     assert calls == ["goat-mitigate-nft throw zenoh-router 7447/tcp 7448/tcp"]
+
+def test_a_run_from_goatbuilder_writes_one_mitigation_row_per_action(env):
+    row = json.dumps({"goat_mitigate_row": {"operator": "ada", "record": "zenoh-router-20261216T100000Z"}})
+    ledger = env["tmp"] / "lib"
+    for tag in ("mitigate-throw", "mitigate-lift"):
+        r, _ = run(env, "--tags", tag, "-e", row, "-e", f"goat_mitigate_ledger_dir={ledger}")
+        assert r.returncode == 0, r.stdout + r.stderr
+    rows = [json.loads(l) for l in (ledger / "zenoh-router" / "mitigation.jsonl").read_text().splitlines()]
+    assert [x["action"] for x in rows] == ["mitigate-throw", "mitigate-lift"]
+    assert {x["operator"] for x in rows} == {"ada"}
+    assert {x["record"] for x in rows} == {"zenoh-router-20261216T100000Z"}
+    assert all(x["switch"] == "firewall-close" and x["ts"].endswith("Z") for x in rows)
+    assert not (ledger / "zenoh-router" / "deploy-history.jsonl").exists()
+
+
+@needs_ansible
+def test_a_run_without_a_row_writes_no_ledger(env):
+    ledger = env["tmp"] / "lib"
+    r, _ = run(env, "--tags", "mitigate-throw", "-e", f"goat_mitigate_ledger_dir={ledger}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not ledger.exists()

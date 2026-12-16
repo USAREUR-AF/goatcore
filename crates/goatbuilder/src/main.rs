@@ -474,13 +474,29 @@ pub enum Cmd {
         no_deploy: bool,
     },
     /// The switch that takes one component off the network while its fix is
-    /// built (ADR 1340 decision 2). `--list`: every component's mitigation
-    /// stanza from fleet-pins.yaml, its exposure, its switch and what the switch
-    /// breaks. Reads only. Throwing and lifting a switch are designed, not built
+    /// built (ADR 1340 decision 2). Throws the component's mitigation switch on
+    /// every goatnet it runs on, verifies it on every host and writes a record
+    /// under ops/release/mitigations/; `--lift` reopens it. `--list`: every
+    /// component's stanza, its exposure, its switch and what the switch breaks
     Mitigate {
-        /// Every component's exposure, switch and degrades sentence.
-        #[arg(long, required = true)]
+        /// The component (a fleet-pins key) whose switch to throw or lift.
+        #[arg(required_unless_present = "list", conflicts_with = "list")]
+        component: Option<String>,
+        /// Every component's exposure, switch and degrades sentence. Reads only.
+        #[arg(long)]
         list: bool,
+        /// Lift the thrown switch and close its record.
+        #[arg(long)]
+        lift: bool,
+        /// Why the switch is thrown or lifted (recorded).
+        #[arg(long, default_value = "")]
+        reason: String,
+        /// Who throws or lifts it (required: the switch reaches every goatnet).
+        #[arg(long, value_name = "NAME", default_value = "", value_parser = parse_ack)]
+        ack: String,
+        /// Print what would run on each goatnet; run nothing, write no record.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// A site from nothing to verified: the standup's phases in the doctrine's
     /// order with a fail-closed gate at each end, the observability host as a
@@ -2044,8 +2060,9 @@ fn writes_no_record(cmd: &Cmd) -> bool {
             | Cmd::Rollback { status: true, .. }
             // `restore-check` reads the restore it is given.
             | Cmd::RestoreCheck { .. }
-            // `mitigate --list` reads fleet-pins.yaml.
-            | Cmd::Mitigate { list: true }
+            // `mitigate --list` reads fleet-pins.yaml; `--dry-run` prints the plays.
+            | Cmd::Mitigate { list: true, .. }
+            | Cmd::Mitigate { dry_run: true, .. }
             // `assay` probes and grades; with --plan it probes nothing. Its rows
             // go to stdout or to --rows-out.
             | Cmd::Assay { .. }
@@ -2071,6 +2088,7 @@ fn run_verb(cmd: &Cmd) -> &'static str {
         Cmd::Rollback { .. } => "rollback",
         Cmd::Release { .. } => "release",
         Cmd::Fastlane { .. } => "fastlane",
+        Cmd::Mitigate { .. } => "mitigate",
         Cmd::Standup { .. } => "standup",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::AdmitSite { .. } => "admit-site",
@@ -2144,6 +2162,7 @@ fn long_running(cmd: &Cmd) -> bool {
             | Cmd::Rollback { .. }
             | Cmd::Release { .. }
             | Cmd::Fastlane { .. }
+            | Cmd::Mitigate { list: false, .. }
             | Cmd::Standup { .. }
             | Cmd::JoinNode { .. }
             | Cmd::Federate { .. }
@@ -2656,7 +2675,14 @@ fn main() {
                 admin_stores::run(&repo, &admin_stores::Options { env, drill: *drill, dry_run: *dry_run, ack })
             }
         }
-        Cmd::Mitigate { .. } => mitigate::list(&repo),
+        Cmd::Mitigate { list: true, .. } => mitigate::list(&repo),
+        Cmd::Mitigate { component, lift, reason, ack, dry_run, .. } => {
+            if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                Err(goat_errors::coded("GB-008", "mitigate is a mutation: pass --yes without a terminal (C10)").into())
+            } else {
+                mitigate::run(&repo, &mitigate::Options { component: component.as_deref().unwrap_or(""), reason, ack, lift: *lift, dry_run: *dry_run })
+            }
+        }
         Cmd::Pins { check } => pins::run(&repo, *check),
         Cmd::ObsTargets { site, check, dry_run } => obs_targets::run(&repo, site, *check, *dry_run),
         Cmd::EndpointEvidence { what: EndpointEvidenceCmd::Verify(a) } => {

@@ -1,0 +1,26 @@
+---
+# One row per throw or lift in /var/lib/goat/<ledger>/mitigation.jsonl, beside the
+# component's deploy-history.jsonl and never in it: the deploy ledger's newest row is what a
+# deploy, its verification and a rollback read. Written only when goatbuilder mitigate runs
+# the play and passes goat_mitigate_row ({"operator", "record"}); the reason stays in the
+# record in the repository.
+
+- name: "The mitigation ledger directory of {{ goat_mitigate_ledger }}"
+  ansible.builtin.file:
+    path: "{{ goat_mitigate_ledger_dir }}/{{ goat_mitigate_ledger }}"
+    state: directory
+    mode: "0750"
+
+- name: "Record the {{ goat_mitigate_action }} in mitigation.jsonl"
+  ansible.builtin.lineinfile:
+    path: "{{ goat_mitigate_ledger_dir }}/{{ goat_mitigate_ledger }}/mitigation.jsonl"
+    create: true
+    mode: "0640"
+    insertafter: EOF
+    line: >-
+      {{ {'ts': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
+          'component': goat_mitigate_component,
+          'action': 'mitigate-' ~ goat_mitigate_action,
+          'switch': goat_mitigate_stanza.switch,
+          'operator': goat_mitigate_row.operator,
+          'record': goat_mitigate_row.record} | to_json }}

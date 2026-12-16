@@ -14,3 +14,9 @@ goat_mitigate_install_nft: true
 
 # stop: the systemctl the switch calls.
 goat_mitigate_systemctl: systemctl
+
+# The mitigation ledger: goatbuilder mitigate passes goat_mitigate_row ({"operator",
+# "record"}) and the play appends one row to <dir>/<ledger>/mitigation.jsonl on each host.
+# The ledger is the component's ledger_component in the pin file, or its own name.
+goat_mitigate_ledger: "{{ goat_mitigate_component }}"
+goat_mitigate_ledger_dir: /var/lib/goat

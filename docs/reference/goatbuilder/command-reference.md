@@ -34,7 +34,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder release`](#goatbuilder-release) — Take a release candidate from a tag on main through the dev goatnet's live validation to the preprod rung (ADR 1173); after the soak, with `--from prod`, graduate it, fold it into fleet:, deploy prod and re-verify every rung. Replaces ops/scripts/rc.sh step for step
 - [`goatbuilder rollback`](#goatbuilder-rollback) — Roll a deployed component back to its N-th most recent ref, by artifact type, reading the on-host ledger as the source of truth (ADR 1060). Replaces ops/scripts/rollback.sh: exit 3 refused unsafe (data, cert, forward-only, reversible:false), 4 guided (config, acl)
 - [`goatbuilder fastlane`](#goatbuilder-fastlane) — One command from a merged commit to every goatnet (ADR 1127): the deliberate exception to the ladder. Replaces ops/scripts/fastlane.sh step for step; refuses an unpinned digest or an open graduation set, and runs the deploys through this binary
-- [`goatbuilder mitigate`](#goatbuilder-mitigate) — The switch that takes one component off the network while its fix is built (ADR 1340 decision 2). `--list`: every component's mitigation stanza from fleet-pins.yaml, its exposure, its switch and what the switch breaks. Reads only. Throwing and lifting a switch are designed, not built
+- [`goatbuilder mitigate`](#goatbuilder-mitigate) — The switch that takes one component off the network while its fix is built (ADR 1340 decision 2). Throws the component's mitigation switch on every goatnet it runs on, verifies it on every host and writes a record under ops/release/mitigations/; `--lift` reopens it. `--list`: every component's stanza, its exposure, its switch and what the switch breaks
 - [`goatbuilder standup`](#goatbuilder-standup) — A site from nothing to verified: the standup's phases in the doctrine's order with a fail-closed gate at each end, the observability host as a parallel leg, the rescue classes and the cross-goatnet surfaces last (ADR 1183). Replaces ops/scripts/goat-standup.sh step for step. On a fixture (`--mock`) every component of every class is converged by the scripted converger and the declared → verified time is the one-hour goatnet's measure
 - [`goatbuilder teardown`](#goatbuilder-teardown) — A site from verified to nothing — standup's mirror, records kept (a burn-down appends teardown rows, never erases). On a fixture (`--mock`) it rehearses the burn-down in reverse phase order; on real hosts it prints the order and refuses to execute until each phase declares its teardown play (docs/design/goatbuilder-speed.md)
 - [`goatbuilder join-node`](#goatbuilder-join-node) — One more machine of a class at a live site, declared → converged → verified: the node-addition sequence of docs/tutorials/02-first-federated-node.md as numbered phases with its gates (reach, key, repo work first, baseline, kernel WireGuard before and after enrolment, the kernel ACL plane as the enrolment gate, the class's converge, acceptance)
@@ -235,13 +235,23 @@ One command from a merged commit to every goatnet (ADR 1127): the deliberate exc
 
 ## `goatbuilder mitigate`
 
-The switch that takes one component off the network while its fix is built (ADR 1340 decision 2). `--list`: every component's mitigation stanza from fleet-pins.yaml, its exposure, its switch and what the switch breaks. Reads only. Throwing and lifting a switch are designed, not built
+The switch that takes one component off the network while its fix is built (ADR 1340 decision 2). Throws the component's mitigation switch on every goatnet it runs on, verifies it on every host and writes a record under ops/release/mitigations/; `--lift` reopens it. `--list`: every component's stanza, its exposure, its switch and what the switch breaks
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<COMPONENT>` | The component (a fleet-pins key) whose switch to throw or lift |
 
 **Options**
 
 | Flag | Description | Default |
 |---|---|---|
-| `--list` | Every component's exposure, switch and degrades sentence |  |
+| `--list` | Every component's exposure, switch and degrades sentence. Reads only |  |
+| `--lift` | Lift the thrown switch and close its record |  |
+| `--reason <REASON>` | Why the switch is thrown or lifted (recorded) | `` |
+| `--ack <ACK>` | Who throws or lifts it (required: the switch reaches every goatnet) | `` |
+| `--dry-run` | Print what would run on each goatnet; run nothing, write no record |  |
 
 ## `goatbuilder standup`
 

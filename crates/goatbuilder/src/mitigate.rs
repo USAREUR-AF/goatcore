@@ -3,16 +3,25 @@
 //!
 //! Built: `mitigate --list`, every component's `mitigation:` stanza from
 //! ops/pins/fleet-pins.yaml: its exposure, its switch and what the switch breaks. Reads only.
-//! Throwing and lifting a switch on every goatnet (`mitigate <component> --reason --ack`,
-//! `--lift`) are designed, not built.
+//!
+//! Built: `mitigate <component> --reason --ack` throws the stanza's switch on every goatnet
+//! the component runs on, through its play (ops/ansible/mitigate.yml), runs the stanza's
+//! `verify` on every host, and writes a record under ops/release/mitigations/ naming the
+//! goatnets verified; `--lift` runs the lift tags the same way and closes the record. Each
+//! host keeps one row per throw and lift in /var/lib/goat/<ledger>/mitigation.jsonl, never
+//! in its deploy-history.jsonl. A goatnet not confirmed is named, and the command exits 3
+//! until a re-run confirms it.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pins::read_yaml;
-use crate::{Check, Report, EXIT_REFUSED};
+use crate::push;
+use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
 
 const PINS: &str = "ops/pins/fleet-pins.yaml";
 
@@ -121,6 +130,639 @@ pub fn list(repo: &Path) -> Result<Report> {
     Ok(Report::new("mitigate", checks, EXIT_REFUSED))
 }
 
+// ---- throw and lift -------------------------------------------------------------------
+
+/// The records of thrown switches, one file per throw, closed by the lift.
+pub const RECORDS: &str = "ops/release/mitigations";
+const CODE: &str = "GB-688";
+
+pub struct Options<'a> {
+    pub component: &'a str,
+    pub reason: &'a str,
+    pub ack: &'a str,
+    pub lift: bool,
+    pub dry_run: bool,
+}
+
+/// What a component's stanza runs for one action: its play and tags, and the check that
+/// holds while the switch is thrown.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Switch {
+    pub kind: String,
+    pub target: String,
+    pub playbook: String,
+    pub tags: Vec<String>,
+    pub verify: String,
+}
+
+fn refuse(why: impl Into<String>) -> anyhow::Error {
+    goat_errors::coded(CODE, why.into()).into()
+}
+
+/// `<number>/tcp` or `<number>/udp`, as goat-mitigate-nft takes a port.
+fn port_form(p: &str) -> bool {
+    match p.split_once('/') {
+        Some((n, proto)) => {
+            !n.is_empty()
+                && n.len() <= 5
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && (proto == "tcp" || proto == "udp")
+        }
+        None => false,
+    }
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The switch a component's stanza declares, for a throw or a lift, or why this command
+/// cannot throw it. Only `firewall-close` and `stop` are built.
+pub fn switch(name: &str, comp: &Value, lift: bool) -> std::result::Result<Switch, String> {
+    let Some(m) = comp.get("mitigation").and_then(Value::as_object) else {
+        return Err(format!("{name} declares no mitigation: stanza in {PINS} (ADR 1340 decision 1), so there is no switch to throw"));
+    };
+    let s = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if s("exposure") == "none" {
+        return Err(format!(
+            "{name} declares exposure: none: it has no listener, so there is no switch to throw"
+        ));
+    }
+    let kind = s("switch");
+    let target = match kind.as_str() {
+        "firewall-close" => {
+            let ports: Vec<String> = match m.get("ports") {
+                Some(Value::Array(a)) => a.iter().map(text).collect(),
+                _ => vec![],
+            };
+            if ports.is_empty() {
+                return Err(format!("{name}: switch firewall-close names no ports"));
+            }
+            let bad: Vec<&String> = ports.iter().filter(|p| !port_form(p)).collect();
+            if !bad.is_empty() {
+                return Err(format!(
+                    "{name} declares ports {}: write each as <number>/tcp or <number>/udp",
+                    bad.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            ports.join(" ")
+        }
+        "stop" => {
+            let unit = s("service");
+            if unit.is_empty() {
+                return Err(format!("{name}: switch stop names no service"));
+            }
+            unit
+        }
+        "" => return Err(format!("{name}'s stanza declares no switch")),
+        other => {
+            return Err(format!(
+                "{name} declares switch: {other}, which is designed, not built; this command throws firewall-close and stop (docs/design/rapid-vulnerability-response.md section 2)"
+            ))
+        }
+    };
+    let play = m.get("play");
+    let playbook = play
+        .and_then(|p| p.get("playbook"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let tags = strings(play.and_then(|p| p.get(if lift { "lift" } else { "throw" })));
+    if playbook.is_empty() || tags.is_empty() {
+        return Err(format!(
+            "{name}'s stanza names no play.playbook or no play.{} tags",
+            if lift { "lift" } else { "throw" }
+        ));
+    }
+    let verify = s("verify");
+    if verify.is_empty() {
+        return Err(format!(
+            "{name}'s stanza has no verify command, so a thrown switch could not be confirmed on a host"
+        ));
+    }
+    Ok(Switch {
+        kind,
+        target,
+        playbook,
+        tags,
+        verify,
+    })
+}
+
+/// What one host answered to the stanza's `verify`, from an ad-hoc `-o` line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// The command exited 0: the switch is thrown on that host.
+    Holds,
+    /// The command ran and exited non-zero: the switch is not thrown there.
+    Fails,
+    /// No answer from the command: the host was unreachable, or the module failed.
+    NoAnswer(String),
+}
+
+/// One `-o` line of `ansible <group> -m shell -a <verify> -o`.
+pub fn verify_line(line: &str) -> Option<(String, Seen)> {
+    let mut parts = line.split(" | ");
+    let host = parts.next()?.trim();
+    // `UNREACHABLE! => {..}` and `FAILED! => {..}` carry no ` | ` after the status.
+    let status = parts.next()?;
+    let status = status.split(" =>").next().unwrap_or(status).trim();
+    if host.is_empty() {
+        return None;
+    }
+    let rc = parts
+        .next()
+        .and_then(|r| r.trim().strip_prefix("rc="))
+        .and_then(|n| n.parse::<i32>().ok());
+    let seen = match (status, rc) {
+        ("CHANGED" | "SUCCESS", Some(0)) => Seen::Holds,
+        ("FAILED", Some(n)) if n != 0 => Seen::Fails,
+        _ => Seen::NoAnswer(status.to_string()),
+    };
+    Some((host.to_string(), seen))
+}
+
+/// One goatnet's line in a record.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Net {
+    /// When every host of the goatnet answered that the switch holds.
+    #[serde(default)]
+    pub verified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Why the goatnet is not mitigated yet: the hosts that did not confirm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_mitigated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_lifted: Option<String>,
+}
+
+/// Who lifted the switch, and why.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lift {
+    pub reason: String,
+    pub ack: String,
+    pub started_at: String,
+}
+
+/// A thrown switch, under ops/release/mitigations/: open until every goatnet is lifted.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub schema: String,
+    pub component: String,
+    pub switch: String,
+    pub target: String,
+    pub reason: String,
+    pub ack: String,
+    pub thrown_at: String,
+    /// partial (some goatnet not verified), thrown, or lifted.
+    pub state: String,
+    pub goatnets: BTreeMap<String, Net>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift: Option<Lift>,
+}
+
+/// The newest record of `component` that is not lifted, with its path.
+pub fn open_record(repo: &Path, component: &str) -> Result<Option<(PathBuf, Record)>> {
+    let dir = repo.join(RECORDS);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(None);
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+        .collect();
+    paths.sort();
+    let mut open = None;
+    for p in paths {
+        let text =
+            std::fs::read_to_string(&p).map_err(|e| refuse(format!("{}: {e}", p.display())))?;
+        let r: Record = serde_yaml::from_str(&text)
+            .map_err(|e| refuse(format!("{}: not a mitigation record: {e}", p.display())))?;
+        if r.component == component && r.state != "lifted" {
+            open = Some((p, r));
+        }
+    }
+    Ok(open)
+}
+
+fn now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn write_record(path: &Path, r: &Record) -> Result<()> {
+    let text = serde_yaml::to_string(r).map_err(|e| refuse(format!("record: {e}")))?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| refuse(format!("{}: {e}", d.display())))?;
+    }
+    std::fs::write(
+        path,
+        format!("# ADR 1340 decision 2: written by goatbuilder mitigate. Commit it.\n{text}"),
+    )
+    .map_err(|e| refuse(format!("{}: {e}", path.display())))
+}
+
+/// The goatnets the component runs on, each with its member groups and its ledger; a
+/// goatnet that does not run it (opt-in, or absent everywhere) is left out.
+fn goatnets(repo: &Path, component: &str) -> Result<Vec<(String, push::Declared)>> {
+    let table = crate::pins::load_table(&repo.join(PINS))?;
+    let mut names: Vec<&String> = table.goatnets.keys().collect();
+    names.sort();
+    let mut out = Vec::new();
+    for g in names {
+        match push::declared(repo, component, g, None) {
+            Ok(d) if !d.members.is_empty() => out.push((g.clone(), d)),
+            Ok(_) => {}
+            Err(e)
+                if e.downcast_ref::<goat_errors::Coded>()
+                    .is_some_and(|c| c.code == "GB-003") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn ok_row(name: &str, detail: String) -> Check {
+    Check {
+        name: name.to_string(),
+        ok: true,
+        detail,
+        fix: None,
+    }
+}
+
+fn bad_row(name: &str, detail: String) -> Check {
+    Check {
+        name: name.to_string(),
+        ok: false,
+        detail,
+        fix: None,
+    }
+}
+
+/// The play's words for one member group: the stanza's play with the action's tags, the
+/// group and localhost (the stanza is read there first), and the ledger row.
+pub fn play_args(
+    inv: &[String],
+    sw: &Switch,
+    component: &str,
+    ledger: &str,
+    group: &str,
+    row: &Value,
+) -> Vec<String> {
+    let mut args = inv.to_vec();
+    args.push(sw.playbook.clone());
+    args.extend(["--tags".into(), sw.tags.join(",")]);
+    let vars = serde_json::json!({
+        "goat_mitigate_component": component,
+        "goat_mitigate_hosts": group,
+        "goat_mitigate_ledger": ledger,
+        "goat_mitigate_row": row,
+    });
+    args.extend(["-e".into(), vars.to_string()]);
+    args.extend(["-l".into(), format!("{group},localhost")]);
+    args
+}
+
+/// The ad-hoc words that run the stanza's verify on every host of a group, as root.
+pub fn verify_args(inv: &[String], group: &str, verify: &str) -> Vec<String> {
+    let mut args = inv.to_vec();
+    args.push(group.to_string());
+    args.extend([
+        "-b".into(),
+        "-m".into(),
+        "shell".into(),
+        "-a".into(),
+        verify.to_string(),
+        "-o".into(),
+    ]);
+    args
+}
+
+/// `goatbuilder mitigate <component> --reason --ack [--lift] [--dry-run]`.
+pub fn run(repo: &Path, o: &Options) -> Result<Report> {
+    let verb = "mitigate";
+    let mut checks = Vec::new();
+    match switch_everywhere(repo, o, &mut checks) {
+        // A row that is not ok with every goatnet confirmed (the play failed after its
+        // switch held, say) is still not converged: the person reads why.
+        Ok(exit) => Ok(Report::new(
+            verb,
+            checks,
+            if exit == EXIT_OK {
+                EXIT_NOT_CONVERGED
+            } else {
+                exit
+            },
+        )),
+        Err(e) => {
+            checks.push(bad_row("refused", format!("{e:#}")));
+            let mut r = Report::new(verb, checks, EXIT_REFUSED);
+            r.ok = false;
+            r.exit = EXIT_REFUSED;
+            Ok(r)
+        }
+    }
+}
+
+fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Result<i32> {
+    let action = if o.lift { "lift" } else { "throw" };
+    if o.reason.trim().is_empty() {
+        return Err(refuse(format!(
+            "--reason is required: the record says why the switch was {}",
+            if o.lift { "lifted" } else { "thrown" }
+        )));
+    }
+    if o.ack.trim().is_empty() {
+        return Err(refuse(
+            "--ack '<name>' is required: the switch reaches every goatnet and is attributed",
+        ));
+    }
+    let pins = read_yaml(&repo.join(PINS))?;
+    let comp = pins
+        .get("components")
+        .and_then(|c| c.get(o.component))
+        .filter(|c| c.is_object())
+        .ok_or_else(|| {
+            refuse(format!(
+                "unknown component {:?}: not in {PINS}",
+                o.component
+            ))
+        })?;
+    let sw = switch(o.component, comp, o.lift).map_err(refuse)?;
+    if !repo.join("ops/ansible").join(&sw.playbook).is_file() {
+        return Err(refuse(format!(
+            "{}'s stanza names play {}, which is not in ops/ansible/",
+            o.component, sw.playbook
+        )));
+    }
+    let open = open_record(repo, o.component)?;
+    if o.lift && open.is_none() {
+        return Err(refuse(format!(
+            "{} has no open record under {RECORDS}: no switch of it is thrown",
+            o.component
+        )));
+    }
+    let nets = goatnets(repo, o.component)?;
+    if nets.is_empty() {
+        return Err(refuse(format!(
+            "{} runs on no goatnet in {PINS}: there is nothing to {action}",
+            o.component
+        )));
+    }
+    for (g, _) in &nets {
+        crate::converger::refuse_pull_agent(repo, g)?;
+    }
+    let (path, mut rec) = match open {
+        Some(x) => x,
+        None => {
+            let stamp = push::stamp_pub();
+            (
+                repo.join(RECORDS)
+                    .join(format!("{}-{stamp}.yaml", o.component)),
+                Record {
+                    schema: "goat-mitigation/v1".into(),
+                    component: o.component.into(),
+                    switch: sw.kind.clone(),
+                    target: sw.target.clone(),
+                    reason: o.reason.into(),
+                    ack: o.ack.into(),
+                    thrown_at: now(),
+                    state: "partial".into(),
+                    goatnets: BTreeMap::new(),
+                    lift: None,
+                },
+            )
+        }
+    };
+    let id = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    checks.push(ok_row(
+        "switch",
+        format!(
+            "{action} {} {} ({}) on [{}] through {} --tags {}; record {}",
+            sw.kind,
+            o.component,
+            sw.target,
+            nets.iter()
+                .map(|(g, _)| g.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            sw.playbook,
+            sw.tags.join(","),
+            path.strip_prefix(repo).unwrap_or(&path).display()
+        ),
+    ));
+
+    let mut trunk = String::new();
+    if !o.dry_run {
+        let f = crate::fresh::check(repo)?;
+        let refused = f.refused();
+        trunk = f.trunk.clone();
+        checks.push(f.check);
+        if refused {
+            return Ok(EXIT_REFUSED);
+        }
+        if o.lift && rec.lift.is_none() {
+            rec.lift = Some(Lift {
+                reason: o.reason.into(),
+                ack: o.ack.into(),
+                started_at: now(),
+            });
+        }
+    }
+    let row = serde_json::json!({"operator": o.ack, "record": id});
+    let mut unfinished = Vec::new();
+    for (g, d) in &nets {
+        let name = g.replace('_', "-");
+        let done = rec.goatnets.get(g).is_some_and(|n| {
+            if o.lift {
+                n.lifted_at.is_some()
+            } else {
+                n.verified_at.is_some()
+            }
+        });
+        if done {
+            checks.push(ok_row(
+                g,
+                format!("already {}", if o.lift { "lifted" } else { "verified" }),
+            ));
+            continue;
+        }
+        let t = push::transport(repo, &name, &d.members, o.dry_run)?;
+        let inv = push::inventory_args(&t);
+        let mut hosts = Vec::new();
+        let mut missing = Vec::new();
+        for group in &d.members {
+            let args = play_args(&inv, &sw, o.component, &d.ledger, group, &row);
+            let mut cmd = push::ansible_cmd(repo, "preflight", &args);
+            let check = verify_args(&inv, group, &sw.verify);
+            if o.dry_run {
+                checks.push(ok_row(g, format!("DRY: {}", cmd.line_from(repo))));
+                checks.push(ok_row(
+                    g,
+                    format!(
+                        "DRY: then {}",
+                        push::ansible_cmd(repo, "ansible", &check).line_from(repo)
+                    ),
+                ));
+                continue;
+            }
+            crate::runner::phase(
+                &format!("mitigate:{g}:{group}"),
+                &format!("{action} {} on {group}", o.component),
+                "",
+            );
+            if !trunk.is_empty() {
+                cmd.env(crate::fresh::TRUNK_ENV, &trunk);
+            }
+            let out = cmd.output().map_err(|e| {
+                goat_errors::coded(
+                    "GB-320",
+                    format!("could not start ansible-preflight.sh: {e}"),
+                )
+            })?;
+            if !out.status.success() {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let fatal: Vec<String> = text
+                    .lines()
+                    .filter(|l| {
+                        l.contains("fatal:") || l.contains("REFUSE") || l.contains("UNREACHABLE")
+                    })
+                    .take(3)
+                    .map(|l| l.chars().take(240).collect())
+                    .collect();
+                checks.push(bad_row(
+                    g,
+                    format!("{group}: the play FAILED: {}", fatal.join(" | ")),
+                ));
+            }
+            // The play's exit is not the answer: verify asks each host.
+            let (expected, _) = push::expected_hosts(repo, &t, group, "").unwrap_or_default();
+            let vout = push::ansible_cmd(repo, "ansible", &check)
+                .output()
+                .map_err(|e| {
+                    goat_errors::coded("GB-320", format!("could not start ansible: {e}"))
+                })?;
+            let mut answered = BTreeSet::new();
+            for l in String::from_utf8_lossy(&vout.stdout).lines() {
+                let Some((host, seen)) = verify_line(l) else {
+                    continue;
+                };
+                answered.insert(host.clone());
+                let good = matches!((&seen, o.lift), (Seen::Holds, false) | (Seen::Fails, true));
+                if good {
+                    hosts.push(host);
+                } else {
+                    let why = match seen {
+                        Seen::Holds => "the switch still holds".to_string(),
+                        Seen::Fails => "verify failed: the switch is not thrown".to_string(),
+                        Seen::NoAnswer(s) => format!("no answer ({s})"),
+                    };
+                    checks.push(bad_row(g, format!("{host}: {why}")));
+                    missing.push(host);
+                }
+            }
+            for h in expected.iter().filter(|h| !answered.contains(*h)) {
+                checks.push(bad_row(g, format!("{h}: did not answer verify")));
+                missing.push(h.clone());
+            }
+            if expected.is_empty() && answered.is_empty() {
+                checks.push(bad_row(g, format!("{group}: no host answered verify")));
+                missing.push(group.clone());
+            }
+        }
+        if o.dry_run {
+            continue;
+        }
+        let net = rec.goatnets.entry(g.clone()).or_default();
+        hosts.sort();
+        hosts.dedup();
+        if missing.is_empty() {
+            let at = now();
+            if o.lift {
+                net.lifted_at = Some(at.clone());
+                net.not_lifted = None;
+            } else {
+                net.verified_at = Some(at.clone());
+                net.not_mitigated = None;
+                net.hosts = hosts.clone();
+            }
+            checks.push(ok_row(
+                g,
+                format!(
+                    "{} on {} ({at})",
+                    if o.lift {
+                        "lifted"
+                    } else {
+                        "thrown and verified"
+                    },
+                    hosts.join(" ")
+                ),
+            ));
+        } else {
+            let why = format!("not confirmed on {}", missing.join(" "));
+            if o.lift {
+                net.not_lifted = Some(why);
+            } else {
+                net.not_mitigated = Some(why);
+            }
+            unfinished.push(g.clone());
+        }
+    }
+    if o.dry_run {
+        checks.push(ok_row(
+            "dry run",
+            "nothing was run and no record was written".into(),
+        ));
+        return Ok(EXIT_OK);
+    }
+    let all =
+        |f: &dyn Fn(&Net) -> bool| nets.iter().all(|(g, _)| rec.goatnets.get(g).is_some_and(f));
+    rec.state = if all(&|n| n.lifted_at.is_some()) {
+        "lifted"
+    } else if all(&|n| n.verified_at.is_some()) {
+        "thrown"
+    } else {
+        "partial"
+    }
+    .into();
+    write_record(&path, &rec)?;
+    let rel = path
+        .strip_prefix(repo)
+        .unwrap_or(&path)
+        .display()
+        .to_string();
+    if unfinished.is_empty() {
+        checks.push(ok_row("record", format!("{rel}: {}; commit it", rec.state)));
+        Ok(EXIT_OK)
+    } else {
+        checks.push(bad_row(
+            "record",
+            format!(
+                "{rel}: NOT {} on {}; re-run the same command once they are reachable",
+                if o.lift { "lifted" } else { "mitigated" },
+                unfinished.join(" ")
+            ),
+        ));
+        Ok(EXIT_NOT_CONVERGED)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +835,171 @@ mod tests {
         let names: Vec<&str> = r.checks.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "summary"]);
         assert!(r.checks[2].detail.starts_with("1 of 2 components"));
+    }
+
+    fn zenoh() -> Value {
+        json!({"mitigation": {"exposure": "partner", "switch": "firewall-close",
+            "ports": ["7447/tcp", "7448/udp"],
+            "play": {"playbook": "mitigate.yml", "throw": ["mitigate-throw"], "lift": ["mitigate-lift"]},
+            "degrades": "Peers stop receiving data.",
+            "verify": "nft list table inet goat_mitigate | grep -q zenoh-router"}})
+    }
+
+    #[test]
+    fn a_firewall_stanza_throws_its_ports_through_its_play() {
+        let sw = switch("zenoh-router", &zenoh(), false).unwrap();
+        assert_eq!(sw.kind, "firewall-close");
+        assert_eq!(sw.target, "7447/tcp 7448/udp");
+        assert_eq!(sw.tags, ["mitigate-throw"]);
+        assert_eq!(
+            switch("zenoh-router", &zenoh(), true).unwrap().tags,
+            ["mitigate-lift"]
+        );
+    }
+
+    #[test]
+    fn what_this_command_cannot_throw_is_refused_by_name() {
+        let with = |k: &str, v: Value| {
+            let mut c = zenoh();
+            c["mitigation"][k] = v;
+            switch("c", &c, false).unwrap_err()
+        };
+        assert!(with("switch", json!("route-off")).contains("designed, not built"));
+        assert!(with("exposure", json!("none")).contains("exposure: none"));
+        assert!(with("ports", json!([7447])).contains("declares ports 7447: write each as"));
+        assert!(with("ports", json!(["http/tcp", "7447/tcp"])).contains("declares ports http/tcp:"));
+        assert!(with("ports", json!(["123456/tcp"])).contains("123456/tcp"));
+        assert!(with("ports", json!([])).contains("names no ports"));
+        assert!(with("verify", json!("")).contains("no verify command"));
+        assert!(with("play", json!({"playbook": "mitigate.yml"})).contains("no play.throw tags"));
+        let stop = json!({"mitigation": {"exposure": "mesh", "switch": "stop",
+            "play": {"playbook": "mitigate.yml", "throw": ["t"], "lift": ["l"]}, "verify": "true"}});
+        assert!(switch("w", &stop, false)
+            .unwrap_err()
+            .contains("names no service"));
+        assert!(switch("x", &json!({"rollback": "pin-revert"}), false)
+            .unwrap_err()
+            .contains("declares no mitigation: stanza"));
+    }
+
+    #[test]
+    fn verify_reads_each_host_answer() {
+        assert_eq!(
+            verify_line("core-a | CHANGED | rc=0 | (stdout) "),
+            Some(("core-a".into(), Seen::Holds))
+        );
+        assert_eq!(
+            verify_line("core-b | FAILED | rc=1 | (stdout) "),
+            Some(("core-b".into(), Seen::Fails))
+        );
+        assert_eq!(
+            verify_line("core-c | UNREACHABLE! => {\"changed\": false}"),
+            Some(("core-c".into(), Seen::NoAnswer("UNREACHABLE!".into())))
+        );
+        // A module failure (no rc) is not an answer from the command, so a lift does not
+        // read it as "the switch no longer holds".
+        assert!(matches!(
+            verify_line("core-d | FAILED! => {\"msg\": \"sudo: a password is required\"}"),
+            Some((_, Seen::NoAnswer(_)))
+        ));
+        assert_eq!(verify_line(""), None);
+    }
+
+    #[test]
+    fn the_play_runs_on_the_group_and_localhost_with_the_row_as_json() {
+        let sw = switch("zenoh-router", &zenoh(), false).unwrap();
+        let inv = vec!["-i".to_string(), "inventory/x.ini".to_string()];
+        let row = json!({"operator": "ada", "record": "zenoh-router-20261216T100000Z"});
+        let a = play_args(&inv, &sw, "zenoh-router", "zenoh", "zagros_core", &row);
+        assert_eq!(&a[..4], ["-i", "inventory/x.ini", "mitigate.yml", "--tags"]);
+        assert_eq!(a[4], "mitigate-throw");
+        let vars: Value = serde_json::from_str(&a[6]).unwrap();
+        assert_eq!(vars["goat_mitigate_hosts"], "zagros_core");
+        assert_eq!(vars["goat_mitigate_ledger"], "zenoh");
+        assert_eq!(vars["goat_mitigate_row"]["operator"], "ada");
+        assert_eq!(&a[7..], ["-l", "zagros_core,localhost"]);
+        let v = verify_args(&inv, "zagros_core", &sw.verify);
+        assert_eq!(&v[2..6], ["zagros_core", "-b", "-m", "shell"]);
+        assert_eq!(v.last().unwrap(), "-o");
+    }
+
+    fn repo(pins: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gb-mitigate-run-{}-{}",
+            std::process::id(),
+            pins.len()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ops/pins")).unwrap();
+        std::fs::create_dir_all(dir.join("ops/ansible")).unwrap();
+        std::fs::write(dir.join("ops/ansible/mitigate.yml"), "---\n").unwrap();
+        std::fs::write(dir.join(PINS), pins).unwrap();
+        dir
+    }
+
+    fn refused(r: &Report) -> String {
+        assert!(!r.ok);
+        assert_eq!(r.exit, EXIT_REFUSED);
+        r.checks.last().unwrap().detail.clone()
+    }
+
+    #[test]
+    fn run_refuses_before_any_host() {
+        // Opt-in, and the one goatnet does not opt in: it runs nowhere.
+        let pins = format!(
+            "goatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents:\n  zenoh-router:\n    var: zenoh_image\n    opt_in: true\n    fleet: \"z@sha256:1\"\n    mitigation: {}\n",
+            zenoh()["mitigation"]
+        );
+        let dir = repo(&pins);
+        let o = |c: &'static str, reason: &'static str, ack: &'static str, lift: bool| Options {
+            component: c,
+            reason,
+            ack,
+            lift,
+            dry_run: true,
+        };
+        let r = |o: Options| run(&dir, &o).unwrap();
+        assert!(refused(&r(o("zenoh-router", "", "ada", false))).contains("--reason is required"));
+        assert!(refused(&r(o("zenoh-router", "CVE", "", false))).contains("--ack"));
+        assert!(refused(&r(o("nope", "CVE", "ada", false))).contains("unknown component"));
+        assert!(refused(&r(o("zenoh-router", "CVE", "ada", false))).contains("runs on no goatnet"));
+        assert!(refused(&r(o("zenoh-router", "CVE", "ada", true))).contains("no open record"));
+        assert!(!dir.join(RECORDS).exists(), "a refusal writes no record");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_record_round_trips_and_only_an_unlifted_one_is_open() {
+        let dir = repo("components: {}\n");
+        let mut rec = Record {
+            schema: "goat-mitigation/v1".into(),
+            component: "zenoh-router".into(),
+            switch: "firewall-close".into(),
+            target: "7447/tcp".into(),
+            reason: "CVE-2026-0001".into(),
+            ack: "ada".into(),
+            thrown_at: "2026-12-16T10:00:00Z".into(),
+            state: "lifted".into(),
+            ..Default::default()
+        };
+        rec.goatnets.insert(
+            "zagros".into(),
+            Net {
+                verified_at: Some("2026-12-16T10:02:00Z".into()),
+                hosts: vec!["core-a".into()],
+                ..Default::default()
+            },
+        );
+        let old = dir.join(RECORDS).join("zenoh-router-20261216T100000Z.yaml");
+        write_record(&old, &rec).unwrap();
+        assert!(open_record(&dir, "zenoh-router").unwrap().is_none());
+        rec.state = "partial".into();
+        let new = dir.join(RECORDS).join("zenoh-router-20261217T100000Z.yaml");
+        write_record(&new, &rec).unwrap();
+        let (p, back) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        assert_eq!(p, new);
+        assert_eq!(back, rec);
+        assert!(open_record(&dir, "other").unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

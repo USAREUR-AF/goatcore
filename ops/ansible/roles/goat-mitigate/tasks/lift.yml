@@ -17,3 +17,9 @@
     argv: ["{{ goat_mitigate_systemctl }}", start, "{{ goat_mitigate_stanza.service }}"]
   changed_when: true
   when: goat_mitigate_stanza.switch == 'stop'
+
+- name: Record the lift
+  ansible.builtin.include_tasks: ledger.yml
+  vars:
+    goat_mitigate_action: lift
+  when: goat_mitigate_row is defined
