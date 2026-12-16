@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-16). Built in `ops/ansible/netbird_acl_taxonomy.yml` (`_default`), `ops/warrant/port-sets.yaml` (`shell`) and `ops/scripts/goatlite-render.py`; tested by `tests/test_goatlite_render_acl.py` |
+| Status | Accepted (2026-12-16, maintainer). Built in `ops/ansible/netbird_acl_taxonomy.yml` (`_default`), `ops/warrant/port-sets.yaml` (`shell`) and `ops/scripts/goatlite-render.py`; tested by `tests/test_goatlite_render_acl.py` |
 | Date | 2026-12-16 |
 | Repo scope | goat core (`ops/ansible/netbird_acl_taxonomy.yml`, `ops/warrant/port-sets.yaml`, `ops/scripts/goatlite-render.py`) |
 | Supersedes | — |
@@ -11,7 +11,7 @@
 
 ## TL;DR (for a layperson)
 
-A jump box is a machine a platform administrator logs in to so they can work on equipment reached from it, such as the network gear on its local network. Every goatnet now has a mesh group for jump boxes, and one rule: platform administrators may open an SSH session to a machine in that group, and nothing else may connect to it on the mesh. Putting a machine in the group gives the machine itself no reach. Without this, each goatnet would grant the access by hand, and the next rule reconcile could treat that hand-made grant as drift.
+A jump box is a machine a platform administrator logs in to so they can work on equipment reached from it, such as the network gear on its local network. Every goatnet now has a mesh group for jump boxes, and one rule: platform administrators may open an SSH session to a machine in that group. A jump box is put in that group and no other, so nothing else may connect to it on the mesh, and it reaches nothing on the mesh itself. Without this, each goatnet would grant the access by hand, and the next rule reconcile could treat that hand-made grant as drift.
 
 ## Context
 
@@ -25,8 +25,8 @@ NetBird groups only add reach together, so a jump box's inbound access has to be
 
 1. **Every goatnet's taxonomy has `ACCESS-JUMP`.** The `_default` taxonomy, which every conventional goatnet inherits, and the goatlite render both declare it. The bootstrap creates it with no peers, so it grants nothing until a machine is put in it.
 2. **One rule reaches it: `platform-admin → access-jump (ssh only)`.** Source `PLATFORM-ADMIN`, destination `ACCESS-JUMP`, protocol tcp, port-set `shell` (tcp 22), one way. No other rule names `ACCESS-JUMP` as a destination.
-3. **The group gives its members no reach.** No rule names `ACCESS-JUMP` as a source. What a jump box reaches on the mesh, if anything, is the site's own rules for the other groups the machine holds; it is never `P2P`.
-4. **CI holds every goatnet to the rule.** `PLATFORM-ADMIN → ACCESS-JUMP` is a `required_by` pair of the `shell` port-set, so `ops/ci/check-warrant-registry.py` fails any goatnet whose rules name both groups and do not grant `shell` between them. The goatlite render writes the rule and two assertions that `goat acl test` evaluates: the administrator reaches `ACCESS-JUMP:22` and not its web or fabric ports, and no other group reaches `ACCESS-JUMP:22`.
+3. **A jump box is in `ACCESS-JUMP` alone, and the group gives it no reach.** No rule names `ACCESS-JUMP` as a source. NetBird adds reach group by group, so a machine that also held another group would be reached by every rule that reaches that group; a jump box therefore holds `ACCESS-JUMP` and no other group, as a network-jump machine holds `NETWORK-JUMP` alone ([ADR 1280](1280-a-network-jump-machine-joins-network-jump-alone-and-nothing-reaches-it.md)). It is never in `P2P`. With that, the platform-admin rule is its only inbound reach and it reaches nothing on the mesh. join-node has no type for it, so the administrator who adds the machine to the group keeps it there alone.
+4. **Checks hold the rule.** `PLATFORM-ADMIN → ACCESS-JUMP` is a `required_by` pair of the `shell` port-set, so `ops/ci/check-warrant-registry.py` fails a rule that reaches `ACCESS-JUMP` from `PLATFORM-ADMIN` on another port-set. The pair is checked only where a goatnet's rules name both groups, and the grant is the only rule that names `ACCESS-JUMP`, so a declaration that drops the grant takes the pair out of scope and passes that check. What fails a dropped grant is the accept assertion: the administrator reaches `ACCESS-JUMP:22`, in the goatnet's `netbird_acl_tests`, which `goat acl test` evaluates. The goatlite render writes the rule and two assertions: the administrator reaches `ACCESS-JUMP:22` and not its web or fabric ports, and no other group reaches `ACCESS-JUMP:22`. A goatnet with its own declaration adds the same assertions beside the rule.
 5. **`NETWORK-JUMP` does not change.** A herd connector stays in `NETWORK-JUMP`, which nothing reaches. A machine is in at most one of the two jump groups.
 
 ## Alternatives considered
@@ -39,15 +39,15 @@ NetBird groups only add reach together, so a jump box's inbound access has to be
 
 **Positive.**
 - Platform-admin access to a jump box is declared in one place, is the same on every goatnet, and survives a rule reconcile.
-- A narrowing that drops the grant fails CI, through the `shell` set's `required_by` pair.
+- A declaration that drops the grant fails `goat acl test`, through the accept assertion on `ACCESS-JUMP:22`; a rule that reaches the group on another port-set fails `check-warrant-registry.py`, through the `shell` set's `required_by` pair.
 
 **Negative.**
-- join-node has no type that enrols a machine into `ACCESS-JUMP`; an administrator adds the machine to the group.
+- join-node has no type that enrols a machine into `ACCESS-JUMP`; an administrator adds the machine to the group and keeps it in no other group. No check refuses a jump box placed in a second group.
 - A goatnet's overlay that keeps its own taxonomy adds the group and the rule there; the `_default` template reaches only goatnets that inherit it.
 
 ## Assessor view (SCA-R)
 
-Access control (AC-3, AC-4, AC-6, AC-17): remote access to a jump box is limited to the platform-admin group, on one port, in one direction, by a declared rule; the group grants its members nothing. Configuration management (CM-2, CM-3, CM-7): the group and rule are in reviewed files, the `required_by` check fails a declaration that drops the grant, and the rendered assertions test the applied ACL. The residual risk is a machine placed in `ACCESS-JUMP` that should not be there; group membership changes are reviewed like any other peer's. No waiver is needed.
+Access control (AC-3, AC-4, AC-6, AC-17): remote access to a jump box, which holds `ACCESS-JUMP` alone, is limited to the platform-admin group, on one port, in one direction, by a declared rule; the group grants its members nothing. Configuration management (CM-2, CM-3, CM-7): the group and rule are in reviewed files, the `required_by` check fails a rule that reaches the group on another port, the accept assertion fails a declaration that drops the grant, and the rendered assertions test the applied ACL. The residual risk is a machine placed in `ACCESS-JUMP` that should not be there, or a jump box placed in a second group, which would then be reached as that group is; group membership changes are reviewed like any other peer's. No waiver is needed.
 
 ## Trigger conditions for revisit
 
