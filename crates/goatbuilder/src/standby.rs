@@ -33,15 +33,20 @@ fn host_of(line: &str) -> &str {
     line.split_whitespace().next().unwrap_or("")
 }
 
-/// Hosts whose newest row names `digest` with action=deploy.
+/// Hosts whose newest row deployed the pin: its own `ref` names `digest` (a
+/// `prior_ref` naming it is a move away from it) and action=deploy.
 fn converged_hosts(rows: &str, digest: &str) -> HashSet<String> {
     rows.lines()
         .filter(|l| l.contains(digest))
         .filter_map(|l| {
             let row: serde_json::Value =
                 serde_json::from_str(l.get(l.find('{')?..=l.rfind('}')?)?).ok()?;
-            (row.get("action").and_then(|a| a.as_str()) == Some("deploy"))
-                .then(|| host_of(l).to_string())
+            let deployed = row.get("action").and_then(|a| a.as_str()) == Some("deploy");
+            let pinned = row
+                .get("ref")
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| r.ends_with(&format!("@{digest}")));
+            (deployed && pinned).then(|| host_of(l).to_string())
         })
         .collect()
 }
@@ -160,6 +165,15 @@ mod tests {
         let v = one(&rows(other), &probe("true streaming 10.20.0.11"));
         assert!(!v.converged);
         assert_eq!(v.words, format!("NOT converged — no hub-authority ledger row here; postgres-a streams from {A} (10.20.0.11), which is not converged on {D}"));
+    }
+
+    /// A primary whose row names the pin only as its prior_ref moved away from it.
+    #[test]
+    fn a_primary_that_names_the_pin_only_as_its_prior_ref_is_not_converged() {
+        let other = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+        let rows = format!("{A} | CHANGED | rc=0 | (stdout) {{\"ref\": \"hub-authority@{other}\", \"prior_ref\": \"hub-authority@{D}\", \"action\": \"deploy\"}}\n{B} | CHANGED | rc=0 | (stdout) NO_LEDGER\n");
+        let v = one(&rows, &probe("true streaming 10.20.0.11"));
+        assert!(!v.converged, "{}", v.words);
     }
 
     #[test]

@@ -313,6 +313,15 @@ b_standby_pair() {
   [[ "$output" == *"zagros-core-b: NOT converged — no widget ledger row here; postgres-a streams from zagros-core-a (10.20.0.11), which is not converged on sha256:7e577e57"* ]]
 }
 
+@test "GB-373: a standby whose primary names the pin only as its prior_ref is not converged" {
+  replicated; b_standby_pair
+  { printf '%s | CHANGED | rc=0 | (stdout) {"ref":"example/widget@sha256:%s","prior_ref":"example/widget@sha256:7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57","action":"deploy"}\n' zagros-core-a 0000000000000000000000000000000000000000000000000000000000000000
+    no_ledger zagros-core-b; } > "$STUBS/rows"
+  verify
+  refused
+  [[ "$output" == *"zagros-core-b: NOT converged — no widget ledger row here; postgres-a streams from zagros-core-a (10.20.0.11), which is not converged on sha256:7e577e57"* ]]
+}
+
 @test "GB-373: a standby streaming from no host of the group is not converged" {
   replicated; b_standby_pair
   { probe zagros-core-a "false none -" "10.20.0.11"

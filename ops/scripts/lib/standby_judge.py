@@ -35,6 +35,8 @@ def host_of(line):
 
 
 def converged_hosts(rows, digest):
+    """Hosts whose newest row deployed the pin: its own `ref` names the digest
+    (a `prior_ref` naming it is a move away from it) and action=deploy."""
     out = set()
     for line in rows.splitlines():
         if not line.strip() or digest not in line:
@@ -43,7 +45,7 @@ def converged_hosts(rows, digest):
             row = json.loads(line[line.index("{"):line.rindex("}") + 1])
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("action") == "deploy":
+        if isinstance(row, dict) and row.get("action") == "deploy" and str(row.get("ref") or "").endswith("@" + digest):
             out.add(host_of(line))
     return out
 
