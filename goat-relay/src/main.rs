@@ -869,3 +869,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+// Q-CI sccache trial push 3: a one-line change, so rust-build recompiles this crate.
