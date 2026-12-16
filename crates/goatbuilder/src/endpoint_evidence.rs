@@ -50,14 +50,21 @@ pub struct Verdict {
     pub reason: String,
 }
 
-/// The known-good media: `goatnet_known_good_media` in group_vars/all, each
-/// `{name, sha256}`. The files are read in group_value's precedence, highest
-/// first, and one that cannot be read or parsed is an error: skipping it
-/// could fall through to an older list in a lower file.
-pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
+/// A key's value in a group's files, read in group_value's precedence,
+/// highest first. A file that cannot be read or parsed is an error: skipping
+/// it, as group_value does, could fall through to an older value in a lower
+/// file.
+fn group_value_strict(
+    repo: &Path,
+    group: &str,
+    key: &str,
+) -> Result<Option<serde_yaml::Value>, String> {
     let gv = repo.join("ops/ansible/group_vars");
-    let mut files = vec![gv.join("all.yml"), gv.join("all.yaml")];
-    if let Ok(rd) = std::fs::read_dir(gv.join("all")) {
+    let mut files = vec![
+        gv.join(format!("{group}.yml")),
+        gv.join(format!("{group}.yaml")),
+    ];
+    if let Ok(rd) = std::fs::read_dir(gv.join(group)) {
         let mut more: Vec<_> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
@@ -65,7 +72,6 @@ pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
         more.sort();
         files.extend(more);
     }
-    let mut found = None;
     for f in files.iter().rev() {
         let t = match std::fs::read_to_string(f) {
             Ok(t) => t,
@@ -74,11 +80,33 @@ pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
         };
         let d: serde_yaml::Value =
             serde_yaml::from_str(&t).map_err(|e| format!("{} is not YAML: {e}", f.display()))?;
-        if let Some(v) = d.get("goatnet_known_good_media") {
-            found = Some(v.clone());
-            break;
+        if let Some(v) = d.get(key) {
+            return Ok(Some(v.clone()));
         }
     }
+    Ok(None)
+}
+
+/// The approvers of a site group: `goatnet_rebuild_approvers` in the group's
+/// files, else group_vars/all's, as extract::approvers reads them, except
+/// that a file that cannot be read or parsed refuses (GB-676).
+fn site_approvers(repo: &Path, site_group: &str) -> Result<Vec<(String, String)>> {
+    const KEY: &str = "goatnet_rebuild_approvers";
+    let strict =
+        |g: &str| group_value_strict(repo, g, KEY).map_err(|e| goat_errors::coded(REFUSED, e));
+    let v = match strict(site_group)? {
+        Some(v) => Some(v),
+        None => strict("all")?,
+    };
+    extract::approvers_from(v, site_group)
+}
+
+/// The known-good media: `goatnet_known_good_media` in group_vars/all, each
+/// `{name, sha256}`. The files are read in group_value's precedence, highest
+/// first, and one that cannot be read or parsed is an error: skipping it
+/// could fall through to an older list in a lower file.
+pub fn known_good_media(repo: &Path) -> Result<Vec<(String, String)>, String> {
+    let found = group_value_strict(repo, "all", "goatnet_known_good_media")?;
     let Some(v) = found else {
         return Ok(Vec::new());
     };
@@ -212,7 +240,8 @@ pub fn verdicts(repo: &Path, o: &Options, since: DateTime<Utc>) -> Result<Vec<Ve
     let machines = machines(&doc);
     let media = known_good_media(repo).map_err(|e| goat_errors::coded(REFUSED, e))?;
     // The approvers of the extract's site, as the import reads them:
-    // group_vars/<site>_hosts, else group_vars/all.
+    // group_vars/<site>_hosts, else group_vars/all; an unreadable or
+    // unparseable file refuses.
     let site = doc["site"].as_str().unwrap_or("").trim();
     if site.is_empty() {
         return Err(goat_errors::coded(
@@ -240,7 +269,7 @@ pub fn verdicts(repo: &Path, o: &Options, since: DateTime<Utc>) -> Result<Vec<Ve
         )
         .into());
     }
-    let approvers = extract::approvers(repo, &format!("{}_hosts", site.replace('-', "_")))?;
+    let approvers = site_approvers(repo, &format!("{}_hosts", site.replace('-', "_")))?;
     let bound = Bound {
         env: o.env,
         scope: o.scope,
@@ -636,6 +665,56 @@ mod tests {
             "GB-676",
             "{e:#}"
         );
+    }
+
+    /// A higher-precedence site approver file that cannot be parsed refuses
+    /// the check; it never falls through to an older list in a lower file.
+    /// A valid replacement list authorizes only its own keys.
+    #[test]
+    fn a_malformed_site_approver_file_refuses_rather_than_falling_through() {
+        let d = tempfile::tempdir().unwrap();
+        let (ana, ana_pub) = keygen(d.path(), "ana");
+        let (t, x, sha) = tree(&ana_pub, &media_list());
+        let (bo, bo_pub) = keygen(d.path(), "bo");
+        let site = t.path().join("ops/ansible/group_vars/zagros_b_hosts");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(
+            site.join("vars.yml"),
+            format!("goatnet_rebuild_approvers:\n- handle: ana\n  ssh_key: \"{ana_pub}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            site.join("zz-approvers.yml"),
+            "goatnet_rebuild_approvers: [\n",
+        )
+        .unwrap();
+        let old = signed(
+            d.path(),
+            "old.json",
+            &record(&sha, "f00", "fresh_install", MEDIA),
+            &ana,
+        );
+        let e = verdicts(t.path(), &opts(std::slice::from_ref(&old), &x), since()).unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+            "GB-676",
+            "{e:#}"
+        );
+        assert!(format!("{e:#}").contains("zz-approvers.yml"), "{e:#}");
+        std::fs::write(
+            site.join("zz-approvers.yml"),
+            format!("goatnet_rebuild_approvers:\n- handle: ana\n  ssh_key: \"{bo_pub}\"\n"),
+        )
+        .unwrap();
+        let new = signed(
+            d.path(),
+            "new.json",
+            &record(&sha, "f00", "fresh_install", MEDIA),
+            &bo,
+        );
+        let vs = verdicts(t.path(), &opts(&[old, new], &x), since()).unwrap();
+        assert!(!vs[0].accepted, "the replaced key passed: {vs:?}");
+        assert!(vs[1].accepted, "{vs:?}");
     }
 
     /// An extract of another goatnet is refused before its machines are read.

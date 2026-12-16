@@ -279,6 +279,14 @@ pub(crate) fn key_words(line: &str) -> Option<(String, String)> {
 pub(crate) fn approvers(repo: &Path, site_group: &str) -> Result<Vec<(String, String)>> {
     let v = crate::joinnode::group_value(repo, site_group, "goatnet_rebuild_approvers")
         .or_else(|| crate::joinnode::group_value(repo, "all", "goatnet_rebuild_approvers"));
+    approvers_from(v, site_group)
+}
+
+/// The approvers in a `goatnet_rebuild_approvers` value read for `site_group`.
+pub(crate) fn approvers_from(
+    v: Option<serde_yaml::Value>,
+    site_group: &str,
+) -> Result<Vec<(String, String)>> {
     let Some(serde_yaml::Value::Sequence(list)) = v else {
         return Err(coded("GB-652", format!("no goatnet_rebuild_approvers list in group_vars/{site_group}/ or group_vars/all: an extract is signed by a person on that list (ADR 1237 D8). Add each approver as {{handle: <name>, ssh_key: \"<sk-... public key>\"}}, then run again")));
     };
