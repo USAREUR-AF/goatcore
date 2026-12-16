@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
 # The hub sends one invitation and retains its bindings locally. The spoke
+# tries to queue an invitation, which its store refuses as off-owner, and
 # records the departure. After heal the hub can prepare workstation cleanup
 # and both sites still hold the departure.
 EXPECT=""

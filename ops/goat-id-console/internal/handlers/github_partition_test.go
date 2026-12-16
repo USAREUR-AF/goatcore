@@ -46,16 +46,16 @@ func TestGitHubLifecyclePartition(t *testing.T) {
 		s.SecurityAdvance = advanceClient(t, &calls, &grants, false)
 	}
 	id := os.Getenv("TEST_GITHUB_PARTITION_ID")
+	intent, err := json.Marshal(securityAdvanceRecord{
+		Source: securityAdvanceSource, Repository: cfg.SecurityAdvanceRepo, GitHubID: 42, Login: "example-person",
+		Permission: "pull", Actor: "admin@example.org", State: "queued",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	switch phase {
 	case "grant":
 		p := mustGetProposal(t, s, id)
-		intent, err := json.Marshal(securityAdvanceRecord{
-			Source: securityAdvanceSource, Repository: cfg.SecurityAdvanceRepo, GitHubID: 42, Login: "example-person",
-			Permission: "pull", Actor: "admin@example.org", State: "queued",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		if err := store.QueueSecurityAdvance(ctx, p, string(intent)); err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +72,12 @@ func TestGitHubLifecyclePartition(t *testing.T) {
 			t.Fatalf("finish did not preserve departure and GitHub scope: proposal=%+v scope=%+v err=%v", p, scope, err)
 		}
 	case "check":
+		// The spoke attempts the invitation write itself; the store refuses
+		// it because the hub owns the record.
+		p := mustGetProposal(t, s, id)
+		if err := store.QueueSecurityAdvance(ctx, p, string(intent)); !errors.Is(err, onboardstore.ErrNotOwnerSite) {
+			t.Fatalf("an invitation queued at %s was not refused as off-owner: %v", site.Site, err)
+		}
 	default:
 		t.Fatalf("unexpected harness phase %q", phase)
 	}
