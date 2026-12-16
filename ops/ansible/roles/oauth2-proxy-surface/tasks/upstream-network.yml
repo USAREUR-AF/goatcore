@@ -7,7 +7,11 @@
 # behind the front door, ops/ci/frontdoor-networks.yaml) leaves the door
 # answering every page with a 502. Refuse it before the role writes anything.
 # An upstream that is not a container on this host, such as a mesh address or
-# another host's service, is not checked here.
+# another host's service, is not checked here: docker answers "No such
+# container" (or "No such object") for it. Any other error from docker, such as
+# no access to its socket, refuses the door, so the check is never skipped
+# silently. The inspect runs as root, as the role's other docker calls do: the
+# play runs without privilege and the login user is not in the docker group.
 - name: oauth2-proxy-surface | read the upstream container's networks
   ansible.builtin.command:
     argv:
@@ -18,9 +22,23 @@
       - --format
       - "{{ '{{' }}json .NetworkSettings.Networks{{ '}}' }}"
   register: _oauth2_proxy_surface_upstream_networks
+  become: true
   changed_when: false
   failed_when: false
   check_mode: false
+
+- name: oauth2-proxy-surface | docker answered for the upstream
+  ansible.builtin.assert:
+    that:
+      - _oauth2_proxy_surface_upstream_networks.rc == 0
+        or _oauth2_proxy_surface_upstream_networks.stderr is search('No such (container|object)')
+    fail_msg: >-
+      The door {{ oauth2_proxy_surface_name }} could not read the networks of
+      its upstream {{ oauth2_proxy_surface_upstream_host }}: docker container
+      inspect exited {{ _oauth2_proxy_surface_upstream_networks.rc }} with
+      "{{ _oauth2_proxy_surface_upstream_networks.stderr | trim }}". Fix docker
+      on this host and run the play again.
+    quiet: true
 
 - name: oauth2-proxy-surface | the upstream is on the door's network
   vars:
