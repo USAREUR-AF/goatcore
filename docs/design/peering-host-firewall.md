@@ -149,8 +149,9 @@ prints the hash, and loads nothing.
 sets (`ssh_rate_v4`, `ssh_rate_v6`, 65535 entries each, an entry expiring two minutes after its
 last connection) and drops a source that opens them faster than `per_minute` after a `burst`.
 The rule matches the management sources first and sits ahead of the `ssh-management` accept,
-so only a management source is counted and no other address fills the sets. A full set stops
-counting a new management source (it is admitted without the limit) until entries expire. The
+so only a management source is counted and no other address fills the sets. An override that opens
+`ssh-management` to any source (with a reason) keeps the limit, every source counted. A full
+set stops counting a new source (it is admitted without the limit) until entries expire. The
 defaults (60 a minute, burst 30) sit above what one Ansible run opens to one host with
 multiplexing off, the confirm connection included. Established sessions are not counted.
 
@@ -179,7 +180,10 @@ has a unique `name`, `destinations` (addresses or CIDRs, never a `/0`) or `inter
 and optionally `proto` (`tcp`, `udp`) with `ports`; ports without a proto are refused (GB-210).
 `enforce` is refused (GB-210) unless `goat_host_firewall_outbound_allow` admits DNS (udp/53) and
 time (udp/123); a root-only entry does not count, because the resolver and time daemons
-(systemd-resolved, chronyd, systemd-timesyncd) do not run as uid 0.
+(systemd-resolved, chronyd, systemd-timesyncd) do not run as uid 0. It is also refused when
+`goat_host_firewall_mesh_udp_ports` is set and no entry, in either list, admits udp to each of
+those ports: the mesh client (root) sends to its peers' WireGuard port. An entry bound to the
+mesh interface does not count; it holds what goes through the tunnel, not the tunnel itself.
 
 The way in is `log` first: the lists are written from what the logs show the host really sends,
 by whoever the deployment names as keeper of its host lists, and `enforce` is switched on per
@@ -311,7 +315,7 @@ records it as its plan stage 6.4, and that call is not built in this branch.
 
 | Check | What | State |
 |---|---|---|
-| `roles/goat-host-firewall/tests/test_render.py` | render of edge and core under wireguard, wireguard via forwarder and ipsec-fips; two peerings on one edge; UDP port overlap; every override outcome; reasons with line breaks; role inputs that loosen (management prefix floor, mesh port, mesh DNS port, mesh interface on the uplink); lockout; listeners (DHCP, ephemeral, process names); non-docker bridges; SPIRE rules; `--peering-only`; hash stability; profile `host` (no peering, the play's variables); the SSH limit and its loosening; Podman bridges and a `podman*` uplink; outbound off, log, enforce and root-only, each malformed entry, and the enforce DNS/time refusal (root-only entries not counted) | measured |
+| `roles/goat-host-firewall/tests/test_render.py` | render of edge and core under wireguard, wireguard via forwarder and ipsec-fips; two peerings on one edge; UDP port overlap; every override outcome; reasons with line breaks; role inputs that loosen (management prefix floor, mesh port, mesh DNS port, mesh interface on the uplink); lockout; listeners (DHCP, ephemeral, process names); non-docker bridges; SPIRE rules; `--peering-only`; hash stability; profile `host` (no peering, the play's variables); the SSH limit and its loosening; Podman bridges and a `podman*` uplink; outbound off, log, enforce and root-only, each malformed entry, the enforce DNS/time refusal (root-only entries not counted) and mesh-port refusal; the SSH limit with any source | measured |
 | `roles/goat-host-firewall/tests/test_play_vars.py` | the core play puts `spire-bundle` only on the SPIRE server host and never sources it from the edge's inventory address | measured |
 | `roles/goat-host-firewall/tests/netns-behavior.sh` | the rendered rulesets loaded into throwaway network namespaces and scanned from the management source, an outsider, the partner endpoint, the tunnel and the mesh; a tightening override; a loosening through a published (DNAT) port; profile `host`: a `podman0` bridge admitted, outbound log admitting and enforce refusing a destination outside the list, a root-only destination refused to an unprivileged user, the SSH limit dropping a source past its burst | measured |
 | `ops/ci/test-host-firewall-role.sh` | the role over SSH into a systemd container: converge, second run changes nothing, check mode loads nothing, scans, each refusal (GB-210..215) leaves the loaded table unchanged, tightening and loosening, the boot unit running the host's own `nft`, a non-bridge link named `br-*` refused, a confirm timeout that does not fit twice before the rollback refused, a password-managed host loading and confirming with multiplexing off; from a host with no `/etc/goat-host-firewall`, a peering the host carries without an entry refused while the refused run stores its own (even with an override naming the other peering), the other peering's run then loading both; the rollback timer restoring SSH after a cutting ruleset armed by the same commands the role runs; the switch turned off refused while the baseline is loaded. The role's own failed-confirm path is not exercised | measured |

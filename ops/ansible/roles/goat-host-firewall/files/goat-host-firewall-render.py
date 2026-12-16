@@ -834,6 +834,22 @@ def outbound_policy(doc):
                 f"the host would stop resolving names or keeping time. List the resolver and "
                 f"the time sources this host uses in outbound.allow (root_only does not count: "
                 f"the resolver and time daemons do not run as root), or stay in log mode")
+        # The mesh client sends to its peers' WireGuard port as root, so a root_only
+        # entry serves it. An entry bound to the mesh interface carries what goes
+        # through the tunnel, not the tunnel itself, and does not count.
+        host = doc.get("host") if isinstance(doc.get("host"), dict) else {}
+        mesh_ports = _ports(host.get("mesh_udp_ports") or [], "host.mesh_udp_ports")
+        mesh_if = host.get("mesh_interface") or None
+        underlay = [e for e in lists["allow"] + lists["root_only"]
+                    if mesh_if is None or e["interface"] != mesh_if]
+        unserved = [p for p in sorted(set(mesh_ports))
+                    if not any(_covers(e, "udp", p) for e in underlay)]
+        if unserved:
+            raise incomplete(
+                f"outbound.mode is enforce and no outbound entry admits the mesh's UDP "
+                f"port(s) {unserved} (host.mesh_udp_ports): the mesh client could not reach "
+                f"its peers. Add an entry for udp to those ports in outbound.allow or "
+                f"outbound.root_only, or stay in log mode")
     return {"mode": mode, "allow": lists["allow"], "root_only": lists["root_only"]}
 
 
@@ -863,16 +879,23 @@ def _rule_lines(r, published):
     iif = f'iifname "{r.iif}" ' if r.iif else ""
     lines = []
     for src in _src_matches(r.sources):
-        if r.rate and not published and src:
+        if r.rate and not published:
             # Before the accept, after the source match: only a management source is
             # counted, so no other address fills the set. A management source opening
-            # new connections faster than the rate is dropped.
+            # new connections faster than the rate is dropped. With no sources (any
+            # source, by an override with a reason) every source is counted, per family.
             per_minute, burst = r.rate
-            fam, set_name = ("ip6", "ssh_rate_v6") if src.startswith("ip6 ") else ("ip", "ssh_rate_v4")
             ports = ", ".join(map(str, r.ports))
-            lines.append(f"{iif}{src}{r.proto} dport {{ {ports} }} ct state new add @{set_name} "
-                         f"{{ {fam} saddr limit rate over {per_minute}/minute burst {burst} "
-                         f'packets }} counter drop comment "{r.name}/rate"')
+            if src:
+                fams = [("ip6", "ssh_rate_v6", src) if src.startswith("ip6 ")
+                        else ("ip", "ssh_rate_v4", src)]
+            else:
+                fams = [("ip", "ssh_rate_v4", "meta nfproto ipv4 "),
+                        ("ip6", "ssh_rate_v6", "meta nfproto ipv6 ")]
+            for fam, set_name, match_src in fams:
+                lines.append(f"{iif}{match_src}{r.proto} dport {{ {ports} }} ct state new "
+                             f"add @{set_name} {{ {fam} saddr limit rate over {per_minute}/minute "
+                             f'burst {burst} packets }} counter drop comment "{r.name}/rate"')
         if r.proto == "esp":
             match = "meta l4proto esp "
         elif published:

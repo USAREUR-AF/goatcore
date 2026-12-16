@@ -34,7 +34,7 @@ Optional on every profile:
   source address. Lower is free; higher, or 0 (no limit), needs `ssh-management: {reason: ...}`.
 - `goat_host_firewall_outbound`: `off` (default), `log` (a destination outside the lists is
   admitted and logged with prefix `goat-out-deny `) or `enforce` (logged and refused; refused
-  unless the allow list admits udp/53 and udp/123). Lists: `goat_host_firewall_outbound_allow` and
+  unless the allow list admits udp/53 and udp/123, and an entry admits udp to each mesh UDP port). Lists: `goat_host_firewall_outbound_allow` and
   `goat_host_firewall_root_only_destinations` (uid 0 only), each entry
   `{name, destinations and/or interface, proto, ports}`. Held: the host's processes and
   containers on the host network (root in one counts as uid 0 for the root-only list). Bridged

@@ -986,6 +986,50 @@ def test_outbound_enforce_does_not_count_root_only_for_dns_and_time():
     refused(doc, "GB-210")
 
 
+def test_ssh_rate_holds_with_any_source():
+    # An override that opens SSH to any source (with a reason) keeps the limit, one
+    # rule per family, each filling its own set.
+    doc = fixture("host")
+    doc["override"] = {"ssh-management": {"sources": [], "reason": "bastion moves"}}
+    res = render(doc)
+    inp = lines(res)
+    rate = [l for l in inp if l.endswith('comment "ssh-management/rate"')]
+    assert rate == [
+        'meta nfproto ipv4 tcp dport { 22 } ct state new add @ssh_rate_v4 '
+        '{ ip saddr limit rate over 60/minute burst 30 packets } counter drop '
+        'comment "ssh-management/rate"',
+        'meta nfproto ipv6 tcp dport { 22 } ct state new add @ssh_rate_v6 '
+        '{ ip6 saddr limit rate over 60/minute burst 30 packets } counter drop '
+        'comment "ssh-management/rate"']
+    assert inp.index(rate[-1]) < inp.index(rule_line(res, "ssh-management")[0])
+
+
+@pytest.mark.parametrize("entries", [
+    {"allow": []},
+    {"allow": [{"name": "wg", "destinations": ["192.0.2.9"], "proto": "udp", "ports": [51821]}]},
+    {"allow": [{"name": "wg", "destinations": ["192.0.2.9"], "proto": "tcp", "ports": [51820]}]},
+])
+def test_outbound_enforce_without_the_mesh_port_is_refused(entries):
+    doc = fixture("host")
+    doc["host"]["mesh_udp_ports"] = [51820]
+    doc["override"] = {"mesh-wireguard": {"reason": "mesh peers reach this host directly"}}
+    doc["outbound"]["mode"] = "enforce"
+    doc["outbound"]["allow"] = doc["outbound"]["allow"] + entries["allow"]
+    assert "51820" in str(refused(doc, "GB-210"))
+
+
+@pytest.mark.parametrize("key", ["allow", "root_only"])
+def test_outbound_enforce_with_the_mesh_port_is_accepted(key):
+    # The mesh client runs as root, so a root_only entry serves it too.
+    doc = fixture("host")
+    doc["host"]["mesh_udp_ports"] = [51820]
+    doc["override"] = {"mesh-wireguard": {"reason": "mesh peers reach this host directly"}}
+    doc["outbound"]["mode"] = "enforce"
+    doc["outbound"][key] = doc["outbound"][key] + [
+        {"name": "wg-peers", "destinations": ["192.0.2.0/24"], "proto": "udp", "ports": [51820]}]
+    assert render(doc)["outbound"] == "enforce"
+
+
 def test_ssh_rate_v6_sources_fill_the_v6_set_only():
     doc = fixture("host")
     doc["host"]["management_sources"] = ["198.51.100.10/32", "2001:db8::10/128"]

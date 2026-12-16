@@ -88,6 +88,8 @@ goat_host_firewall_peering: {}
 # a destination outside the lists is logged and refused. Replies, loopback, IPv6
 # neighbor discovery and DHCP requests always pass. enforce is refused unless the
 # allow list admits DNS (udp/53) and time (udp/123); root-only entries do not count.
+# With goat_host_firewall_mesh_udp_ports set, an entry (either list) must admit udp
+# to each of those ports.
 goat_host_firewall_outbound: "off"
 # Destinations any process may reach. Each entry: name, and destinations (addresses
 # or CIDRs) or interface or both; proto (tcp|udp) and ports optional. Example:
