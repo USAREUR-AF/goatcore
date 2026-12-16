@@ -1,7 +1,5 @@
-# Rendered by ops/ansible/roles/goat-host-journal. Do not edit on the host: the
-# next deploy overwrites it.
-# F-231: a host that cannot explain its own last reboot cannot be root-caused.
-# Persist the journal, but bound it: it lives on the root filesystem.
+# F-231 — a host that cannot explain its own last reboot cannot be
+# root-caused. Persist the journal, but bound it: root is the eMMC.
 [Journal]
 Storage=persistent
 SystemMaxUse={{ goat_host_journal_system_max_use }}

@@ -10,3 +10,5 @@ echo "[goat-host-journal/syntax-check] ansible-playbook --syntax-check"
 ansible-playbook -i 'localhost,' -c local ../../../host-security-services.yml -e target=localhost --syntax-check
 echo "[goat-host-journal/syntax-check] render"
 ansible-playbook -i 'localhost,' -c local render.yml
+echo "[goat-host-journal/syntax-check] the same bytes as mgmt-host-baseline.yml's copy"
+python3 test_same_as_baseline.py

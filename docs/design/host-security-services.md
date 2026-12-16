@@ -14,11 +14,17 @@
 
 | Step | Role | What it sets on the host |
 |---|---|---|
-| 1 | `goat-host-journal` | `/etc/systemd/journald.conf.d/10-persistent.conf`: `Storage=persistent`, `SystemMaxUse=2G`, `SystemKeepFree=1G`, `MaxRetentionSec=30day` (the `journald_*` variables a goatnet already sets still apply). Restarts journald when the file changes, then checks the journal writes under `/var/log/journal`. `mgmt-host-baseline.yml` keeps its own copy of these tasks (F-231), with the same values; moving it onto this role is a separate change. |
+| 1 | `goat-host-journal` | `/etc/systemd/journald.conf.d/10-persistent.conf`: `Storage=persistent`, `SystemMaxUse=2G`, `SystemKeepFree=1G`, `MaxRetentionSec=30day` (the `journald_*` variables a goatnet already sets still apply). Restarts journald when the file changes, then checks the journal writes under `/var/log/journal`. `mgmt-host-baseline.yml` writes the same file with the same bytes (below). |
 | 2 | `goat-host-tmp` | `/tmp` and `/var/tmp` mounted `nodev,nosuid,noexec`, live, no reboot. A directory that is not its own mount (stock Ubuntu) becomes a bind mount of itself (`tmp.mount`, `var-tmp.mount` in `/etc/systemd/system`), so its contents stay visible. A directory that is already a mount gets a drop-in with its current options plus these three, then a remount. apt is pointed at `/var/lib/goat-apt-tmp` for debconf config scripts (`APT::ExtractTemplates::TempDir`), which it would otherwise run from `/tmp`. |
 | 3 | `goat-auditd` | The existing STIG rule set, plus the container engine (below). |
 | 4 | `goat-aide` | Installs AIDE, writes `/etc/aide/aide.conf.d/99_goat` (audit tools and excludes, below), checks the configuration parses, enables `dailyaidecheck.timer`. |
 | last | `goat-aide` `init` | `aideinit` when there is no database. An existing database is kept unless `-e goat_aide_reinit=true`: a rebuild after an unreviewed change would record that change as the reference. |
+
+## The journal file written by two plays
+
+`mgmt-host-baseline.yml` (its F-231 tasks) and `goat-host-journal` both write `/etc/systemd/journald.conf.d/10-persistent.conf`. They write the same bytes, for the defaults and for a goatnet's `journald_*` values, so on a host that runs both, neither one changes the file the other wrote, and journald is not restarted by each in turn. `roles/goat-host-journal/tests/test_same_as_baseline.py` renders both and fails on any difference.
+
+Owed: `mgmt-host-baseline.yml` calls `goat-host-journal` in place of its own F-231 tasks. This is a separate change, made when that play is next open for changes. Designed, not built.
 
 ## Container engine audit rules (goat-auditd)
 
