@@ -53,7 +53,6 @@ ops/ansible/roles/relay-health/templates/docker-compose.relay-health-o2p-mtls.ym
 ops/ansible/roles/smtp-sink/templates/docker-compose.yml.j2
 ops/ansible/roles/spire/templates/docker-compose.spire-bundle.yml.j2
 ops/ansible/roles/surface-visit/templates/docker-compose.yml.j2
-ops/ansible/roles/time-health/templates/docker-compose.yml.j2
 ops/ansible/templates/lan-traefik/docker-compose.lan-tls.yml.j2
 ops/ansible/templates/tak-docker-compose.yml.j2
 ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2
