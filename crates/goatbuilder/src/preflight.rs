@@ -586,8 +586,8 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
 /// names an `image_workflow` in an attesting repository, each digest `refs`
 /// deploys must carry a provenance and an SBOM attestation under the pin's
 /// identity. One row per digest: ok, FAIL (GB-678: missing or not verifying;
-/// a digest with no recorded `source_commit`, as a deviation value has none
-/// yet), or UNKNOWN (GB-680: the attestation API could not be read). No rows
+/// a digest with no recorded `source_commit`, see [`recorded_source_commits`]),
+/// or UNKNOWN (GB-680: the attestation API could not be read). No rows
 /// for a component that is not held. `deploy` refuses unless every row is ok.
 pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> Vec<Check> {
     const NAME: &str = "preflight/image-attestations";
@@ -614,9 +614,7 @@ pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> 
         return Vec::new();
     }
     let workflow = workflow.unwrap_or_default();
-    let fleet_digest =
-        field("fleet").and_then(|f| f.split_once("@sha256:").map(|(_, d)| d.to_string()));
-    let source_commit = field("source_commit");
+    let recorded = recorded_source_commits(pin);
     let root = match goatbuilder::signature::TrustRoot::resolve() {
         Ok(r) => r,
         Err(e) => {
@@ -651,13 +649,21 @@ pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> 
             ));
             continue;
         };
-        let commit = match (&fleet_digest, &source_commit) {
-            (Some(f), Some(c)) if f == digest => c.clone(),
+        let commit = match recorded.get(digest).map(Vec::as_slice) {
+            Some([c]) => c.clone(),
+            Some(several) if several.len() > 1 => {
+                rows.push(fail(
+                    NAME,
+                    format!("GB-678: {name}@sha256:{digest} is recorded with different source_commits ({}), so its attestations cannot be held to one build", several.join(", ")),
+                    Some("record the one commit the image was built from".into()),
+                ));
+                continue;
+            }
             _ => {
                 rows.push(fail(
                     NAME,
-                    format!("GB-678: {name}@sha256:{digest} has no recorded source_commit (only the fleet value's is recorded), so its attestations cannot be held to a build"),
-                    Some("pin the fleet value, or record the deviation's source_commit".into()),
+                    format!("GB-678: {name}@sha256:{digest} has no recorded source_commit (neither the fleet value nor a deviation records one beside its value), so its attestations cannot be held to a build"),
+                    Some("pin the fleet value, or record source_commit beside the deviation's value (ADR 1318 decision 7)".into()),
                 ));
                 continue;
             }
@@ -680,6 +686,44 @@ pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> 
         }
     }
     rows
+}
+
+/// The build commit recorded for each digest a pin can deploy: the `fleet`
+/// value's `source_commit`, and the `source_commit` a goatnet's deviation
+/// records beside its `value` (ADR 1318 decision 7). A digest recorded with
+/// two different commits keeps both, and the caller refuses it.
+fn recorded_source_commits(
+    pin: &serde_yaml::Value,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let digest = |v: &serde_yaml::Value| {
+        v.as_str()
+            .and_then(|r| r.split_once("@sha256:"))
+            .map(|(_, d)| d.to_string())
+    };
+    let commit = |v: &serde_yaml::Value| {
+        v.get("source_commit")
+            .and_then(|c| c.as_str())
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    };
+    let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut record = |d: String, c: String| {
+        let commits = out.entry(d).or_default();
+        if !commits.contains(&c) {
+            commits.push(c);
+        }
+    };
+    if let (Some(d), Some(c)) = (pin.get("fleet").and_then(digest), commit(pin)) {
+        record(d, c);
+    }
+    if let Some(devs) = pin.get("deviations").and_then(|d| d.as_mapping()) {
+        for dev in devs.values() {
+            if let (Some(d), Some(c)) = (dev.get("value").and_then(digest), commit(dev)) {
+                record(d, c);
+            }
+        }
+    }
+    out
 }
 
 /// The goatnet's mutation lock (ADR 1294): a deploy to a goatnet another
@@ -1017,6 +1061,47 @@ pub fn run_mock(mut fixture: crate::verbs::Fixture, env: &str, component: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deviation_value_is_held_to_the_source_commit_recorded_beside_it() {
+        let pin: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+fleet: ghcr.io/{{ ghcr_org }}/goat-x:sha-aaaaaaa@sha256:1111
+source_commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+deviations:
+  rung-1:
+    value: "ghcr.io/{{ ghcr_org }}/goat-x:sha-bbbbbbb@sha256:2222"
+    source_commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    reason: >-
+      candidate
+  rung-2:
+    value: "ghcr.io/{{ ghcr_org }}/goat-x:sha-ccccccc@sha256:3333"
+    reason: >-
+      candidate with no commit recorded
+"#,
+        )
+        .unwrap();
+        let r = recorded_source_commits(&pin);
+        assert_eq!(r["1111"], ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+        assert_eq!(r["2222"], ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]);
+        assert!(!r.contains_key("3333"));
+    }
+
+    #[test]
+    fn a_digest_recorded_with_two_commits_keeps_both_so_it_is_refused() {
+        let pin: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+fleet: ghcr.io/o/goat-x@sha256:1111
+source_commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+deviations:
+  rung-1:
+    value: "ghcr.io/o/goat-x@sha256:1111"
+    source_commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"#,
+        )
+        .unwrap();
+        assert_eq!(recorded_source_commits(&pin)["1111"].len(), 2);
+    }
 
     fn decl(component: &str) -> Declaration {
         Declaration {
