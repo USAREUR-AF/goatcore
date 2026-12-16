@@ -11,6 +11,8 @@
 //! Synchronous by construction: Zenoh 1.x's `.wait()` API runs the session without
 //! an async runtime, matching the daemon's simple poll-and-publish loop.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use grant_crypto::service::{BundlePublisher, ServiceError};
@@ -25,23 +27,33 @@ pub const STORAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A `BundlePublisher` backed by a live Zenoh session.
 pub struct ZenohBundlePublisher {
     session: Session,
-    /// Declared on `keys/**` with target `AllComplete` for the session's
-    /// lifetime. Its matching status says whether a complete queryable covering
-    /// all of `keys/**` (the router's storage) is routed to this session; a
-    /// narrower or partial queryable does not count. A querier declared per
-    /// question could ask before the router's answer to its interest arrives.
-    storage: Querier<'static>,
+    /// One querier per release-set, on `keys/<rs>/**` with target
+    /// `AllComplete`, declared on the first question about that set and kept for
+    /// the session's lifetime. Its matching status says whether a complete
+    /// queryable covering the set's key space is routed to this session: a
+    /// complete `keys/**` storage or a complete `keys/<rs>/**` storage. A
+    /// storage for another set, or one not declared complete, does not count.
+    storage: Mutex<HashMap<String, Querier<'static>>>,
+}
+
+/// How often a newly declared querier's matching status is read again while
+/// the router's answer to its interest may still be on its way.
+const MATCHING_POLL: Duration = Duration::from_millis(50);
+
+/// The release-set of a `keys/<rs>/<gen>` topic.
+fn release_set_of(topic: &str) -> Option<&str> {
+    let rest = topic.strip_prefix("keys/")?;
+    let (rs, generation) = rest.rsplit_once('/')?;
+    (!rs.is_empty() && !generation.is_empty()).then_some(rs)
 }
 
 impl ZenohBundlePublisher {
     /// Wrap an already-open session (the daemon shares one session for its lifetime).
     pub fn new(session: Session) -> Result<Self, ServiceError> {
-        let storage = session
-            .declare_querier("keys/**")
-            .target(QueryTarget::AllComplete)
-            .wait()
-            .map_err(|e| ServiceError::Publish(format!("declare querier keys/**: {e}")))?;
-        Ok(Self { session, storage })
+        Ok(Self {
+            session,
+            storage: Mutex::new(HashMap::new()),
+        })
     }
 
     /// Open a session from a Zenoh config and wrap it. On the fleet this config
@@ -79,31 +91,63 @@ impl ZenohBundlePublisher {
         self.holds_within(topic, STORAGE_ANSWER_TIMEOUT)
     }
 
-    /// Whether storage holds a bundle on exactly `topic`. `Ok(false)` only when
-    /// a complete queryable covering `keys/**` is routed to this session and
-    /// the query, sent only to complete queryables, finished within `timeout`
-    /// with no reply. `Err` when no such queryable is routed (a narrower or
-    /// partial one does not count), when the query did not finish within
-    /// `timeout`, or
-    /// when storage answered with an error: in each of those, no answer is not
-    /// evidence that the topic is free.
+    /// Whether storage holds a bundle on exactly `topic` (`keys/<rs>/<gen>`).
+    /// `Ok(false)` only when a complete queryable covering the release-set's
+    /// key space (`keys/<rs>/**`, or wider) is routed to this session and the
+    /// query, sent only to complete queryables, finished within `timeout` with
+    /// no reply. `Err` when no such queryable is routed (one for another set,
+    /// or one not declared complete, does not count), when the query did not
+    /// finish within `timeout`, or when storage answered with an error: in each
+    /// of those, no answer is not evidence that the topic is free.
     pub fn holds_within(&self, topic: &str, timeout: Duration) -> Result<bool, ServiceError> {
-        let routed = self
-            .storage
-            .matching_status()
-            .wait()
-            .map_err(|e| ServiceError::Publish(format!("matching status keys/**: {e}")))?
-            .matching();
+        let deadline = Instant::now() + timeout;
+        let rs = release_set_of(topic).ok_or_else(|| {
+            ServiceError::Publish(format!(
+                "{topic} is not a keys/<release-set>/<generation> topic"
+            ))
+        })?;
+        let space = format!("keys/{rs}/**");
+        let routed = {
+            let mut queriers = self
+                .storage
+                .lock()
+                .map_err(|_| ServiceError::Publish(format!("querier {space}: lock poisoned")))?;
+            let fresh = !queriers.contains_key(rs);
+            if fresh {
+                let querier = self
+                    .session
+                    .declare_querier(space.clone())
+                    .target(QueryTarget::AllComplete)
+                    .wait()
+                    .map_err(|e| ServiceError::Publish(format!("declare querier {space}: {e}")))?;
+                queriers.insert(rs.to_string(), querier);
+            }
+            let querier = &queriers[rs];
+            let matching = || -> Result<bool, ServiceError> {
+                Ok(querier
+                    .matching_status()
+                    .wait()
+                    .map_err(|e| ServiceError::Publish(format!("matching status {space}: {e}")))?
+                    .matching())
+            };
+            // A querier declared just now may be read before the router's
+            // answer to its interest arrives: read it again until the deadline.
+            let mut routed = matching()?;
+            while fresh && !routed && Instant::now() + MATCHING_POLL < deadline {
+                std::thread::sleep(MATCHING_POLL);
+                routed = matching()?;
+            }
+            routed
+        };
         if !routed {
             return Err(ServiceError::Publish(format!(
-                "no storage answers for {topic}: no complete queryable covering keys/** is routed to this session"
+                "no storage answers for {topic}: no complete queryable covering {space} is routed to this session"
             )));
         }
         // The daemon waits on its own deadline; zenoh's query timeout sits a
-        // second later. A query that finishes before the deadline therefore
-        // finished because every routed complete queryable sent its final, never because
-        // zenoh gave up on it.
-        let deadline = Instant::now() + timeout;
+        // second after the caller's timeout. A query that finishes before the
+        // deadline therefore finished because every routed complete queryable
+        // sent its final, never because zenoh gave up on it.
         let replies = self
             .session
             .get(topic.to_string())

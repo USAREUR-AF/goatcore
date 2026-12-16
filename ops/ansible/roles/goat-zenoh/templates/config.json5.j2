@@ -451,9 +451,9 @@
           key_expr: "keys/**",
           // Complete: this store holds every bundle on keys/**, so it answers
           // as a complete queryable. grant-keyd counts storage as answering
-          // only when a complete queryable covering keys/** is routed to it,
-          // and asks only complete queryables; without this flag it would
-          // publish nothing.
+          // only when a complete queryable covering the asked release-set is
+          // routed to it, and asks only complete queryables; without this flag
+          // it would publish nothing.
           complete: true,
           volume: {
             id: "rocksdb",
