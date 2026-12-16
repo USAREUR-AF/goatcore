@@ -63,8 +63,10 @@ Offline, the signatures and attestations come from the bundle. A copy by
 digest carries none. For each image goatcore builds, `goatbuilder bundle`, on
 the connected machine that builds the bundle, writes the image's signed
 provenance and SBOM attestations (the Sigstore bundles goatbuilder fetches
-online, ADR 1318) into the bundle, named by the image digest in
-`manifest.json`, which the builder signs (ADR 1279). The fill stores them in
+online, ADR 1318) into the bundle, listed by the image digest in
+`manifest.json`. The manifest is an index, not a trust root (ADR 1279
+decision 2): each attestation is trusted only through its own Sigstore
+signature, checked against the digest the pin names. The fill stores them in
 the registry as referrers of the image digest. The deploy's check verifies them
 from the registry as it does online: the signature, the signer identity (the
 release workflow) and the transparency-log proof each Sigstore bundle carries,

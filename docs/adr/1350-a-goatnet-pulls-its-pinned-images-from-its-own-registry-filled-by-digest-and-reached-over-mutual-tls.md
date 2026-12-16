@@ -18,7 +18,7 @@ This record decides that each goatnet keeps its own copy of exactly the images
 it has pinned, in a registry on the machine that already holds its other
 caches. Machines download only from there, and prove who they are with a
 certificate from the goatnet's own authority instead of a password. A goatnet
-with no internet fills the registry from the signed site bundle it already
+with no internet fills the registry from the site bundle it already
 receives.
 
 ## Context
@@ -56,9 +56,10 @@ pointed at a mirror for goat's images without changing the image references.
    image goatcore builds, `goatbuilder bundle`, on the connected machine that
    builds the bundle, writes the image's signed provenance and SBOM
    attestations (the Sigstore bundles goatbuilder fetches online, ADR 1318)
-   into the bundle, named by the image digest in the manifest the bundle's
-   builder signs (ADR 1279). The fill stores them in the registry as
-   referrers of that digest, and the deploy's check verifies them there with
+   into the bundle. The bundle's `manifest.json` lists each one by its image
+   digest; the manifest is an index, not a trust root, and nothing is trusted
+   because it lists it (ADR 1279 decision 2). The fill stores them in the
+   registry as referrers of that digest, and the deploy's check verifies them there with
    no network, as it verifies them online: signature, signer identity and the
    transparency-log proof inside each Sigstore bundle. A goatcore image whose
    attestations are missing from the bundle is refused at the fill. Upstream
