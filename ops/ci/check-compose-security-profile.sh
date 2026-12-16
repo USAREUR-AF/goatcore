@@ -24,9 +24,11 @@
 #   beside deploy.resources.limits, so the limit lives in one place.
 #
 # NOT CONVERTED YET: files listed in ops/ci/compose-security-profile.allow, one
-# path per line. The list only shrinks: a listed file whose services all carry
-# a profile fails the check until its line is deleted. Test fixtures (tests/,
-# testdata/) are not deployed and are skipped.
+# path per line. A file leaves the list when its services are converted: the
+# check fails while a converted or missing file is still listed. The check does
+# not refuse a line added to the list (it has no base to compare with); an added
+# line shows in review. Test fixtures (tests/, testdata/) are not deployed and
+# are skipped.
 #
 # Usage: check-compose-security-profile.sh [--self-test]
 #   CHECK_ROOT overrides the tree scanned (default: the repository root).
@@ -170,7 +172,7 @@ converted = sorted(a for a in allow if a not in missing_allow and a not in files
 for f in fails:
     print('FAIL: ' + f)
 for a in converted:
-    print(f'FAIL: {ALLOW}:{allow[a]}: {a} carries a profile on every service now; delete its line (the list only shrinks)')
+    print(f'FAIL: {ALLOW}:{allow[a]}: {a} carries a profile on every service now; delete its line')
 for a in missing_allow:
     print(f'FAIL: {ALLOW}:{allow[a]}: {a} does not exist; delete its line')
 print(f'{len(files)} compose files, {nsvc} services, {nprof} with a profile, {len(allow)} files listed as not converted.')

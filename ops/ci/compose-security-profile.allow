@@ -2,10 +2,11 @@
 # carry a container service profile yet (ops/ci/check-compose-security-profile.sh,
 # docs/design/container-service-profiles.md). One path per line.
 #
-# This list only SHRINKS. Convert a file's services (the role's
-# <prefix>_service_profile switch, off by default, and a measured
-# <prefix>_service_profile_pids_limit entry per service) and delete its line;
-# the check fails while a converted file is still listed.
+# Convert a file's services (the role's <prefix>_service_profile switch, off by
+# default, and a measured <prefix>_service_profile_pids_limit entry per service)
+# and delete its line; the check fails while a converted file is still listed.
+# A line added here is not refused by the check: it shows in review, where it
+# needs a reason the file cannot carry a profile yet.
 #
 # Seeded 2026-12-16 from the tree as it stood: every compose file with a service.
 ops/ansible/roles/audit-subscriber/templates/docker-compose.yml.j2

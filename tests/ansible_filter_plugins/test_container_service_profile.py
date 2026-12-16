@@ -38,6 +38,13 @@ def test_a_capability_added_back_is_written_after_cap_drop_and_only_then():
     assert "cap_add" not in PROFILE("web", cap_add=None)
 
 
+def test_every_linux_capability_is_accepted_with_or_without_its_prefix():
+    for cap in sorted(csp.CAPABILITIES):
+        assert f'cap_add: ["{cap}"]' in PROFILE("x", cap_add=[cap])
+        assert f'cap_add: ["CAP_{cap}"]' in PROFILE("x", cap_add=[f"CAP_{cap}"])
+    assert len(csp.CAPABILITIES) == 41
+
+
 def test_a_repeated_capability_is_written_once():
     assert '    cap_add: ["NET_RAW", "CHOWN"]' in PROFILE("x", cap_add=["NET_RAW", "CHOWN", "NET_RAW"])
 
@@ -58,7 +65,8 @@ def test_indent_is_honoured():
     assert PIDS("web", {"web": 128}, indent=8) == "        pids: 128"
 
 
-@pytest.mark.parametrize("bad", [["ALL"], ["CAP_ALL"], ["net_raw"], ["NET RAW"], "NET_RAW", [""], [1]])
+@pytest.mark.parametrize("bad", [["ALL"], ["CAP_ALL"], ["net_raw"], ["NET RAW"], "NET_RAW", [""], [1],
+                                 ["NET_RAWW"], ["SYS_EVERYTHING"], ["CAP_"], [None]])
 def test_cap_add_that_is_not_one_named_capability_is_refused(bad):
     with pytest.raises(csp.ServiceProfileError):
         PROFILE("web", cap_add=bad)

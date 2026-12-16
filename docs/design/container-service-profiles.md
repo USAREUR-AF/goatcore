@@ -61,7 +61,7 @@ services:
 | `container_service_profile(service, cap_add=[], tmpfs=[])` | `cap_drop`, `cap_add` (only when the service adds a capability back), `security_opt`, `read_only`, and `tmpfs` with `/tmp` first and then any other path the service writes outside its volumes |
 | `container_service_profile_pids(service, <role>_service_profile_pids_limit)` | the `pids:` line inside `deploy.resources.limits` |
 
-The render fails, and nothing is written, when the service has no entry in the pids map, when a limit is below 128 or is not an integer, when `cap_add` names `ALL` or something that is not a capability name, or when a `tmpfs` entry is not an absolute path. With the switch off neither filter is called, so the file is byte-identical to the template without the profile. `tests/test_container_service_profile_render.py` renders a fixture role through `ansible-playbook` both ways and checks this.
+The render fails, and nothing is written, when the service has no entry in the pids map, when a limit is below 128 or is not an integer, when `cap_add` names `ALL` or anything that is not a Linux capability, or when a `tmpfs` entry is not an absolute path. With the switch off neither filter is called, so the file is byte-identical to the template without the profile. `tests/test_container_service_profile_render.py` renders a fixture role through `ansible-playbook` both ways and checks this.
 
 ## Every service names a profile
 
@@ -72,7 +72,7 @@ Status: built.
 - in a Jinja template, both filters called once with the same service name, the role's `defaults/main.yml` setting `<role>_service_profile: false` and holding an entry for the service in `<role>_service_profile_pids_limit`;
 - in a plain compose file, the settings written out: `cap_drop` ALL, `no-new-privileges:true`, `read_only: true`, `/tmp` in `tmpfs`, and `pids` in `deploy.resources.limits`.
 
-A service-level `pids_limit` is refused everywhere. Files whose services are not converted yet are listed in `ops/ci/compose-security-profile.allow`. The list only shrinks: a listed file whose services all carry a profile fails the check until its line is deleted.
+A service-level `pids_limit` is refused everywhere. Files whose services are not converted yet are listed in `ops/ci/compose-security-profile.allow`. A file leaves the list when its services are converted: the check fails while a converted or missing file is still listed. The check does not refuse a line added to the list; an added line shows in review.
 
 ## Proof before a role's profile is merged
 

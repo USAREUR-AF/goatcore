@@ -29,14 +29,22 @@ limit is only ever written there.
 
 The render fails, rather than writing a weaker profile, when the service has no
 entry in the pids map, when a limit is below the floor of 128, when cap_add
-names ALL or something that is not a capability name, or when a tmpfs path is
+names ALL or anything that is not a Linux capability, or when a tmpfs path is
 not an absolute path.
 """
 
 import re
 
 PIDS_FLOOR = 128
-_CAP = re.compile(r"^(CAP_)?[A-Z][A-Z0-9_]*$")
+# The Linux capabilities (capabilities(7)); Compose accepts each with or without CAP_.
+CAPABILITIES = frozenset("""
+    AUDIT_CONTROL AUDIT_READ AUDIT_WRITE BLOCK_SUSPEND BPF CHECKPOINT_RESTORE CHOWN
+    DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID IPC_LOCK IPC_OWNER KILL LEASE
+    LINUX_IMMUTABLE MAC_ADMIN MAC_OVERRIDE MKNOD NET_ADMIN NET_BIND_SERVICE
+    NET_BROADCAST NET_RAW PERFMON SETFCAP SETGID SETPCAP SETUID SYS_ADMIN SYS_BOOT
+    SYS_CHROOT SYS_MODULE SYS_NICE SYS_PACCT SYS_PTRACE SYS_RAWIO SYS_RESOURCE
+    SYS_TIME SYS_TTY_CONFIG SYSLOG WAKE_ALARM
+""".split())
 _PATH = re.compile(r"^/[A-Za-z0-9_./-]*$")
 
 try:  # Ansible reports this as a failed render with the message intact
@@ -62,10 +70,10 @@ def _cap_list(service, cap_add):
         raise ServiceProfileError(f"{service}: cap_add must be a list of capability names, got {cap_add!r}")
     caps = []
     for cap in cap_add:
-        if not isinstance(cap, str) or not _CAP.match(cap):
-            raise ServiceProfileError(f"{service}: cap_add entry {cap!r} is not a capability name")
         if cap in ("ALL", "CAP_ALL"):
             raise ServiceProfileError(f"{service}: cap_add ALL undoes cap_drop ALL; name the one capability the service needs")
+        if not isinstance(cap, str) or cap.removeprefix("CAP_") not in CAPABILITIES:
+            raise ServiceProfileError(f"{service}: cap_add entry {cap!r} is not a Linux capability name")
         if cap not in caps:
             caps.append(cap)
     return caps
