@@ -26,6 +26,11 @@ PIP=$(sudo docker inspect goat-zenoh-portal \
   -api-key "${{ site_id | upper | replace('-', '_') }}_PUBSUB_MIRROR_PORTAL_KEY" \
   -dry-run
 
+# Stop if validation fails. Retrieve a complete export or the original tarball.
+# Exit 2 with a plan means drift. Review removals before continuing.
+# A verified zero-vendor snapshot removes every vendor in scope. Only add
+# --allow-empty if that removal is intentional.
+
 # 3. Execute (creates missing vendors → re-mints certs/bundles, topics,
 #    schemas, examples; retires/deletes what the repo no longer has):
 {{ pubsub_state_apply_binary_dest }} \

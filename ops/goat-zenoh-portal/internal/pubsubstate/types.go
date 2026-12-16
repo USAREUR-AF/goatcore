@@ -24,8 +24,7 @@ package pubsubstate
 
 // Manifest is the per-repo metadata file at MANIFEST.yaml. ContentSHA256
 // is the canonical hash of the whole tree (excluding MANIFEST.yaml +
-// README.md themselves), used by the reconciler to short-circuit a
-// "already current" reconcile.
+// README.md themselves), verified before the reconciler contacts the portal.
 type Manifest struct {
 	GeneratedAt   int64  `yaml:"generated_at"`
 	PortalVersion string `yaml:"portal_version"`

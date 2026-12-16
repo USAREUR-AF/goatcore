@@ -83,7 +83,8 @@ Rationale:
 - **Path mirrors key:** the directory hierarchy *is* the Zenoh key expression (after the leading `vendors/<v>/topics/` prefix). A human reading the repo can see the namespace shape at a glance, and there are no string-escape questions.
 - **Schemas live with their topic, not in a central index.** Reading a topic's full descriptor is `ls schemas/`. Removing a topic removes its schemas.
 - **`.proto` source is optional + sibling.** When a vendor uploads only the `.fds` (the only v1-accepted format per `registry.ValidSchemaFormat`), only the `.fds` lands. When the vendor ships canonical `.proto` source separately (the synthetic-vendor pattern at `ops/zenoh-trial-peers/synth-vendor-schemas/`), CI can re-render `.fds` from the `.proto` and a sibling `.proto` lands alongside the `.fds` for human readability. Either tier is the source of truth depending on what the vendor uploaded — the portal records which one in the meta.
-- **`MANIFEST.yaml` is one canonical bytes-hash** of the whole tree so `pubsub-apply` can short-circuit "already current" without diffing every file.
+- **Snapshot validation (built).** Before contacting the portal, `pubsub-apply` requires a readable `vendors/` tree and a supported `MANIFEST.yaml`. It checks the SHA-256 digest of the paths and bytes it parses, matches record identities to their paths and verifies the vendor, topic, schema and example counts. Missing or inconsistent input stops both preview and apply.
+- **Empty snapshots (built).** A zero-vendor export includes a hashed `vendors/.empty` file so Git preserves the directory. Earlier exports with a real empty directory and a matching manifest remain readable. A missing directory always fails. Preview needs no confirmation. Applying a verified zero-vendor snapshot requires `--allow-empty` and removes all vendors in scope.
 
 ## Reconciler semantics
 
@@ -104,7 +105,7 @@ Order of operations matters because of foreign-key + side-effect dependencies:
 
 `--from <ref>` selects the source: `--from <dir>` (default; reads filesystem), `--from minio://<bucket>/<key>` (downloads tarball + applies), `--from forgejo://<host>/<org>/<repo>` (clones + applies).
 
-`--scope <vendor>` narrows to one vendor (for partial rebuilds).
+`--scope <vendor>` restricts reconciliation after full snapshot validation. A populated snapshot that omits the named vendor still requests its removal.
 
 ## Write path
 

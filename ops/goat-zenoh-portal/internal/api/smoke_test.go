@@ -74,6 +74,12 @@ func newTestServerSchemaDir(t *testing.T) (*httptest.Server, string) {
 
 func newTestServerConfigured(t *testing.T, configure func(*config.Config)) (*httptest.Server, string) {
 	t.Helper()
+	ts, dir, _ := newTestServerWithRegistry(t, configure)
+	return ts, dir
+}
+
+func newTestServerWithRegistry(t *testing.T, configure func(*config.Config)) (*httptest.Server, string, *registry.Registry) {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := &config.Config{
 		OperatorAPIKey:           "dev-operator-key",
@@ -125,7 +131,7 @@ func newTestServerConfigured(t *testing.T, configure func(*config.Config)) (*htt
 	srv := api.New(cfg, reg, zp, minter, aclR, schemas, nil, staticFS)
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
-	return ts, cfg.SchemaDir
+	return ts, cfg.SchemaDir, reg
 }
 
 func TestSmoke_VendorRegisterTopicLifecycle(t *testing.T) {

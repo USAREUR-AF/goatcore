@@ -13,6 +13,17 @@ all reconnect to a live fabric, not to an empty one.
 is set and you know the value (it's the new portal's key; it does NOT
 have to match the old one).
 
+## Verify the snapshot before writing
+
+Use a complete, trusted export from the intended site. Check its revision and
+age. The checksum verifies consistency only. For each path below, run the
+[preview](#dry-run-before-applying) after retrieving the snapshot and before
+running the apply command. Use the same revision and scope for both runs.
+
+If the snapshot contains zero vendors, applying it retires topics and deletes
+every vendor in scope. Preview it first. Add `--allow-empty` only if you intend
+that removal. The flag cannot override a missing directory or invalid manifest.
+
 ## Three rebuild paths
 
 The state-of-record lives in three tiers (in precedence order). Pick
@@ -97,9 +108,10 @@ pubsub-apply --from ./pubsub-state --dry-run \
   --portal-url $PORTAL_URL --api-key $PORTAL_OPERATOR_API_KEY
 ```
 
-Exit code 0 + `no changes` means the portal already matches; you're
-done. Exit code 2 + a list of `would: POST ...` lines means there are
-deltas; review them, then drop `--dry-run` and re-run.
+Exit 0 with `no changes` means the portal matches. Exit 2 with a plan means
+there is drift. Review every proposed removal. Stop on any error, including
+exit 2 without a plan. If an apply fails partway through, inspect the portal
+and preview again. Earlier writes may have succeeded.
 
 ## Scoped rebuild (one vendor at a time)
 
@@ -110,8 +122,9 @@ pubsub-apply --from ./pubsub-state --scope <vendor-prefix> \
   --portal-url $PORTAL_URL --api-key $PORTAL_OPERATOR_API_KEY
 ```
 
-`--scope` narrows the desired-state reading + the deletion sweep so
-other vendors on the portal are untouched.
+The command validates the entire snapshot. Only the named vendor can change.
+If that vendor is absent from a populated snapshot, the plan removes it even
+without `--allow-empty`.
 
 ## Verifying the rebuild
 
@@ -152,9 +165,8 @@ The role is idempotent and will simply confirm the timer is enabled.
   (cert-sign + age identity) wasn't wired up. Check
   `journalctl -u goat-zenoh-portal -n 100` and fix the cert-mint
   config before re-running apply.
-- **MANIFEST hash mismatch** — the tarball / repo was modified between
-  fetch and apply. Re-fetch and try again. The reconciler still works
-  on a hash-mismatched tree (it diffs entry-by-entry, not by hash);
-  the warning is informational.
-- **`pubsub-apply` exits 2 on a clean apply** — `--dry-run` is set;
-  drop the flag and re-run.
+- **Missing input or manifest mismatch** — the command exits 1 before contacting
+  the portal. Retrieve a complete export into a fresh directory. An older Git
+  checkout may lack `vendors/` because Git omits empty directories. Use the
+  original tarball or a fresh export. Do not create the directory by hand or
+  edit the manifest to make it pass.

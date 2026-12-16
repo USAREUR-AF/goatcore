@@ -3,9 +3,7 @@ package pubsubstate
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -56,173 +54,7 @@ const (
 	ReadmeFile      = "README.md"
 )
 
-// ReadRepo walks rootDir and returns the deserialized state. Missing
-// directories are not errors (an empty repo returns an empty map).
-func ReadRepo(rootDir string) (map[string]*VendorState, error) {
-	vendorsRoot := filepath.Join(rootDir, VendorsDirName)
-	state := map[string]*VendorState{}
-
-	entries, err := os.ReadDir(vendorsRoot)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return state, nil
-		}
-		return nil, fmt.Errorf("read vendors dir: %w", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		v, err := readVendor(filepath.Join(vendorsRoot, e.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("read vendor %s: %w", e.Name(), err)
-		}
-		state[v.Vendor.Prefix] = v
-	}
-	return state, nil
-}
-
-func readVendor(dir string) (*VendorState, error) {
-	var v VendorDoc
-	if err := readYAML(filepath.Join(dir, VendorFile), &v); err != nil {
-		return nil, err
-	}
-	vs := &VendorState{Vendor: v, Topics: map[string]*TopicState{}}
-
-	topicsRoot := filepath.Join(dir, TopicsDirName)
-	if err := walkTopics(topicsRoot, topicsRoot, vs); err != nil {
-		return nil, err
-	}
-	return vs, nil
-}
-
-// walkTopics walks topicsRoot recursively. A directory is a topic when
-// it contains a TopicFile (topic.yaml). Topic directories can be nested
-// at any depth, mirroring the Zenoh key_pattern.
-func walkTopics(topicsRoot, current string, vs *VendorState) error {
-	entries, err := os.ReadDir(current)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	// Look for a topic.yaml in this directory.
-	hasTopic := false
-	for _, e := range entries {
-		if !e.IsDir() && e.Name() == TopicFile {
-			hasTopic = true
-			break
-		}
-	}
-	if hasTopic {
-		ts, err := readTopicDir(current)
-		if err != nil {
-			return fmt.Errorf("read topic dir %s: %w", current, err)
-		}
-		vs.Topics[ts.Topic.KeyPattern] = ts
-		return nil // topic dirs do not nest further topics
-	}
-	// Otherwise recurse into subdirectories.
-	for _, e := range entries {
-		if e.IsDir() {
-			if err := walkTopics(topicsRoot, filepath.Join(current, e.Name()), vs); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func readTopicDir(dir string) (*TopicState, error) {
-	var t TopicDoc
-	if err := readYAML(filepath.Join(dir, TopicFile), &t); err != nil {
-		return nil, err
-	}
-	ts := &TopicState{
-		Topic:    t,
-		Schemas:  map[string]SchemaBlob{},
-		Examples: map[string]ExampleBlob{},
-	}
-
-	// Schemas: pair every <ver>.meta.yaml with its <ver>.<ext> body.
-	schemasDir := filepath.Join(dir, SchemasDirName)
-	if entries, err := os.ReadDir(schemasDir); err == nil {
-		metaFiles := map[string]string{}
-		bodyFiles := map[string]string{}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if strings.HasSuffix(name, ".meta.yaml") {
-				version := strings.TrimSuffix(name, ".meta.yaml")
-				metaFiles[version] = filepath.Join(schemasDir, name)
-			} else if i := strings.LastIndex(name, "."); i > 0 {
-				version := name[:i]
-				bodyFiles[version] = filepath.Join(schemasDir, name)
-			}
-		}
-		for version, metaPath := range metaFiles {
-			var sm SchemaMeta
-			if err := readYAML(metaPath, &sm); err != nil {
-				return nil, err
-			}
-			bodyPath, ok := bodyFiles[version]
-			if !ok {
-				return nil, fmt.Errorf("schema %s.meta.yaml has no body sibling", version)
-			}
-			body, err := os.ReadFile(bodyPath)
-			if err != nil {
-				return nil, err
-			}
-			ts.Schemas[version] = SchemaBlob{Meta: sm, Body: body}
-		}
-	}
-
-	// Examples: pair every <lang>.meta.yaml with its <lang>.<ext> source.
-	examplesDir := filepath.Join(dir, ExamplesDirName)
-	if entries, err := os.ReadDir(examplesDir); err == nil {
-		metaFiles := map[string]string{}
-		bodyFiles := map[string]string{}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if strings.HasSuffix(name, ".meta.yaml") {
-				lang := strings.TrimSuffix(name, ".meta.yaml")
-				metaFiles[lang] = filepath.Join(examplesDir, name)
-			} else if i := strings.LastIndex(name, "."); i > 0 {
-				ext := name[i+1:]
-				if lang, ok := ExtToLang[ext]; ok {
-					bodyFiles[lang] = filepath.Join(examplesDir, name)
-				}
-			}
-		}
-		for lang, metaPath := range metaFiles {
-			var em ExampleMeta
-			if err := readYAML(metaPath, &em); err != nil {
-				return nil, err
-			}
-			bodyPath, ok := bodyFiles[lang]
-			if !ok {
-				return nil, fmt.Errorf("example %s.meta.yaml has no source sibling", lang)
-			}
-			body, err := os.ReadFile(bodyPath)
-			if err != nil {
-				return nil, err
-			}
-			ts.Examples[lang] = ExampleBlob{Meta: em, Code: string(body)}
-		}
-	}
-
-	return ts, nil
-}
-
-// WriteRepo persists state under rootDir, replacing any prior content
-// under rootDir/vendors atomically (via tmp-dir swap). The MANIFEST is
-// regenerated from the actual written bytes.
+// WriteRepo replaces vendors/ and publishes a manifest of the written bytes.
 func WriteRepo(rootDir string, state map[string]*VendorState, portalVersion string, generatedAt int64) (Manifest, error) {
 	if err := os.MkdirAll(rootDir, 0o750); err != nil {
 		return Manifest{}, fmt.Errorf("mkdir root: %w", err)
@@ -235,6 +67,14 @@ func WriteRepo(rootDir string, state map[string]*VendorState, portalVersion stri
 	}
 	if err := os.MkdirAll(vendorsRoot, 0o750); err != nil {
 		return Manifest{}, fmt.Errorf("mkdir vendors dir: %w", err)
+	}
+
+	// Git omits empty directories. Keep vendors/ in a fresh checkout and
+	// cover the marker with the same digest as every other exported file.
+	if len(state) == 0 {
+		if err := writeFile(filepath.Join(vendorsRoot, emptyMarker), nil); err != nil {
+			return Manifest{}, err
+		}
 	}
 
 	var vendorCount, topicCount, schemaCount, exampleCount int
@@ -331,37 +171,51 @@ func WriteRepo(rootDir string, state map[string]*VendorState, portalVersion stri
 // (relative-path, body-bytes) pairs. MANIFEST.yaml + README.md are excluded
 // — they are derived, not source.
 func HashTree(rootDir string) (string, error) {
-	h := sha256.New()
-	vendorsRoot := filepath.Join(rootDir, VendorsDirName)
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	return hashVendors(root, nil)
+}
+
+// hashVendors preserves the v1 sorted path/length/body digest. A reader
+// retains exactly the bytes hashed, even if a mirror changes mid-read.
+func hashVendors(root *os.Root, files map[string][]byte) (string, error) {
 	var paths []string
-	err := filepath.WalkDir(vendorsRoot, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), VendorsDirName, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
 			return err
 		}
 		if d.IsDir() {
+			if strings.Count(name, "/") == 1 {
+				if _, err := root.Lstat(filepath.Join(name, VendorFile)); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
-		rel, err := filepath.Rel(rootDir, path)
-		if err != nil {
-			return err
+		if name == VendorsDirName || !d.Type().IsRegular() {
+			return fmt.Errorf("invalid snapshot entry %s", name)
 		}
-		paths = append(paths, rel)
+		paths = append(paths, name)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
+	h := sha256.New()
 	sort.Strings(paths)
-	for _, rel := range paths {
-		body, err := os.ReadFile(filepath.Join(rootDir, rel))
+	for _, name := range paths {
+		body, err := root.ReadFile(filepath.FromSlash(name))
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(h, "%s\x00%d\x00", rel, len(body))
+		fmt.Fprintf(h, "%s\x00%d\x00", filepath.FromSlash(name), len(body))
 		h.Write(body)
+		if files != nil {
+			files[name] = body
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -402,14 +256,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	return ks
 }
 
-func readYAML(path string, into any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return yaml.Unmarshal(b, into)
-}
-
 func writeYAML(path string, body any) error {
 	b, err := yaml.Marshal(body)
 	if err != nil {
@@ -426,9 +272,6 @@ func writeFile(path string, body []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// Discard for any reader; provided for symmetry. Not used in v1.
-var _ io.Reader = (*os.File)(nil)
-
 const readmeBody = `# pub/sub state-of-record
 
 This repo is the current-state mirror of one site's goat-zenoh-portal
@@ -441,7 +284,9 @@ fabric to match this repo:
 
     pubsub-apply --from .
 
-To see what a reconcile would do without applying:
+Keep MANIFEST.yaml and vendors/ together. If validation fails, retrieve a
+complete export. A verified zero-vendor snapshot requires --allow-empty
+to remove all vendors in scope. Review the dry run first:
 
     pubsub-apply --from . --dry-run
 

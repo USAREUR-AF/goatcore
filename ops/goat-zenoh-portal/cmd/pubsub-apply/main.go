@@ -37,6 +37,7 @@ func main() {
 	apiKey := flag.String("api-key", os.Getenv("PORTAL_OPERATOR_API_KEY"), "operator API key (default: $PORTAL_OPERATOR_API_KEY)")
 	scope := flag.String("scope", "", "narrow the reconcile to this vendor prefix (default: all vendors)")
 	dryRun := flag.Bool("dry-run", false, "print the plan; do not mutate")
+	allowEmpty := flag.Bool("allow-empty", false, "apply a verified zero-vendor snapshot, removing all vendors in scope")
 	autoApprove := flag.Bool("auto-approve", true, "mark newly-created vendors as approved (default true)")
 	exitOnDriftSeconds := flag.Int("timeout", 120, "overall context timeout in seconds")
 	flag.Parse()
@@ -49,6 +50,10 @@ func main() {
 	desired, err := pubsubstate.ReadRepo(*fromDir)
 	if err != nil {
 		slog.Error("read repo", "dir", *fromDir, "err", err)
+		os.Exit(1)
+	}
+	if len(desired) == 0 && !*dryRun && !*allowEmpty {
+		slog.Error("empty snapshot would remove all vendors in scope. Preview with --dry-run and use --allow-empty only for intentional removal")
 		os.Exit(1)
 	}
 	slog.Info("loaded desired state", "vendors", len(desired))
