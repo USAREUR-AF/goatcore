@@ -991,9 +991,6 @@ pub(crate) fn ansible_cmd(repo: &Path, tool: &str, args: &[String]) -> Cmd {
     }
     c.arg(crate::settings::aws_profile(repo)).arg("--");
     if tool == "preflight" {
-        // A play's hosts pull with the registry read token minted for it, when
-        // the checkout configures the App (src/registry_token.rs).
-        crate::registry_token::apply(repo, &mut c);
         c.arg("../scripts/ansible-preflight.sh");
     } else {
         c.arg(tool);
@@ -1540,6 +1537,13 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
     let inv = inventory_args(&p.transport);
     let mut rc_not_converged = false;
     let mut verified = 0usize;
+    // The registry token's store probes: a real run starts them with its first
+    // play (registry_token::apply), so a dry run prints them there.
+    let mut token_probes = if o.dry_run {
+        crate::registry_token::dry_run_probes(repo)
+    } else {
+        Vec::new()
+    };
     for g in &r.members {
         let Some(w) = p.wants.get(g) else {
             checks.push(ok(
@@ -1588,6 +1592,7 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 ));
                 // The play's line, built from the argv a real run starts, in the
                 // directory it starts in.
+                checks.extend(token_probes.drain(..).map(|l| ok("probe", l)));
                 checks.push(ok(
                     &format!("{}/{g}/deploy", p.name),
                     format!(
@@ -1602,6 +1607,8 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                     format!("deploying {}", render_ref(w)),
                 ));
                 let mut cmd = ansible_cmd(repo, "preflight", &args);
+                // The hosts pull with the registry read token minted for this play.
+                crate::registry_token::apply(repo, &mut cmd);
                 if let Some(roles) = crate::source::roles_path(repo, &r.play) {
                     cmd.env("ANSIBLE_ROLES_PATH", roles);
                 }
@@ -1695,6 +1702,7 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 }
                 let then_log = format!("{logdir}/goat-deploy-{}-{g}-{ts}-then.log", p.component);
                 if o.dry_run {
+                    checks.extend(token_probes.drain(..).map(|l| ok("probe", l)));
                     checks.push(ok(
                         &format!("{}/{g}/then", p.name),
                         format!(
@@ -1708,6 +1716,7 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                         format!("then {then_name}, for {}'s router", p.component),
                     ));
                     let mut cmd = ansible_cmd(repo, "preflight", &args);
+                    crate::registry_token::apply(repo, &mut cmd);
                     if !trunk.is_empty() {
                         cmd.env(crate::fresh::TRUNK_ENV, &trunk);
                     }

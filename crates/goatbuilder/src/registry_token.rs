@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 
@@ -31,13 +31,18 @@ pub(crate) const APP_KEY: &str = "GOAT_REGISTRY_APP_KEY";
 pub(crate) const API_URL: &str = "GOAT_REGISTRY_APP_API";
 /// The variable a play reads the minted token from (ghcr-login.yml).
 pub(crate) const TOKEN_ENV: &str = "GOAT_REGISTRY_READ_TOKEN";
+/// When that token expires, in seconds since the epoch, as GitHub said. The
+/// host keeps it beside the token, and its credential helper stops serving the
+/// token from then, so a pull after the hour goes anonymous instead of
+/// presenting an expired credential.
+pub(crate) const EXPIRES_ENV: &str = "GOAT_REGISTRY_READ_TOKEN_EXPIRES";
 
 const DEFAULT_API: &str = "https://api.github.com";
 
-/// GitHub issues an installation token for one hour. A held token older than
-/// this is replaced before the next play, so a play starts with at least 30
-/// minutes of it left.
-const REFRESH_AFTER: Duration = Duration::from_secs(30 * 60);
+/// GitHub issues an installation token for one hour. A held token is replaced
+/// before the next play once less than this is left, so a play starts with at
+/// least 30 minutes of it.
+const KEEP_WHILE_LEFT: Duration = Duration::from_secs(30 * 60);
 
 /// The App as the controller's environment declares it.
 pub(crate) struct App {
@@ -50,7 +55,9 @@ pub(crate) struct App {
 /// What the environment says about the App: nothing, all of it, or a part
 /// (a refusal naming what is missing).
 pub(crate) fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Option<Result<App, String>> {
-    let val = |k: &str| get(k).filter(|v| !v.trim().is_empty());
+    // A reference (op://, bao://, bw://) is where a value is kept, not the value:
+    // it is resolved through the secret store, never parsed here.
+    let val = |k: &str| get(k).filter(|v| !v.trim().is_empty() && !is_reference(v));
     let (id, inst, key) = (val(APP_ID), val(INSTALLATION_ID), val(APP_KEY));
     if id.is_none() && inst.is_none() && key.is_none() {
         return None;
@@ -72,15 +79,24 @@ pub(crate) fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Option<Result<Ap
             return Some(Err(format!("GB-685: {name} is not a number")));
         }
     }
-    Some(parse_key(&key).map(|key| {
-        App {
-            id: id.trim().to_string(),
-            installation: inst.trim().to_string(),
-            key,
-            api: val(API_URL)
-                .map(|a| a.trim().trim_end_matches('/').to_string())
-                .unwrap_or_else(|| DEFAULT_API.to_string()),
-        }
+    let api = val(API_URL)
+        .map(|a| a.trim().trim_end_matches('/').to_string())
+        .unwrap_or_else(|| DEFAULT_API.to_string());
+    // The JWT and the token cross this connection: TLS, or this machine's own
+    // loopback (a stand-in API in a test).
+    let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|p| api.starts_with(p));
+    if !api.starts_with("https://") && !loopback {
+        return Some(Err(format!(
+            "GB-685: {API_URL} is {api}: the App's JWT and the token it mints cross it, so it must be https://"
+        )));
+    }
+    Some(parse_key(&key).map(|key| App {
+        id: id.trim().to_string(),
+        installation: inst.trim().to_string(),
+        key,
+        api,
     }))
 }
 
@@ -125,8 +141,25 @@ pub(crate) fn jwt(app: &App, now: u64) -> Result<String, String> {
     Ok(format!("{input}.{}", b64url(&sig)))
 }
 
+/// An installation token and when it expires (seconds since the epoch).
+#[derive(Clone)]
+pub(crate) struct Minted {
+    pub(crate) token: String,
+    pub(crate) expires: u64,
+}
+
+/// The expiry only: the token is never formatted.
+impl std::fmt::Debug for Minted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Minted")
+            .field("token", &"<withheld>")
+            .field("expires", &self.expires)
+            .finish()
+    }
+}
+
 /// One installation token, read-only on packages.
-pub(crate) fn mint(app: &App, now: u64) -> Result<String, String> {
+pub(crate) fn mint(app: &App, now: u64) -> Result<Minted, String> {
     let url = format!(
         "{}/app/installations/{}/access_tokens",
         app.api, app.installation
@@ -157,16 +190,23 @@ pub(crate) fn mint(app: &App, now: u64) -> Result<String, String> {
         }
         Err(e) => return Err(format!("GB-685: {url}: {e}")),
     };
-    body.get("token")
+    let token = body
+        .get("token")
         .and_then(|t| t.as_str())
         .filter(|t| !t.is_empty())
         .map(String::from)
-        .ok_or_else(|| format!("GB-685: {url} answered with no token"))
+        .ok_or_else(|| format!("GB-685: {url} answered with no token"))?;
+    let expires = body
+        .get("expires_at")
+        .and_then(|t| t.as_str())
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .and_then(|t| u64::try_from(t.timestamp()).ok())
+        .ok_or_else(|| format!("GB-685: {url} answered with no expires_at time"))?;
+    Ok(Minted { token, expires })
 }
 
 struct Held {
-    token: String,
-    at: Instant,
+    minted: Minted,
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
@@ -179,18 +219,69 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// The App's variables, wherever the operator keeps them: goatbuilder's own
-/// environment (a run under ops/scripts/with-secrets, or exported), else the
-/// declared secret store. `store` is asked only when the environment holds none.
+/// Whether `v` is a secret-store reference: op://, bao://, bw://, or the
+/// prefix a custom store declares (GOAT_SECRET_REF_PREFIX), as with-secrets reads it.
+pub(crate) fn is_reference(v: &str) -> bool {
+    let v = v.trim();
+    ["op://", "bao://", "bw://"]
+        .iter()
+        .any(|p| v.starts_with(p))
+        || std::env::var("GOAT_SECRET_REF_PREFIX").is_ok_and(|p| !p.is_empty() && v.starts_with(&p))
+}
+
+/// The App's variables, wherever the operator keeps them: values in
+/// goatbuilder's own environment (a run under ops/scripts/with-secrets, or
+/// exported), else the secret store, which `store` reads (it answers `None`
+/// when the store declares no App). The store is not asked when the
+/// environment holds the whole App as values.
 pub(crate) fn resolve_app(
     get: &dyn Fn(&str) -> Option<String>,
     store: &dyn Fn() -> Option<HashMap<String, String>>,
 ) -> Option<Result<App, String>> {
-    if let Some(found) = from_env(get) {
-        return Some(found);
+    let here = from_env(get);
+    if matches!(here, Some(Ok(_))) {
+        return here;
     }
-    let held = store()?;
-    from_env(&|k| held.get(k).cloned())
+    match store() {
+        Some(held) => from_env(&|k| held.get(k).cloned()).or(here),
+        None => here,
+    }
+}
+
+/// Whether the App is declared as references: in goatbuilder's environment, or
+/// in the checkout's reference files that ops/scripts/with-secrets loads
+/// (GOAT_REFS_DIR, default .envrc.local.d, *.refs; GOAT_SECRETS_LOAD_REFS=0
+/// turns that off). Only names are read here, never a value.
+pub(crate) fn declared_as_references(repo: &Path, get: &dyn Fn(&str) -> Option<String>) -> bool {
+    if NAMES[..3]
+        .iter()
+        .any(|n| get(n).is_some_and(|v| is_reference(&v)))
+    {
+        return true;
+    }
+    if get("GOAT_SECRETS_LOAD_REFS").as_deref() == Some("0") {
+        return false;
+    }
+    let dir = get("GOAT_REFS_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| repo.join(".envrc.local.d"));
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "refs"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .any(|text| {
+            text.lines().any(|l| {
+                let l = l.trim_start().trim_start_matches("export ");
+                l.split_once('=').is_some_and(|(n, v)| {
+                    NAMES[..3].contains(&n)
+                        && is_reference(v.trim().trim_matches(|c| c == '"' || c == '\''))
+                })
+            })
+        })
 }
 
 /// The App's variable names, in the order [`store_read_cmd`] prints them.
@@ -208,7 +299,10 @@ pub(crate) fn store_read_cmd(repo: &Path) -> Cmd {
         .join(" ");
     let mut c = Cmd::new(repo.join("ops/scripts/with-secrets"));
     c.args(["sh", "-c", &format!("printf '%s\\0' {script}")])
-        .current_dir(repo);
+        .current_dir(repo)
+        // `op run` conceals resolved values in a command's output; these are
+        // read over the pipe, so they are asked for as they are.
+        .env("GOAT_SECRETS_NO_MASKING", "1");
     c
 }
 
@@ -236,7 +330,9 @@ fn from_store(repo: &Path) -> Option<HashMap<String, String>> {
         return done.clone();
     }
     let names: Vec<String> = NAMES[..3].iter().map(|n| n.to_string()).collect();
-    let got = if crate::secrets::available(repo, &names).is_empty() {
+    let declared = declared_as_references(repo, &|k| std::env::var(k).ok())
+        || !crate::secrets::available(repo, &names).is_empty();
+    let got = if !declared {
         None
     } else {
         match store_read_cmd(repo)
@@ -276,7 +372,7 @@ fn from_store(repo: &Path) -> Option<HashMap<String, String>> {
 /// else a new one. `None` with no App configured. A failure is reported once
 /// per run on stderr and leaves the play without a minted token; the host's
 /// read check then stops the deploy before it changes anything (GB-683).
-pub(crate) fn for_play(repo: &Path) -> Option<String> {
+pub(crate) fn for_play(repo: &Path) -> Option<Minted> {
     let app = match resolve_app(&|k| std::env::var(k).ok(), &|| from_store(repo))? {
         Ok(app) => app,
         Err(why) => {
@@ -286,18 +382,17 @@ pub(crate) fn for_play(repo: &Path) -> Option<String> {
     };
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(h) = held.as_ref() {
-        if h.at.elapsed() < REFRESH_AFTER {
-            return Some(h.token.clone());
+        if h.minted.expires > now_secs() + KEEP_WHILE_LEFT.as_secs() {
+            return Some(h.minted.clone());
         }
     }
     match mint(&app, now_secs()) {
-        Ok(token) => {
-            crate::redact::known(&token);
+        Ok(minted) => {
+            crate::redact::known(&minted.token);
             *held = Some(Held {
-                token: token.clone(),
-                at: Instant::now(),
+                minted: minted.clone(),
             });
-            Some(token)
+            Some(minted)
         }
         Err(why) => {
             report_once(&why);
@@ -314,10 +409,29 @@ fn report_once(why: &str) {
     }
 }
 
-/// Hand a play's command the token, when an App is configured.
+/// The probes a real run starts before its first play when goatbuilder's own
+/// environment holds no App: the secret store's presence probe, and the read
+/// through ops/scripts/with-secrets when the store declares the App. A dry run
+/// prints them where the real run starts them, before its first play (C11).
+/// Nothing is run here.
+pub(crate) fn dry_run_probes(repo: &Path) -> Vec<String> {
+    if matches!(from_env(&|k| std::env::var(k).ok()), Some(Ok(_))) {
+        return Vec::new();
+    }
+    let names: Vec<String> = NAMES[..3].iter().map(|n| n.to_string()).collect();
+    vec![
+        crate::secrets::available_cmd(repo, &names).line(),
+        store_read_cmd(repo).line(),
+    ]
+}
+
+/// Hand a play's command the token, when an App is configured. Called where the
+/// play is started, never where its command is built to be printed: a dry run
+/// mints nothing.
 pub(crate) fn apply(repo: &Path, c: &mut Cmd) {
-    if let Some(t) = for_play(repo) {
-        c.env(TOKEN_ENV, t);
+    if let Some(m) = for_play(repo) {
+        c.env(TOKEN_ENV, m.token);
+        c.env(EXPIRES_ENV, m.expires.to_string());
     }
 }
 
@@ -491,6 +605,143 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_is_not_a_value() {
+        // References for the whole App: nothing here to parse, so the store is read.
+        let refs = env(&[
+            (APP_ID, "op://v/app/id"),
+            (INSTALLATION_ID, "op://v/app/inst"),
+            (APP_KEY, "op://v/app/key"),
+        ]);
+        assert!(
+            from_env(&refs).is_none(),
+            "a reference is never parsed as a value"
+        );
+        let asked = std::cell::Cell::new(false);
+        let (_d, pem, _) = key();
+        let store: HashMap<String, String> = [
+            (APP_ID, "5"),
+            (INSTALLATION_ID, "6"),
+            (APP_KEY, pem.as_str()),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let got = resolve_app(&refs, &|| {
+            asked.set(true);
+            Some(store.clone())
+        });
+        assert!(asked.get());
+        assert!(
+            matches!(got, Some(Ok(ref a)) if a.id == "5"),
+            "resolved from the store"
+        );
+        for r in ["bao://goat/app/id", "bw://item/field"] {
+            assert!(is_reference(r), "{r}");
+        }
+        assert!(!is_reference("12345"));
+    }
+
+    #[test]
+    fn reference_files_declare_the_app_by_name_only() {
+        let repo = tempfile::tempdir().unwrap();
+        let d = repo.path().join(".envrc.local.d");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("other.refs"), "SOMETHING_ELSE=op://v/x/y\n").unwrap();
+        assert!(!declared_as_references(repo.path(), &env(&[])));
+        std::fs::write(
+            d.join("registry.refs"),
+            format!("export {APP_KEY}='op://v/app/key'\n"),
+        )
+        .unwrap();
+        assert!(declared_as_references(repo.path(), &env(&[])));
+        assert!(!declared_as_references(
+            repo.path(),
+            &env(&[("GOAT_SECRETS_LOAD_REFS", "0")])
+        ));
+        let other = tempfile::tempdir().unwrap();
+        let dir = other.path().to_str().unwrap().to_string();
+        assert!(
+            !declared_as_references(repo.path(), &env(&[("GOAT_REFS_DIR", dir.as_str())])),
+            "GOAT_REFS_DIR replaces the default"
+        );
+        assert!(
+            declared_as_references(
+                Path::new("/nonexistent"),
+                &env(&[(APP_ID, "op://v/app/id")])
+            ),
+            "a reference in the environment"
+        );
+    }
+
+    /// Through the real ops/scripts/with-secrets, with a stand-in `op` that, as
+    /// the real one does, conceals resolved values in the command's output unless
+    /// given --no-masking. The references come from a reference file.
+    #[test]
+    fn the_store_read_through_with_secrets_returns_values_unmasked() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let t = tempfile::tempdir().unwrap();
+        let (bin, refs) = (t.path().join("bin"), t.path().join("refs"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(
+            refs.join("registry.refs"),
+            format!("{APP_ID}=op://vault/app/41\n{INSTALLATION_ID}=op://vault/app/9\nexport {APP_KEY}='op://vault/app/the-key'\n"),
+        )
+        .unwrap();
+        let op = bin.join("op");
+        std::fs::write(
+            &op,
+            "#!/usr/bin/env python3\n\
+             import os, subprocess, sys\n\
+             a = sys.argv[1:]\n\
+             assert a[0] == 'run' and '--' in a, a\n\
+             opts, cmd = a[1:a.index('--')], a[a.index('--') + 1:]\n\
+             env = {k: (v.rsplit('/', 1)[1] if v.startswith('op://') else v) for k, v in os.environ.items()}\n\
+             out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE).stdout\n\
+             if '--no-masking' not in opts:\n\
+             \x20   for k, v in env.items():\n\
+             \x20       if os.environ.get(k, '').startswith('op://'):\n\
+             \x20           out = out.replace(v.encode(), b'<concealed by 1Password>')\n\
+             sys.stdout.buffer.write(out)\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&op, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.display());
+        let run = |c: &Cmd| {
+            let mut p = Command::new(c.get_program());
+            p.args(c.get_args()).current_dir(&repo).env_clear();
+            for (k, v) in c.get_envs() {
+                if let Some(v) = v {
+                    p.env(k, v);
+                }
+            }
+            p.env("PATH", &path)
+                .env("HOME", t.path())
+                .env("GOAT_SECRET_STORE", "1password")
+                .env("OP_ACCOUNT", "stand-in")
+                .env("GOAT_SECRETS_SESSION", "0")
+                .env("GOAT_REFS_DIR", &refs)
+                .output()
+                .unwrap()
+        };
+        let o = run(&store_read_cmd(&repo));
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let got = parse_store_read(&o.stdout);
+        assert_eq!(got.get(APP_ID).map(String::as_str), Some("41"));
+        assert_eq!(got.get(INSTALLATION_ID).map(String::as_str), Some("9"));
+        assert_eq!(got.get(APP_KEY).map(String::as_str), Some("the-key"));
+        // The control: the same read without the switch comes back concealed.
+        let mut masked = store_read_cmd(&repo);
+        masked.env("GOAT_SECRETS_NO_MASKING", "0");
+        let o = run(&masked);
+        assert_eq!(
+            parse_store_read(&o.stdout).get(APP_ID).map(String::as_str),
+            Some("<concealed by 1Password>"),
+            "the stand-in conceals as op run does, so the unmasked answer above is the switch's doing"
+        );
+    }
+
+    #[test]
     fn the_store_read_carries_no_value_and_its_answer_parses_by_name() {
         let c = store_read_cmd(Path::new("/r"));
         let line = format!("{c:?}");
@@ -551,6 +802,41 @@ mod tests {
             panic!("a key that is not PEM must be refused")
         };
         assert!(why.contains(APP_KEY), "{why}");
+        let (_d, pem, _) = key();
+        for api in [
+            "http://api.example.org",
+            "ftp://api.example.org",
+            "http://127.0.0.2.example.org:80",
+        ] {
+            let Some(Err(why)) = from_env(&env(&[
+                (APP_ID, "1"),
+                (INSTALLATION_ID, "3"),
+                (APP_KEY, &pem),
+                (API_URL, api),
+            ])) else {
+                panic!("{api}: an API without TLS must be refused")
+            };
+            assert!(why.contains("must be https://"), "{why}");
+        }
+        for api in ["https://ghe.example.org/api/v3", "http://127.0.0.1:8080"] {
+            assert!(
+                matches!(
+                    from_env(&env(&[
+                        (APP_ID, "1"),
+                        (INSTALLATION_ID, "3"),
+                        (APP_KEY, &pem),
+                        (API_URL, api)
+                    ])),
+                    Some(Ok(_))
+                ),
+                "{api}"
+            );
+        }
+        let m = Minted {
+            token: "ghs_never_shown".into(),
+            expires: 7,
+        };
+        assert!(!format!("{m:?}").contains("ghs_never_shown"));
     }
 
     #[test]
@@ -646,7 +932,12 @@ mod tests {
         ]))
         .unwrap()
         .unwrap();
-        assert_eq!(mint(&app, now_secs()).unwrap(), "ghs_standin");
+        let m = mint(&app, now_secs()).unwrap();
+        assert_eq!(m.token, "ghs_standin");
+        assert_eq!(
+            m.expires, 1_797_433_200,
+            "GitHub's expires_at, as seconds since the epoch"
+        );
         let asked = asked.join().unwrap();
         assert!(
             asked.starts_with("POST /app/installations/77/access_tokens "),
@@ -692,7 +983,7 @@ mod tests {
     #[test]
     fn an_answer_without_a_token_is_refused() {
         let (_d, pem, _) = key();
-        let (api, _asked) = stand_in("201 Created", r#"{"expires_at":"x"}"#);
+        let (api, _asked) = stand_in("201 Created", r#"{"expires_at":"2026-12-16T15:00:00Z"}"#);
         let app = from_env(&env(&[
             (APP_ID, "1"),
             (INSTALLATION_ID, "2"),
@@ -701,7 +992,20 @@ mod tests {
         ]))
         .unwrap()
         .unwrap();
-        assert!(mint(&app, now_secs()).unwrap_err().contains("no token"));
+        assert!(mint(&app, now_secs()).is_err_and(|e| e.contains("no token")));
+        let (api, _asked) = stand_in("201 Created", r#"{"token":"ghs_x"}"#);
+        let app = from_env(&env(&[
+            (APP_ID, "1"),
+            (INSTALLATION_ID, "2"),
+            (APP_KEY, &pem),
+            (API_URL, &api),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert!(
+            mint(&app, now_secs()).is_err_and(|e| e.contains("no expires_at")),
+            "a token with no expiry would be served past it"
+        );
     }
     #[test]
     fn the_doctor_row_says_which_credential_the_hosts_pull_with() {

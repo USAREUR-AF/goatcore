@@ -362,8 +362,12 @@ pub fn run(
         .map(|s| s.to_string())
         .collect();
         let get = |k: &str| std::env::var(k).ok();
+        // Declared in the store: as references (in this environment or the
+        // checkout's .refs files, which with-secrets loads), or as values a
+        // value store holds.
         let stored = crate::registry_token::from_env(&get).is_none()
-            && crate::secrets::available(repo, &names).len() == names.len();
+            && (crate::registry_token::declared_as_references(repo, &get)
+                || crate::secrets::available(repo, &names).len() == names.len());
         let pat = std::env::var("GHCR_READ_TOKEN").is_ok_and(|v| !v.is_empty())
             || crate::secrets::available(repo, &["GHCR_READ_TOKEN".to_string()])
                 .contains("GHCR_READ_TOKEN");

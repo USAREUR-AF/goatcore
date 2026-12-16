@@ -62,7 +62,7 @@
     # pipelining (ops/ansible/ansible.cfg) sends over the SSH session with no file
     # on either side. The file is written beside its final name in the RAM
     # directory and renamed into place, so a reader sees the old token or the new.
-    - name: The token for ghcr.io (user name, then token)
+    - name: The token for ghcr.io (user name, token, when it expires)
       ansible.builtin.command:
         argv:
           - sh
@@ -71,7 +71,9 @@
           - sh
           - "{{ _token_dir }}/ghcr.io"
           - "{{ _owner }}"
-        stdin: "{{ ghcr_login_user | default('goat-deploy') }}\n{{ lookup('env', 'GOAT_REGISTRY_READ_TOKEN') | default(lookup('env', 'GHCR_READ_TOKEN'), true) }}"
+        # Third line: when a minted token expires (seconds since the epoch), so the
+        # helper stops serving it then; empty for GHCR_READ_TOKEN.
+        stdin: "{{ ghcr_login_user | default('goat-deploy') }}\n{{ lookup('env', 'GOAT_REGISTRY_READ_TOKEN') | default(lookup('env', 'GHCR_READ_TOKEN'), true) }}\n{{ lookup('env', 'GOAT_REGISTRY_READ_TOKEN_EXPIRES') if (lookup('env', 'GOAT_REGISTRY_READ_TOKEN') | default('')) | length > 0 else '' }}"
       no_log: true
       # Replaced by each run's token, which is the point; not a drift to report.
       changed_when: false

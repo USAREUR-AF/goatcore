@@ -215,6 +215,9 @@ export GOAT_PUBLISHER_TOKEN=""  # SECRET
 # ops/ansible/roles/docker-engine/tasks/ghcr-login.yml, ops/ansible/tasks/ghcr-pull-preflight.yml …
 export GOAT_REGISTRY_READ_TOKEN=""  # SECRET
 
+# ops/ansible/roles/docker-engine/tasks/ghcr-login.yml
+export GOAT_REGISTRY_READ_TOKEN_EXPIRES=""  # SECRET
+
 # ops/goat-relay/docker-compose.yml
 export GOAT_RELAY_AUTH_SECRET=""  # SECRET
 
@@ -223,6 +226,9 @@ export GOAT_SECRETS_KEYSTORE=""  # SECRET
 
 # ops/scripts/with-secrets
 export GOAT_SECRETS_LOAD_REFS=""  # SECRET
+
+# ops/scripts/with-secrets
+export GOAT_SECRETS_NO_MASKING=""  # SECRET
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/with-secrets
 export GOAT_SECRETS_RESOLVED=""  # SECRET

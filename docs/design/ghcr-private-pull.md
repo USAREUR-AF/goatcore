@@ -33,24 +33,31 @@ operator's secret store; no host holds anything that can mint a new token.
 
 | Step | Where | What |
 |---|---|---|
-| Mint | `crates/goatbuilder/src/registry_token.rs`, called from `push::ansible_cmd` (every play goatbuilder runs) and `standup::phases::site_phase_command` (every standup phase) | signs a JWT with the App key (RS256), asks `POST /app/installations/<id>/access_tokens` for `{"permissions": {"packages": "read"}}`, and hands the token to the play as `GOAT_REGISTRY_READ_TOKEN`. A held token is reused while it has 30 minutes left. The token is withheld from every line of output. A failure is GB-685, said once per run |
-| Hold | `ops/ansible/roles/docker-engine/tasks/ghcr-login.yml` | writes the user name and token to `/run/goat/registry/ghcr.io` (root, 0600, in a 0700 directory), after checking the directory is on tmpfs; nothing is written when it is not. The token reaches the host on a command's standard input, never as a `copy` task's content, which Ansible stages in a temp file on disk |
-| Read | `ops/ansible/roles/docker-engine/files/docker-credential-goat`, installed as `/usr/local/bin/docker-credential-goat` | `credHelpers: {"ghcr.io": "goat"}` in root's Docker config makes every pull on the host (`docker pull`, `docker compose pull`, `community.docker` modules, `docker manifest inspect`) ask the helper. `get` serves the file, `store` is refused, so `docker login` cannot write a credential back |
+| Mint | `crates/goatbuilder/src/registry_token.rs`, called from `push::ansible_cmd` (every play goatbuilder runs) and `standup::phases::site_phase_command` (every standup phase) | signs a JWT with the App key (RS256), asks `POST /app/installations/<id>/access_tokens` for `{"permissions": {"packages": "read"}}`, and hands the token to the play as `GOAT_REGISTRY_READ_TOKEN`, and when it expires (GitHub's `expires_at`) as `GOAT_REGISTRY_READ_TOKEN_EXPIRES`. A held token is reused while it has 30 minutes left. The token is withheld from every line of output. A failure is GB-685, said once per run |
+| Hold | `ops/ansible/roles/docker-engine/tasks/ghcr-login.yml` | writes the user name, the token and when it expires to `/run/goat/registry/ghcr.io` (root, 0600, in a 0700 directory), after checking the directory is on tmpfs; nothing is written when it is not. The token reaches the host on a command's standard input, never as a `copy` task's content, which Ansible stages in a temp file on disk |
+| Read | `ops/ansible/roles/docker-engine/files/docker-credential-goat`, installed as `/usr/local/bin/docker-credential-goat` | `credHelpers: {"ghcr.io": "goat"}` in root's Docker config makes every pull on the host (`docker pull`, `docker compose pull`, `community.docker` modules, `docker manifest inspect`) ask the helper. `get` serves the file until a minute before the token expires and then answers that it holds none, so a later pull (a public image, or a host between deploys) goes anonymous instead of presenting an expired credential. `store` is refused, so `docker login` cannot write a credential back |
 | Migrate | the same tasks | a stored `ghcr.io` login in root's Docker config is removed the first time a token is put in its place; other registries' logins and helpers are kept |
 
 The App needs one permission, read access to packages, and is installed on the
-packages the goatnet pins. goatbuilder reads three variables from its own
-environment (a run under `ops/scripts/with-secrets`, or values exported); when
-that holds none of them and the declared secret store does, it reads them once a
-run through `ops/scripts/with-secrets`, which prints them to goatbuilder over a
-pipe, so they are held in its memory only:
+packages the goatnet pins. goatbuilder reads three variables. Values in its own
+environment are used as they are (a run under `ops/scripts/with-secrets`, or
+values exported). Otherwise, when the App is declared in the secret store, as
+`op://`, `bao://` or `bw://` references in the environment or in the
+checkout's `.envrc.local.d/*.refs` files (`GOAT_REFS_DIR`), or as values a value
+store holds, goatbuilder reads them once a run through
+`ops/scripts/with-secrets`, which prints them to goatbuilder over a pipe, so
+they are held in its memory only. A reference is never parsed as a value. That
+read sets `GOAT_SECRETS_NO_MASKING=1`, which makes `with-secrets` run
+`op run --no-masking`: `op run` otherwise conceals resolved values in a
+command's output. A dry run runs neither read nor mint, and prints both probes
+where a real run starts them, before its first play:
 
 | Variable | Holds |
 |---|---|
 | `GOAT_REGISTRY_APP_ID` | the App's numeric id |
 | `GOAT_REGISTRY_APP_INSTALLATION_ID` | its installation on the organization |
 | `GOAT_REGISTRY_APP_KEY` | its private key, PEM |
-| `GOAT_REGISTRY_APP_API` | optional: the GitHub API, for GitHub Enterprise Server |
+| `GOAT_REGISTRY_APP_API` | optional: the GitHub API, for GitHub Enterprise Server; `https://` only (plain `http://` is accepted for a loopback address alone) |
 
 `goatbuilder doctor` reports the row `secret:registry-app`: configured, declared
 in the store, configured in part (GB-685), or not configured.
@@ -80,6 +87,10 @@ tasks hold `GHCR_READ_TOKEN` in RAM the same way, and `goatbuilder doctor`
 marks it deprecated. `GHCR_READ_TOKEN` also stays one of the names a role reads
 a GitHub release with (`goat_get_github_token`); the minted token is never used
 for that, since it carries no access to repository contents.
+
+`ops/federation-e2e/live-host.sh` logs a test host in the same way: on a host
+whose Docker asks the helper for ghcr.io it writes the token to the helper's
+file, and its logout removes that file and leaves the role's Docker config.
 
 ### Roles that pull a private package
 

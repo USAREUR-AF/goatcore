@@ -51,6 +51,34 @@ setup() {
   [[ "$output" != *'ab"c'* ]]
 }
 
+@test "a minted token is served until a minute before it expires, then not at all" {
+  printf 'goat-deploy\nghs_t0ken\n%s\n' "$(( $(date +%s) + 600 ))" > "$GOAT_REGISTRY_DIR/ghcr.io"
+  run sh -c "printf 'ghcr.io' | '$HELPER' get"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"Secret":"ghs_t0ken"'* ]]
+  printf 'goat-deploy\nghs_t0ken\n%s\n' "$(( $(date +%s) + 30 ))" > "$GOAT_REGISTRY_DIR/ghcr.io"
+  run sh -c "printf 'ghcr.io' | '$HELPER' get"
+  [ "$status" -eq 1 ]
+  [ "$output" = "credentials not found in native keychain" ]
+  printf 'goat-deploy\nghs_t0ken\n%s\n' "$(( $(date +%s) - 3600 ))" > "$GOAT_REGISTRY_DIR/ghcr.io"
+  run sh -c "printf 'ghcr.io' | '$HELPER' get"
+  [ "$status" -eq 1 ]
+  [ "$output" = "credentials not found in native keychain" ]
+}
+
+@test "an expiry that is not a number is no credential" {
+  printf 'goat-deploy\nghs_t0ken\nsoon\n' > "$GOAT_REGISTRY_DIR/ghcr.io"
+  run sh -c "printf 'ghcr.io' | '$HELPER' get"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *ghs_t0ken* ]]
+}
+
+@test "a token with no expiry line (GHCR_READ_TOKEN) is served" {
+  run sh -c "printf 'ghcr.io' | '$HELPER' get"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"Secret":"ghs_t0ken"'* ]]
+}
+
 @test "store is refused, so docker login cannot write a credential" {
   run sh -c "printf '{\"ServerURL\":\"ghcr.io\",\"Username\":\"u\",\"Secret\":\"pat\"}' | '$HELPER' store"
   [ "$status" -eq 1 ]

@@ -412,9 +412,24 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         .map(|l| row("graph", l)),
     );
     crate::progress::graph(graph_event(&events, &load_graph(repo), o));
+    // The registry token's store probes: a real run starts them with its first
+    // step's command (registry_token::apply), so a dry run prints them there.
+    let mut token_probes = if o.dry_run {
+        crate::registry_token::dry_run_probes(repo)
+    } else {
+        Vec::new()
+    };
     'run: for ev in &events {
         if exit != EXIT_OK {
             break 'run;
+        }
+        let starts_a_step = match ev {
+            Event::LegStart { .. } | Event::PullStart { .. } | Event::RenewalStart { .. } => true,
+            Event::Phase(ph) => in_range(ph.n, o) && ph.kind != "MANUAL",
+            _ => false,
+        };
+        if starts_a_step {
+            checks.extend(token_probes.drain(..).map(|l| row("probe", l)));
         }
         let leaving_12 = !matches!(ev, Event::Phase(ph) if ph.n == 12);
         if leaving_12 && !queue.is_empty() {

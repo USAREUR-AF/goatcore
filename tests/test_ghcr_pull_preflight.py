@@ -234,7 +234,7 @@ class Behaviour(unittest.TestCase):
     ]
 
     def run_play(self, mode, token=None, held=(), fs="tmpfs", check=False, read_held=False,
-                 minted=None, docker_config=None, probe=""):
+                 minted=None, docker_config=None, probe="", expires="1797433200"):
         d = Path(tempfile.mkdtemp(prefix="ghcr-preflight-"))
         self.addCleanup(shutil.rmtree, d)
         self.d = d
@@ -269,10 +269,12 @@ class Behaviour(unittest.TestCase):
                    ANSIBLE_CACHE_PLUGIN_CONNECTION=str(d / "facts"))
         env.pop("GHCR_READ_TOKEN", None)
         env.pop("GOAT_REGISTRY_READ_TOKEN", None)
+        env.pop("GOAT_REGISTRY_READ_TOKEN_EXPIRES", None)
         if token:
             env["GHCR_READ_TOKEN"] = token
         if minted:
             env["GOAT_REGISTRY_READ_TOKEN"] = minted
+            env["GOAT_REGISTRY_READ_TOKEN_EXPIRES"] = expires
         env["FAKE_HELD"] = " ".join(held)
         env["FAKE_FS"] = fs
         p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(d / "play.yml")] + (["--check"] if check else []),
@@ -341,7 +343,7 @@ class Behaviour(unittest.TestCase):
         self.assertTrue(paused, "the step after the preflight ran")
         self.assertEqual(self.inspected(calls), self.IMAGES[:2], "only refs under ghcr.io/<ghcr_org>, any case")
         self.assertFalse(any(c.startswith("login") for c in calls), "no docker login: nothing stored")
-        self.assertEqual(self.held_token(), "goat-deploy\nt0ken\n", "user name, then the token")
+        self.assertEqual(self.held_token(), "goat-deploy\nt0ken\n\n", "user name, the token, and no expiry for GHCR_READ_TOKEN")
         self.assertEqual(stat.S_IMODE((self.d / "run/registry/ghcr.io").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((self.d / "run/registry").stat().st_mode), 0o700)
         self.assertEqual(self.docker_config(), {"credHelpers": {"ghcr.io": "goat"}, "auths": {}})
@@ -352,10 +354,10 @@ class Behaviour(unittest.TestCase):
     def test_the_minted_token_is_used_before_the_operators(self):
         p, calls, paused = self.run_play("ok", token="pat0", minted="ghs_minted0")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(self.held_token(), "goat-deploy\nghs_minted0\n")
+        self.assertEqual(self.held_token(), "goat-deploy\nghs_minted0\n1797433200\n", "with when it expires")
         p, calls, paused = self.run_play("ok", minted="ghs_minted0")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(self.held_token(), "goat-deploy\nghs_minted0\n", "the minted token alone suffices")
+        self.assertEqual(self.held_token(), "goat-deploy\nghs_minted0\n1797433200\n", "the minted token alone suffices")
 
     def test_a_stored_ghcr_login_is_removed_and_other_logins_kept(self):
         before = {"auths": {"ghcr.io": {"auth": "b2xk"}, "https://ghcr.io": {"auth": "b2xk"},
