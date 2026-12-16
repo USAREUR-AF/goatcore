@@ -80,8 +80,10 @@ class RustByInputs(unittest.TestCase):
         cls.doc_outside = next(f for f in docs if listed(f) and f.startswith("docs/")
                                and not any(f.startswith(d + "/") for d in cls.closure))
 
-    def run_classify(self, changed: str, event: str, lists: dict[str, str] | None = None) -> dict[str, str]:
-        """lists: an ops/ci file name and the text it holds in the scratch repository."""
+    def run_classify(self, changed: str, event: str, lists: dict[str, str] | None = None,
+                     moved_from: str | None = None) -> dict[str, str]:
+        """lists: an ops/ci file name and the text it holds in the scratch repository.
+        moved_from: a file the base commit holds that the change moves to `changed`."""
         with tempfile.TemporaryDirectory() as t:
             repo = Path(t) / "r"
             (repo / "ops/ci").mkdir(parents=True)
@@ -94,12 +96,19 @@ class RustByInputs(unittest.TestCase):
                 shutil.copy(ROOT / "ops/ci" / f, repo / "ops/ci" / f)
             for f, text in (lists or {}).items():
                 (repo / "ops/ci" / f).write_text(text)
+            moved = "".join(f"line {i}\n" for i in range(40))
+            if moved_from:
+                (repo / moved_from).parent.mkdir(parents=True, exist_ok=True)
+                (repo / moved_from).write_text(moved)
             git(repo, "init", "-q")
             git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "add", "-A")
             git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "--no-gpg-sign", "-m", "base")
             base = git(repo, "rev-parse", "HEAD")
             (repo / changed).parent.mkdir(parents=True, exist_ok=True)
-            (repo / changed).write_text("changed\n")
+            if moved_from:
+                git(repo, "mv", moved_from, changed)
+            else:
+                (repo / changed).write_text("changed\n")
             git(repo, "add", "-A")
             git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "--no-gpg-sign", "-m", "change")
             out = Path(t) / "out"
@@ -183,6 +192,15 @@ class RustByInputs(unittest.TestCase):
                 want = " ".join(f"-p {p}" for p in sorted(self.closure["crates/goat-pull"]))
                 self.assertEqual(o["tools"], want)
                 self.assertIn("-p goatbuilder", o["tools"])  # goatbuilder depends on goat-pull
+
+    def test_a_moved_file_selects_the_package_it_left(self):
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event):
+                o = self.run_classify("crates/goat-edr/src/moved.rs", event,
+                                      moved_from="crates/goat-edr-sensor/src/moved.rs")
+                got = set(o["tools"].split()) - {"-p"}
+                want = set(self.closure["crates/goat-edr"]) | set(self.closure["crates/goat-edr-sensor"])
+                self.assertEqual(got, want)  # the package it left as well as the one it joined
 
     def test_the_relay_workspace_alone_selects_no_tools_package(self):
         self.assertEqual(self.run_classify(self.relay_src, "pull_request")["tools"], "none")

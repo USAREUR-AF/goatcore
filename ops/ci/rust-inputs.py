@@ -212,6 +212,10 @@ def closure(repo: Path, why: dict) -> list[str]:
                 whole.add(d)
             elif d in need:
                 need[d] |= r
+            elif r:
+                # A tools package reads a file of the relay workspace: the
+                # relay directory's line cannot say `-`.
+                whole.add(d)
     lines = []
     for d in sorted(set(deps) | set(relay)):
         if d in whole:

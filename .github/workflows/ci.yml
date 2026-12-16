@@ -93,7 +93,9 @@ jobs:
           # The files changed between a base commit and HEAD.
           changed_since() {
             git cat-file -e "$1^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$1" || return 1
-            git diff --name-only "$1" HEAD
+            # --no-renames: a moved file is listed by its old path too, so the
+            # package it left is selected as well as the one it joined.
+            git diff --no-renames --name-only "$1" HEAD
           }
           # Whether one path is a document (yes) or read by a build job (no).
           # ops/ci/doc-test-inputs.txt lists the Markdown files tests read
@@ -176,7 +178,7 @@ jobs:
             pull_request|merge_group)
               files_ok=true
               if [ "$EVENT" = pull_request ]; then
-                files=$(git diff --name-only HEAD^1 HEAD) || files_ok=false
+                files=$(git diff --no-renames --name-only HEAD^1 HEAD) || files_ok=false
               elif [ -z "$MERGE_GROUP_BASE" ]; then
                 files_ok=false
               else
