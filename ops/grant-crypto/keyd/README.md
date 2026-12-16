@@ -58,7 +58,9 @@ Design: `grant-keyed-encryption.md`
   or no finished answer, it publishes nothing. `holds()` decides only on the core
   storage's answer, from the router it is connected to, verified as a bundle this
   daemon signed for the asked topic; answers from any other queryable are ignored
-  (counted in `grant_keyd_storage_answers_ignored_total`). Without a SPIRE trust
+  (counted in `grant_keyd_storage_answers_ignored_total`). Reading a release-set's
+  stored bundles back to continue from them takes only the core storage's answers
+  in the same way. Without a SPIRE trust
   bundle no stored answer verifies, so storage answering is an error and nothing
   is published. The router's `keys` storage
   declares itself complete (`complete: true` in the goat-zenoh role's
@@ -217,7 +219,7 @@ a host directly. Under `--once` no listener starts (the container exits).
 | `grant_keyd_sweeps_total` | counter | Completed sweeps. |
 | `grant_keyd_rotations_total` | counter | Generations published. |
 | `grant_keyd_errors_total{stage="resolve"\|"rotate"\|"enumerate"}` | counter | `resolve` = audience unbuildable (fail-closed, nothing published); `rotate` = mint/wrap/sign/publish failed, storage already holds the next generation, or storage could not be asked whether it does (each: nothing published); `enumerate` = the portal sweep list was unreachable and only pinned keys were swept. |
-| `grant_keyd_storage_answers_ignored_total` | counter | Answers to the question whether storage holds a generation that came from a queryable other than the core storage on the connected router; ignored, only the core storage's answer decides. |
+| `grant_keyd_storage_answers_ignored_total` | counter | Answers to the daemon's storage reads (whether storage holds a generation; the stored bundles it adopts after a restart) that came from a queryable other than the core storage on the connected router; ignored, only the core storage's answer counts. |
 | `grant_keyd_release_sets_swept` | gauge | Size of the last sweep list — a drop in grant-row mode means the enumeration fell back to pinned. |
 | `grant_keyd_release_set_generation{release_set}` | gauge | Latest generation **this process** published (a restart resets to 0; the fabric keeps the bundles). |
 | `grant_keyd_release_set_members{release_set}` | gauge | Audience size at that generation. |

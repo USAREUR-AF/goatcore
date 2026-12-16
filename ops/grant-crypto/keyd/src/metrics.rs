@@ -230,8 +230,8 @@ impl Metrics {
         }
     }
 
-    /// Report how many answers to the storage question came from a replier
-    /// other than the connected router and were ignored, since start.
+    /// Report how many answers to this daemon's storage reads came from a
+    /// replier other than the connected router and were ignored, since start.
     pub fn set_storage_answers_ignored(&self, n: u64) {
         self.storage_answers_ignored.store(n, Ordering::Relaxed);
     }
@@ -405,7 +405,7 @@ impl Metrics {
             &mut out,
             "grant_keyd_storage_answers_ignored_total",
             "counter",
-            "Answers to the question whether storage holds a generation that came from a replier other than the router this daemon is connected to. They are ignored: only the core storage's answer decides.",
+            "Answers to this daemon's storage reads (whether storage holds a generation, and the stored bundles it adopts after a restart) that came from a replier other than the router it is connected to. They are ignored: only the core storage's answer counts.",
             format_args!(
                 "grant_keyd_storage_answers_ignored_total {}\n",
                 self.storage_answers_ignored.load(Ordering::Relaxed)

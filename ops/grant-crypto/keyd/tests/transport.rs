@@ -563,3 +563,62 @@ fn the_core_storage_answering_what_does_not_verify_is_an_error() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(unchecked.holds("keys/rs/1").is_err());
 }
+
+#[test]
+fn stored_bundles_are_read_only_from_the_core_storage() {
+    let port: u16 = 47463;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (svc, bundles) = minted("rs", 2);
+    // The core storage holds generation 1 only.
+    let held = bundles[0].clone();
+    let _core = router
+        .declare_queryable("keys/**")
+        .complete(true)
+        .callback(move |q| {
+            if q.key_expr().as_str() == "keys/rs/*" {
+                let _ = q.reply("keys/rs/1", held.clone()).wait();
+            }
+        })
+        .wait()
+        .expect("declare core storage");
+    // Another queryable offers this key service's own generation 2 bundle, a
+    // replay the core storage does not hold, on its own key and on the core's.
+    let replay = bundles[1].clone();
+    let _other = other_queryable(port, move |q| {
+        let _ = q.reply("keys/rs/2", replay.clone()).wait();
+        let _ = q.reply("keys/rs/1", replay.clone()).wait();
+    });
+    let publisher = ZenohBundlePublisher::connect(client_connect(port))
+        .expect("connect")
+        .with_own_bundle_check(own_check(&svc));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let stored = publisher.stored("rs").expect("read stored bundles");
+    assert_eq!(stored, vec![bundles[0].clone()]);
+    assert!(publisher.storage_answers_ignored() >= 2);
+}
+
+#[test]
+fn with_no_router_stored_bundles_are_not_read() {
+    let port: u16 = 47464;
+    let peer = zenoh::open(peer_listen(port)).wait().expect("open peer");
+    let (_, bundles) = minted("rs", 1);
+    let held = bundles[0].clone();
+    let _q = peer
+        .declare_queryable("keys/**")
+        .complete(true)
+        .callback(move |q| {
+            let _ = q.reply("keys/rs/1", held.clone()).wait();
+        })
+        .wait()
+        .expect("declare queryable");
+    let publisher = ZenohBundlePublisher::connect(peer_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let e = publisher
+        .stored("rs")
+        .expect_err("a session with no router must not read stored bundles");
+    assert!(e.to_string().contains("connected to no router"), "{e}");
+}

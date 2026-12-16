@@ -44,8 +44,8 @@ pub struct ZenohBundlePublisher {
     /// Decides whether the core storage's answer is a bundle this key service
     /// signed. Unset, no stored bundle counts and `holds` answers `Err`.
     own_bundle: Option<OwnBundleCheck>,
-    /// Answers to `holds` queries from any replier other than the router this
-    /// session is connected to: ignored, and counted here.
+    /// Answers to `holds` and `stored` queries from any replier other than the
+    /// router this session is connected to: ignored, and counted here.
     ignored_answers: AtomicU64,
 }
 
@@ -79,8 +79,9 @@ impl ZenohBundlePublisher {
         self
     }
 
-    /// Answers to `holds` queries that came from a replier other than the
-    /// router this session is connected to, and were ignored, since start.
+    /// Answers to `holds` and `stored` queries that came from a replier other
+    /// than the router this session is connected to, and were ignored, since
+    /// start.
     pub fn storage_answers_ignored(&self) -> u64 {
         self.ignored_answers.load(Ordering::Relaxed)
     }
@@ -99,19 +100,59 @@ impl ZenohBundlePublisher {
     /// payloads, one per generation. Used on a release-set's first sweep so a
     /// restarted daemon continues from what it published before. An empty
     /// answer is not an error: a new release-set has no bundles yet.
+    ///
+    /// Only the core storage's replies are read: those from the router this
+    /// session is connected to. Replies from any other queryable are ignored
+    /// and counted ([`Self::storage_answers_ignored`]). `Err` when the session
+    /// is connected to no router.
     pub fn stored(&self, rs: &str) -> Result<Vec<Vec<u8>>, ServiceError> {
+        let routers = self.routers();
+        if routers.is_empty() {
+            return Err(ServiceError::Publish(format!(
+                "no stored bundles read for {rs}: this session is connected to no router"
+            )));
+        }
         let replies = self
             .session
             .get(format!("keys/{rs}/*"))
+            .target(QueryTarget::AllComplete)
+            // Every reply reaches the replier check: merging replies on the
+            // same key could let another queryable's reply stand in for the
+            // core storage's.
+            .consolidation(ConsolidationMode::None)
             .wait()
             .map_err(|e| ServiceError::Publish(format!("get keys/{rs}/*: {e}")))?;
         let mut out = Vec::new();
         while let Ok(Some(reply)) = replies.recv_timeout(std::time::Duration::from_secs(10)) {
+            if !self.is_core_reply(&reply, &routers) {
+                continue;
+            }
             if let Ok(sample) = reply.result() {
                 out.push(sample.payload().to_bytes().to_vec());
             }
         }
         Ok(out)
+    }
+
+    /// The routers this session is connected to.
+    fn routers(&self) -> Vec<zenoh::session::ZenohId> {
+        self.session.info().routers_zid().wait().collect()
+    }
+
+    /// Whether `reply` came from one of `routers`; a reply from anyone else is
+    /// counted as ignored.
+    fn is_core_reply(
+        &self,
+        reply: &zenoh::query::Reply,
+        routers: &[zenoh::session::ZenohId],
+    ) -> bool {
+        let core = reply
+            .replier_id()
+            .is_some_and(|id| routers.contains(&id.zid()));
+        if !core {
+            self.ignored_answers.fetch_add(1, Ordering::Relaxed);
+        }
+        core
     }
 
     /// Whether storage holds a bundle on exactly `topic`, waiting up to
@@ -186,8 +227,7 @@ impl ZenohBundlePublisher {
         // second after the caller's timeout. A query that finishes before the
         // deadline therefore finished because every routed complete queryable
         // sent its final, never because zenoh gave up on it.
-        let routers: Vec<zenoh::session::ZenohId> =
-            self.session.info().routers_zid().wait().collect();
+        let routers = self.routers();
         if routers.is_empty() {
             return Err(ServiceError::Publish(format!(
                 "no storage answers for {topic}: this session is connected to no router"
@@ -207,11 +247,7 @@ impl ZenohBundlePublisher {
         loop {
             match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Some(reply)) => {
-                    let from_core = reply
-                        .replier_id()
-                        .is_some_and(|id| routers.contains(&id.zid()));
-                    if !from_core {
-                        self.ignored_answers.fetch_add(1, Ordering::Relaxed);
+                    if !self.is_core_reply(&reply, &routers) {
                         continue;
                     }
                     return match reply.result() {
