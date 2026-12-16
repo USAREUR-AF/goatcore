@@ -228,7 +228,7 @@ relay_health_oauth2_proxy_listener_mtls: false
 # Paths under the trust domain of the clients admitted on 4443.
 relay_health_oauth2_proxy_listener_client_spiffe_ids:
   - traefik
-# The plain listener on 4180 (and its loopback diag port). It stays on beside
+# The plain listener on 4180, which the front door reaches over fd-relay-health. It stays on beside
 # 4443 until the route goes to 4443; false (OAUTH2_PROXY_HTTP_ADDRESS=-) needs
 # the listener on.
 relay_health_oauth2_proxy_listener_plain: true
