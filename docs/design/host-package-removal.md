@@ -1,0 +1,32 @@
+# Host package removal
+
+**Scope:** every managed host — x86_64 management hosts (Ubuntu 24.04), Jetson-class arm64 hosts (Ubuntu for Tegra 22.04) and Raspberry Pi 5 edge nodes. Role [`pkg-minimize`](../../ops/ansible/roles/pkg-minimize/), playbook `ops/ansible/pkg-minimize.yml`.
+
+**Related:** [`os-baseline-and-luks.md`](os-baseline-and-luks.md) (what the OS must provide), [`os-release-cadence.md`](os-release-cadence.md).
+
+## Host hardening
+
+Host hardening goes through goat's own roles, each applied by its own playbook. The stock `usg-stig` role and `usg fix` are not run on a goat host: they collide with what goat has already configured.
+
+## Package removal
+
+The role purges the packages a host does not need, so they are neither attack surface nor scan findings, and it never purges a package goat needs.
+
+**The keep list** has three parts. A kept package that is installed is never purged, and is marked manually installed so a later `apt autoremove` cannot take it either.
+
+| Part | Where | Who changes it |
+|---|---|---|
+| Always kept: access, the container engine, the mesh client, time, audit, integrity, firewall, disk unlock, the running kernel and firmware, boot and package management | `defaults/main.yml`, `pkg_minimize_keep_always` | By review |
+| The diagnostic list: the everyday tools the runbooks use (`dig`, `tcpdump`, `strace`, `lsof`, `ethtool`, `curl`, `jq`, `parted` and the rest) | `defaults/main.yml`, `pkg_minimize_keep_diagnostic` | By review |
+| Every package a goat role installs | `vars/role-installed.yml`, generated | `ops/ci/pkg-minimize-keep-list.py --write`; CI fails when it is stale |
+
+A host can add to the keep list in `pkg_minimize_keep_extra`, each entry with its reason.
+
+**The purge groups** (`pkg_minimize_purge_groups`): first-boot and phone-home services, conveniences and documentation, unused storage stacks, cleartext clients and compilers, desktop plumbing, leftovers that scans report, and the radios (Bluetooth and Wi-Fi; the USB network and modem drivers stay). Only installed packages are purged. A package in a group and on the keep list refuses the run.
+
+**Two phases, one host at a time.**
+
+1. **Simulate** (the default). The plan script `files/pkg-minimize-plan.py` runs on the host as the connecting user and only reads: `dpkg-query`, `apt-mark showmanual`, and `apt-get -s purge --no-auto-remove` of the named packages, which is the exact command apply runs. The report, with its sha256, is written on the controller. The run refuses when the purge would take a package no group names, take a keep-list package, or install anything.
+2. **Apply.** A person reviews the report and approves its hash for that host. Apply refuses unless `pkg_minimize_approved_sha256` equals the hash of this run's own simulation, so any change to the host's packages or to the lists since the review needs a new review. It then marks the keep list manually installed, purges the named packages (no autoremove), simulates again to prove nothing named is left and nothing kept is gone, pins every purged package at priority −1, turns recommended and suggested packages off, and fails if a systemd unit failed or a container stopped since the start of the run.
+
+The hash covers the decision only: each purged package with its version and group, the packages marked manual, the pins and the recommends setting. On the host, `/var/lib/goat/pkg-minimize/` keeps each applied plan and the list of every package purged so far, from which the pin file is written.
