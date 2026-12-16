@@ -2,19 +2,24 @@
 
 A Go FIPS image (a Dockerfile under ops/ or signal-server/ that builds with
 GOFIPS140) runs the Go Cryptographic Module in the mode GODEBUG's fips140 key
-names. An image can carry that mode two ways: as the binary's built-in default
-(a `godebug fips140=only` line in go.mod, in the tree or added at build, so it
-is in DefaultGODEBUG), or as an image ENV GODEBUG. A compose file's GODEBUG replaces the image's ENV, while Go
-applies GODEBUG one key at a time over the built-in default. So:
+names: only for most services, on for the ones whose Dockerfile says they need
+it (Hydra, SPIRE server, NetBird management and relay). An image carries that
+mode two ways: as an ENV GODEBUG in the image stage the service runs, or as the
+binary's built-in default (fips140=only from a `godebug fips140=only` line in
+go.mod, checked in DefaultGODEBUG; otherwise on, the default of a GOFIPS140
+build). A compose file's GODEBUG replaces the image's ENV, while Go applies
+GODEBUG one key at a time over the built-in default. So:
 
-  - goat-traefik-fips and signal-server carry fips140=only built in: the build
-    fails unless DefaultGODEBUG has it, and the image sets no GODEBUG
+  - goat-traefik-fips and signal-server build fips140=only in: the build fails
+    unless DefaultGODEBUG has it, and the image sets no GODEBUG
     (docs/design/validated-encryption-every-hop.md row 8);
-  - no compose file sets a GODEBUG with a fips140 value other than only on a
-    Go FIPS service;
-  - no compose file sets a GODEBUG without fips140=only on a service whose
-    image still carries its fips140 mode as an ENV, since that GODEBUG would
-    drop the mode.
+  - a compose GODEBUG that names fips140 names the mode of the image stage the
+    service runs;
+  - a compose GODEBUG without fips140 is set only on a service whose image
+    carries its mode built in, since it would drop an ENV mode;
+  - signal-server is judged as the image its pins name today, which carries
+    fips140=only as an ENV, until the pins move to an image built from this
+    Dockerfile (DEPLOYED_ENV).
 
 A service is a Go FIPS service when its name or image names one of GO_FIPS's
 keys. Every Dockerfile that builds with GOFIPS140 has a row in GO_FIPS.
@@ -31,26 +36,34 @@ GODEBUG = re.compile(r"""GODEBUG["']?\s*[=:]\s*["']?([^"'\s#]*)""")
 IMAGE = re.compile(r"^\s+image:\s*(.*)$", re.M)
 
 # Each Go FIPS Dockerfile, with the names a compose service or its image carries
-# when it runs that image (lower case, "_" read as "-").
+# when it runs that image (lower case, "_" read as "-"), and the image stage each
+# name runs (None: the last stage).
 GO_FIPS = {
-    "ops/traefik-fips/Dockerfile": ("traefik",),
-    "signal-server/Dockerfile": ("signal-server",),
-    "ops/oauth2-proxy-fips/Dockerfile": ("oauth2-proxy",),
-    "ops/ory-fips/Dockerfile": ("kratos", "hydra"),
-    "ops/spire-fips/Dockerfile": ("spire",),
-    "ops/netbird/Dockerfile": ("netbird-mgmt", "management"),
-    "ops/netbird-relay-fips/Dockerfile": ("netbird-relay",),
-    "ops/door-admit/Dockerfile": ("door-admit",),
-    "ops/goat-id-console/Dockerfile": ("id-console",),
-    "ops/goat-zenoh-portal/Dockerfile": ("zenoh-portal",),
-    "ops/admit-audit/Dockerfile": ("admit-audit",),
-    "ops/onboard-runner/Dockerfile": ("onboard-runner",),
-    "ops/snitch/Dockerfile": ("snitch",),
-    "ops/signal-federation-probe/Dockerfile": ("signal-federation-probe",),
-    "ops/mgmt-host-bootstrap/Dockerfile": ("mgmt-host-bootstrap",),
+    "ops/traefik-fips/Dockerfile": (("traefik", None),),
+    "signal-server/Dockerfile": (("signal-server", None),),
+    "ops/oauth2-proxy-fips/Dockerfile": (("oauth2-proxy", "oauth2-proxy"),),
+    "ops/ory-fips/Dockerfile": (("kratos", "kratos"), ("hydra", "hydra")),
+    "ops/spire-fips/Dockerfile": (("spire-server", "spire-server"), ("spire-agent", "spire-agent")),
+    "ops/netbird/Dockerfile": (("netbird-mgmt", "fips"), ("management", "fips")),
+    "ops/netbird-relay-fips/Dockerfile": (("netbird-relay", "relay"),),
+    "ops/door-admit/Dockerfile": (("door-admit", None),),
+    "ops/goat-id-console/Dockerfile": (("id-console", None),),
+    "ops/goat-zenoh-portal/Dockerfile": (("zenoh-portal", None),),
+    "ops/admit-audit/Dockerfile": (("admit-audit", None),),
+    "ops/onboard-runner/Dockerfile": (("onboard-runner", None),),
+    "ops/snitch/Dockerfile": (("snitch", None),),
+    "ops/signal-federation-probe/Dockerfile": (("signal-federation-probe", None),),
+    "ops/mgmt-host-bootstrap/Dockerfile": (("mgmt-host-bootstrap", None),),
 }
-# Images that carry fips140=only as the binary's built-in default.
+# Images that build fips140=only into the binary's default.
 BUILT_IN = ("ops/traefik-fips/Dockerfile", "signal-server/Dockerfile")
+# Images whose pinned digests were built before the Dockerfile moved the mode
+# into the binary: the deployed image still carries this mode as an ENV GODEBUG.
+# A row goes when the fleet and load-test pins name an image built from the
+# current Dockerfile.
+DEPLOYED_ENV = {"signal-server/Dockerfile": "only"}
+FROM = re.compile(r"^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.I)
+ENV_GODEBUG = re.compile(r"""^ENV\s+GODEBUG[=\s]\s*["']?([^\s"'\\]+)""")
 # Names that contain a key but are not Go FIPS images.
 NOT_GO = ("kratos-selfservice-ui",)
 
@@ -69,6 +82,47 @@ def built_in(dockerfile):
     return ((in_gomod or re.search(r"(?m)^RUN go mod edit -godebug=fips140=only$", text) is not None)
             and "DefaultGODEBUG=(.*,)?fips140=only(,.*)?$" in text
             and re.search(r"(?m)^ENV\s+GODEBUG", text) is None)
+
+
+def fips140_of(value):
+    """The fips140 values a GODEBUG value names, in order."""
+    return [k.split("=", 1)[1] if "=" in k else "" for k in value.split(",") if k.split("=")[0] == "fips140"]
+
+
+def stages(dockerfile):
+    """(name, base, lines) for each stage of a Dockerfile, in order."""
+    out = []
+    for t in (ROOT / dockerfile).read_text().splitlines():
+        m = FROM.match(t)
+        if m:
+            out.append((m.group(2), m.group(1), []))
+        elif out:
+            out[-1][2].append(t)
+    return out
+
+
+def image_mode(dockerfile, stage=None):
+    """(mode, "env" or "built-in") of the image a Dockerfile stage builds, as the Dockerfile reads now."""
+    all_stages = stages(dockerfile)
+    by_name = {n: (b, ls) for n, b, ls in all_stages if n}
+    name = stage if stage is not None else all_stages[-1][0]
+    base, lines = (by_name[name] if name is not None else all_stages[-1][1:])
+    while True:
+        for t in reversed(lines):
+            m = ENV_GODEBUG.match(t)
+            if m and fips140_of(m.group(1)):
+                return fips140_of(m.group(1))[-1], "env"
+        if base not in by_name:
+            break
+        base, lines = by_name[base]
+    return ("only" if built_in(dockerfile) else "on"), "built-in"
+
+
+def deployed_mode(dockerfile, stage=None):
+    """(mode, how it is carried) of the image a service runs, with DEPLOYED_ENV applied."""
+    if dockerfile in DEPLOYED_ENV:
+        return DEPLOYED_ENV[dockerfile], "env"
+    return image_mode(dockerfile, stage)
 
 
 def compose_files():
@@ -104,12 +158,12 @@ def services(text):
 
 
 def images_of(name, block):
-    """The GO_FIPS Dockerfiles a service runs, by its name and image line."""
+    """The (GO_FIPS Dockerfile, stage) pairs a service runs, by its name and image line."""
     body = "\n".join(t for _, t in block)
     said = " ".join([name] + IMAGE.findall(body)).lower().replace("_", "-")
     for n in NOT_GO:
         said = said.replace(n, "")
-    return [d for d, keys in GO_FIPS.items() if any(k in said for k in keys)]
+    return [(d, s) for d, keys in GO_FIPS.items() for k, s in keys if k in said]
 
 
 def godebugs(block):
@@ -124,20 +178,26 @@ def godebugs(block):
     return out
 
 
-def defects(text, built=None):
-    """One line per GODEBUG that would change a Go FIPS service's fips140 mode."""
-    built = BUILT_IN if built is None else built
+def defects(text, mode=None):
+    """One line per GODEBUG that would change a Go FIPS service's fips140 mode.
+
+    mode(dockerfile, stage) gives (mode, "env" or "built-in"); deployed_mode by default.
+    """
+    mode = deployed_mode if mode is None else mode
     out = []
     for name, block in services(text):
         runs = images_of(name, block)
         if not runs:
             continue
+        modes = {(d, s): mode(d, s) for d, s in runs}
+        wanted = sorted({m for m, _ in modes.values()})
         for no, val in godebugs(block):
-            fips = [k.split("=", 1)[1] if "=" in k else "" for k in val.split(",") if k.split("=")[0] == "fips140"]
-            if any(f != "only" for f in fips):
-                out.append("%d service %s GODEBUG=%s sets fips140 to other than only" % (no, name, val))
-            elif not fips and any(d not in built for d in runs):
-                env = [d for d in runs if d not in built]
+            fips = fips140_of(val)
+            if fips and (len(wanted) != 1 or any(f != wanted[0] for f in fips)):
+                out.append("%d service %s GODEBUG=%s sets fips140 other than %s, the mode its image runs"
+                           % (no, name, val, " or ".join(wanted)))
+            elif not fips and any(how == "env" for _, how in modes.values()):
+                env = sorted({d for (d, _), (_, how) in modes.items() if how == "env"})
                 out.append("%d service %s GODEBUG=%s replaces the ENV GODEBUG of %s" % (no, name, val, ", ".join(env)))
     return out
 
@@ -146,6 +206,27 @@ class GoFipsServicesKeepFips140(unittest.TestCase):
     def test_the_built_in_images_carry_fips140_only_in_the_binary(self):
         for d in BUILT_IN:
             self.assertTrue(built_in(d), d + ": go mod edit -godebug=fips140=only, the DefaultGODEBUG check, no ENV GODEBUG")
+
+    def test_each_image_mode_is_read_from_its_stage(self):
+        for d, stage, want in (("ops/ory-fips/Dockerfile", "kratos", ("only", "env")),
+                               ("ops/ory-fips/Dockerfile", "hydra", ("on", "env")),
+                               ("ops/spire-fips/Dockerfile", "spire-server", ("on", "env")),
+                               ("ops/spire-fips/Dockerfile", "spire-agent", ("only", "env")),
+                               ("ops/netbird/Dockerfile", "fips", ("on", "env")),
+                               ("ops/netbird-relay-fips/Dockerfile", "relay", ("on", "env")),
+                               ("ops/door-admit/Dockerfile", None, ("only", "env")),
+                               ("ops/traefik-fips/Dockerfile", None, ("only", "built-in")),
+                               ("signal-server/Dockerfile", None, ("only", "built-in")),
+                               ("ops/snitch/Dockerfile", None, ("on", "built-in"))):
+            self.assertEqual(image_mode(d, stage), want, "%s %s" % (d, stage))
+        self.assertEqual(deployed_mode("signal-server/Dockerfile"), ("only", "env"))
+
+    def test_every_go_fips_row_names_a_stage_that_exists(self):
+        for d, keys in GO_FIPS.items():
+            names = [n for n, _, _ in stages(d)]
+            for k, s in keys:
+                if s is not None:
+                    self.assertIn(s, names, "%s: %s runs stage %s" % (d, k, s))
 
     def test_every_go_fips_dockerfile_has_a_row(self):
         found = go_fips_dockerfiles()
@@ -173,13 +254,14 @@ class GoFipsServicesKeepFips140(unittest.TestCase):
                                 ("ops/netbird-loadtest/stack/compose.yml", "signal-a", "signal-server/Dockerfile")):
             text = (ROOT / rel).read_text()
             block = dict(services(text))[svc]
-            self.assertIn(image, images_of(svc, block), rel + " " + svc)
+            self.assertIn(image, [d for d, _ in images_of(svc, block)], rel + " " + svc)
             vals = [v for _, v in godebugs(block)]
             self.assertTrue(any("multipathtcp=0" in v.split(",") for v in vals), rel + " " + svc)
             cut = text
             for v in vals:
                 cut = cut.replace("GODEBUG=" + v, "GODEBUG=multipathtcp=0")
-            self.assertTrue(any(svc in d for d in defects(cut, built=())), rel + " " + svc + ": an ENV image would be caught")
+            as_env = lambda d, s: (deployed_mode(d, s)[0], "env")
+            self.assertTrue(any(svc in d for d in defects(cut, mode=as_env)), rel + " " + svc + ": an ENV image would be caught")
             on = cut.replace("GODEBUG=multipathtcp=0", "GODEBUG=multipathtcp=0,fips140=on")
             self.assertTrue(any(svc in d for d in defects(on)), rel + " " + svc + ": fips140=on would be caught")
 
@@ -205,6 +287,14 @@ class GoFipsServicesKeepFips140(unittest.TestCase):
             "    image: ${ORY_HYDRA_IMAGE}\n"
             "    environment:\n"
             "      - GODEBUG=multipathtcp=0,fips140=only\n"
+            "  hydra-c:\n"
+            "    image: ${ORY_HYDRA_IMAGE}\n"
+            "    environment:\n"
+            "      - GODEBUG=multipathtcp=0,fips140=on\n"
+            "  signal-a:\n"
+            "    image: ${SIGNAL_SERVER_IMAGE:?}\n"
+            "    environment:\n"
+            "      - GODEBUG=multipathtcp=0\n"
             "  other:\n"
             "    image: nginx\n"
             "    environment:\n"
@@ -215,8 +305,10 @@ class GoFipsServicesKeepFips140(unittest.TestCase):
             "      - GODEBUG=fips140=on\n"
         )
         self.assertEqual(defects(sample), [
-            "8 service edge-traefik GODEBUG=fips140=on sets fips140 to other than only",
+            "8 service edge-traefik GODEBUG=fips140=on sets fips140 other than only, the mode its image runs",
             "12 service hydra GODEBUG=multipathtcp=0 replaces the ENV GODEBUG of ops/ory-fips/Dockerfile",
+            "20 service hydra-b GODEBUG=multipathtcp=0,fips140=only sets fips140 other than on, the mode its image runs",
+            "28 service signal-a GODEBUG=multipathtcp=0 replaces the ENV GODEBUG of signal-server/Dockerfile",
         ])
 
 
