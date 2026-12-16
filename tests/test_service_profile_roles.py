@@ -40,6 +40,13 @@ CONVERTED = {
         "site_id": "test",
         "mesh_health_image": "registry.example/mesh-health@sha256:" + "1" * 64,
     }),
+    # spire identity, so the spiffe-helper service renders too
+    "fabric-health": ("docker-compose.yml.j2", {
+        "site_id": "test",
+        "fabric_health_image": "registry.example/fabric-health@sha256:" + "1" * 64,
+        "fabric_health_identity_source": "spire",
+        "fabric_health_spiffe_helper_image": "registry.example/spiffe-helper@sha256:" + "2" * 64,
+    }),
 }
 
 PLAY = """\
@@ -65,7 +72,9 @@ def require_ansible(case):
 
 
 def profile_blocks(switch):
-    return re.compile(r"\{% if " + re.escape(switch) + r" \| bool %\}\n.*?\{% endif %\}\n", re.S)
+    """The switch's if-blocks; group 1 is an else body, the setting the switch replaces."""
+    return re.compile(r"\{% if " + re.escape(switch) + r" \| bool %\}\n.*?"
+                      r"(?:\{% else %\}\n(.*?))?\{% endif %\}\n", re.S)
 
 
 class ServiceProfileRoles(unittest.TestCase):
@@ -80,7 +89,7 @@ class ServiceProfileRoles(unittest.TestCase):
         out.mkdir()
         src = ROLES / role / "templates" / template
         baseline = out / "baseline.yml.j2"
-        baseline.write_text(profile_blocks(switch).sub("", src.read_text()))
+        baseline.write_text(profile_blocks(switch).sub(lambda m: m.group(1) or "", src.read_text()))
         play = out / "render.yml"
         play.write_text(PLAY.format(defaults=ROLES / role / "defaults" / "main.yml",
                                     template=src, baseline=baseline, out=out, switch=switch))

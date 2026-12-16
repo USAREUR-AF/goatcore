@@ -17,7 +17,6 @@ ops/ansible/roles/crypto-posture/templates/docker-compose.yml.j2
 ops/ansible/roles/docker-registry-mirror/templates/docker-compose.yml.j2
 ops/ansible/roles/door-admit/templates/docker-compose.yml.j2
 ops/ansible/roles/fabric-crawler/templates/docker-compose.yml.j2
-ops/ansible/roles/fabric-health/templates/docker-compose.yml.j2
 ops/ansible/roles/goat-docs/templates/docker-compose.yml.j2
 ops/ansible/roles/goat-fed-republisher/templates/docker-compose.yml.j2
 ops/ansible/roles/goat-get/templates/docker-compose.yml.j2
