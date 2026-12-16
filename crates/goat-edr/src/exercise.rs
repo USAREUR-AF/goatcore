@@ -8,12 +8,13 @@
 //! only when the signature verifies against a key on the goatnet's starters list
 //! for the principal the manifest names, the window is at most
 //! [`MAX_WINDOW_SECS`] long and has not ended, and the run id is new. The signed
-//! bytes are the manifest exactly as sent: the verifier checks the signature over
-//! those bytes before it parses them.
+//! bytes are the manifest exactly as sent. The verifier parses them to learn the
+//! starter, checks the signature over those same bytes for that starter, and acts
+//! on nothing else in the manifest until the signature verifies.
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -272,13 +273,19 @@ pub enum Hold {
 }
 
 impl Hold {
-    /// The window this scenario needs, hops after the sensor included.
-    pub fn needs_secs(self) -> i64 {
-        HOP_ALLOWANCE_SECS
-            + match self {
-                Hold::Fixed { secs } => secs,
-                Hold::UntilNextRun { interval_secs } => 2 * interval_secs,
+    /// The window this scenario needs, hops after the sensor included. Refused
+    /// when a hold is negative, a query interval is not above zero, or the sum
+    /// does not fit in an `i64`.
+    pub fn needs_secs(self) -> Result<i64> {
+        let act = match self {
+            Hold::Fixed { secs } if secs >= 0 => Some(secs),
+            Hold::UntilNextRun { interval_secs } if interval_secs > 0 => {
+                interval_secs.checked_mul(2)
             }
+            _ => bail!("{self:?}: a hold is never negative and a query interval is above zero"),
+        };
+        act.and_then(|s| s.checked_add(HOP_ALLOWANCE_SECS))
+            .with_context(|| format!("{self:?} is longer than any window"))
     }
 }
 
@@ -288,6 +295,8 @@ pub fn window_secs(holds: &[Hold]) -> Result<i64> {
     let need = holds
         .iter()
         .map(|h| h.needs_secs())
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
         .max()
         .context("no scenario to size a window for")?;
     if need > MAX_WINDOW_SECS {
@@ -307,29 +316,28 @@ impl RunLedger {
         RunLedger { path: path.into() }
     }
 
-    fn contains(&self, run_id: &str) -> Result<bool> {
-        let f = match File::open(&self.path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e).with_context(|| format!("read {}", self.path.display())),
-        };
-        for line in BufReader::new(f).lines() {
-            if line.with_context(|| format!("read {}", self.path.display()))? == run_id {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn record(&self, run_id: &str) -> Result<()> {
+    /// Records `run_id` when the ledger does not hold it yet, and says whether
+    /// it did. An exclusive lock on the ledger file spans the read and the
+    /// append, so of two admissions of one run id, in this process or another,
+    /// only one records it.
+    fn claim(&self, run_id: &str) -> Result<bool> {
+        let ctx = || format!("ledger {}", self.path.display());
         let mut f = OpenOptions::new()
-            .create(true)
+            .read(true)
             .append(true)
+            .create(true)
             .open(&self.path)
-            .with_context(|| format!("open {}", self.path.display()))?;
+            .with_context(ctx)?;
+        f.lock().with_context(ctx)?;
+        let mut held = String::new();
+        f.read_to_string(&mut held).with_context(ctx)?;
+        if held.lines().any(|l| l == run_id) {
+            return Ok(false);
+        }
         writeln!(f, "{run_id}")
             .and_then(|()| f.sync_all())
-            .with_context(|| format!("write {}", self.path.display()))
+            .with_context(ctx)?;
+        Ok(true)
     }
 }
 
@@ -352,12 +360,12 @@ pub fn verify_signature(
         .stderr(Stdio::piped())
         .spawn()
         .context("start ssh-keygen -Y verify")?;
-    child
-        .stdin
-        .take()
-        .context("ssh-keygen stdin")?
-        .write_all(message)
-        .context("send the manifest to ssh-keygen")?;
+    // ssh-keygen reads the signature file before stdin and can exit first;
+    // the child is waited for whether or not the write succeeded.
+    let sent = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(message),
+        None => Err(std::io::Error::other("ssh-keygen has no stdin")),
+    };
     let out = child.wait_with_output().context("wait for ssh-keygen")?;
     if !out.status.success() {
         bail!(
@@ -365,7 +373,7 @@ pub fn verify_signature(
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(())
+    sent.context("send the manifest to ssh-keygen")
 }
 
 /// The verifier's admission of a run (design step 2): the signature over the
@@ -385,10 +393,9 @@ pub fn admit(
     if m.end <= now {
         bail!("run {} window has ended", m.run_id);
     }
-    if ledger.contains(&m.run_id)? {
+    if !ledger.claim(&m.run_id)? {
         bail!("run {} was already admitted", m.run_id);
     }
-    ledger.record(&m.run_id)?;
     Ok(m)
 }
 
@@ -531,6 +538,42 @@ mod tests {
         }])
         .is_err());
         assert!(window_secs(&[]).is_err());
+        // A hold that overflows or is negative is refused, never wrapped.
+        for h in [
+            Hold::UntilNextRun {
+                interval_secs: i64::MAX,
+            },
+            Hold::UntilNextRun { interval_secs: 0 },
+            Hold::UntilNextRun { interval_secs: -1 },
+            Hold::Fixed { secs: i64::MAX },
+            Hold::Fixed { secs: -301 },
+        ] {
+            assert!(window_secs(&[h]).is_err(), "{h:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_id_is_claimed_once_across_ledgers_on_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs");
+        let n = 16;
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let claimed: usize = (0..n)
+            .map(|_| {
+                let (path, gate) = (path.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    let ledger = RunLedger::new(path);
+                    gate.wait();
+                    ledger.claim("run-x").unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| usize::from(t.join().unwrap()))
+            .sum();
+        assert_eq!(claimed, 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run-x\n");
+        assert!(RunLedger::new(&path).claim("run-y").unwrap());
     }
 
     #[test]

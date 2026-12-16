@@ -95,6 +95,32 @@ fn admits_a_signed_manifest_once() {
 }
 
 #[test]
+fn two_concurrent_admissions_of_one_manifest_admit_it_once() {
+    let k = Keys::new(STARTER, NAMESPACE);
+    let bytes = manifest("run-race", STARTER, NOW + 600);
+    let sig = k.sign(&bytes, NAMESPACE);
+    let allowed = k.allowed();
+    let gate = std::sync::Barrier::new(2);
+    // Each admission has its own ledger value on the same file, as two
+    // verifier processes would.
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let ledger = k.ledger();
+                    gate.wait();
+                    admit(&bytes, &sig, &allowed, &ledger, NOW)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    let e = format!("{:#}", results.into_iter().find_map(Result::err).unwrap());
+    assert!(e.contains("already admitted"), "{e}");
+}
+
+#[test]
 fn refuses_bytes_changed_after_signing() {
     let k = Keys::new(STARTER, NAMESPACE);
     let bytes = manifest("run-b", STARTER, NOW + 600);
