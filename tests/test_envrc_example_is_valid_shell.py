@@ -23,18 +23,19 @@ ASSIGNMENT = re.compile(r'export [A-Za-z_][A-Za-z0-9_]*=""(  # SECRET)?')
 
 def render_for(files):
     """Render .envrc.example for a scratch repository holding `files`."""
-    d = pathlib.Path(tempfile.mkdtemp())
-    subprocess.run(["git", "init", "-q", str(d)], check=True)
-    for rel, text in files.items():
-        (d / rel).parent.mkdir(parents=True, exist_ok=True)
-        (d / rel).write_text(text)
-    subprocess.run(["git", "-C", str(d), "add", "-A"], check=True)
-    old = gen.REPO
-    gen.REPO = str(d)
-    try:
-        return gen.render(gen.scan())
-    finally:
-        gen.REPO = old
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        for rel, text in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(text)
+        subprocess.run(["git", "-C", str(d), "add", "-A"], check=True)
+        old = gen.REPO
+        gen.REPO = str(d)
+        try:
+            return gen.render(gen.scan())
+        finally:
+            gen.REPO = old
 
 
 class ValidShell(unittest.TestCase):
@@ -60,7 +61,9 @@ class ValidShell(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_sourcing_the_file_creates_and_reads_no_file(self):
-        d = pathlib.Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = pathlib.Path(tmp.name)
         example = d / "envrc.example"
         example.write_text(self.body)
         r = subprocess.run(["bash", "-c", 'set -e; . ./envrc.example; echo "[$DEMO_SETTING]"'],
