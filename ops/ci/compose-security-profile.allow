@@ -47,7 +47,6 @@ ops/ansible/roles/onboard-runner/templates/docker-compose.yml.j2
 ops/ansible/roles/ory/templates/docker-compose.ory-mtls.yml.j2
 ops/ansible/roles/otel-collector/templates/docker-compose.yml.j2
 ops/ansible/roles/peer-health/templates/docker-compose.yml.j2
-ops/ansible/roles/presence-health/templates/docker-compose.yml.j2
 ops/ansible/roles/relay-health/templates/docker-compose.relay-health-mtls.yml.j2
 ops/ansible/roles/relay-health/templates/docker-compose.relay-health-o2p-mtls.yml.j2
 ops/ansible/roles/smtp-sink/templates/docker-compose.yml.j2

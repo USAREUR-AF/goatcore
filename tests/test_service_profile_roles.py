@@ -1,79 +1,106 @@
 #!/usr/bin/env python3
-"""Each role that carries a container service profile, rendered from its own compose
-template through the profile filters (ops/ansible/filter_plugins/container_service_profile.py).
+"""Each role that carries a container service profile, its own compose template
+rendered by ansible-playbook through the profile filters
+(ops/ansible/filter_plugins/container_service_profile.py), with the role's defaults.
 
 With the role's switch off the file is byte-identical to the template rendered with
 its profile blocks removed; with it on, every service carries every setting of
-docs/design/container-service-profiles.md and its process limit.
+docs/design/container-service-profiles.md and its process limit. Skips without
+ansible-playbook, unless GOAT_TEST_REQUIRE_ANSIBLE=1.
 
     python3 -m pytest -q tests/test_service_profile_roles.py
 """
 
-import importlib.util
+import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
-import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ROOT / "ops" / "ansible" / "roles"
-FILTERS = ROOT / "ops" / "ansible" / "filter_plugins" / "container_service_profile.py"
+FILTERS = ROOT / "ops" / "ansible" / "filter_plugins"
 
 # role -> (compose template, vars the template needs beyond the role's defaults)
 CONVERTED = {
     "time-health": ("docker-compose.yml.j2", {
-        "ansible_managed": "managed",
         "site_id": "test",
         "time_health_image": "registry.example/time-health@sha256:" + "1" * 64,
     }),
+    "presence-health": ("docker-compose.yml.j2", {
+        "site_id": "test",
+        "presence_health_image": "registry.example/presence-health@sha256:" + "1" * 64,
+    }),
 }
 
-
-def _filters():
-    spec = importlib.util.spec_from_file_location("container_service_profile", FILTERS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.FilterModule().filters()
-
-
-def _defaults(role):
-    return yaml.safe_load((ROLES / role / "defaults" / "main.yml").read_text()) or {}
-
-
-def _render(text, values):
-    env = jinja2.Environment(trim_blocks=True, undefined=jinja2.StrictUndefined)
-    env.filters.update(_filters())
-    env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
-    # Role defaults refer to other variables; resolve them as Ansible would.
-    resolved = dict(values)
-    for _ in range(5):
-        resolved = {k: env.from_string(v).render(resolved) if isinstance(v, str) else v
-                    for k, v in resolved.items()}
-    return env.from_string(text).render(resolved)
+PLAY = """\
+- hosts: localhost
+  gather_facts: false
+  vars_files: ["{defaults}"]
+  tasks:
+    - ansible.builtin.template: {{src: "{template}", dest: "{out}/off.yml", mode: "0644"}}
+      vars: {{{switch}: false}}
+    - ansible.builtin.template: {{src: "{baseline}", dest: "{out}/baseline.yml", mode: "0644"}}
+      vars: {{{switch}: false}}
+    - ansible.builtin.template: {{src: "{template}", dest: "{out}/on.yml", mode: "0644"}}
+      vars: {{{switch}: true}}
+"""
 
 
-def _without_profile(text, switch):
-    block = re.compile(r"\{% if " + re.escape(switch) + r" \| bool %\}\n.*?\{% endif %\}\n", re.S)
-    return block.sub("", text)
+def require_ansible(case):
+    if shutil.which("ansible-playbook"):
+        return
+    if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+        case.fail("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is not on PATH")
+    case.skipTest("ansible-playbook is required")
+
+
+def profile_blocks(switch):
+    return re.compile(r"\{% if " + re.escape(switch) + r" \| bool %\}\n.*?\{% endif %\}\n", re.S)
 
 
 class ServiceProfileRoles(unittest.TestCase):
+    def setUp(self):
+        require_ansible(self)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def render(self, role, template, extra):
+        switch = role.replace("-", "_") + "_service_profile"
+        out = self.tmp / role
+        out.mkdir()
+        src = ROLES / role / "templates" / template
+        baseline = out / "baseline.yml.j2"
+        baseline.write_text(profile_blocks(switch).sub("", src.read_text()))
+        play = out / "render.yml"
+        play.write_text(PLAY.format(defaults=ROLES / role / "defaults" / "main.yml",
+                                    template=src, baseline=baseline, out=out, switch=switch))
+        (out / "extra.json").write_text(json.dumps({"ansible_managed": "managed", **extra}))
+        env = dict(os.environ, ANSIBLE_FILTER_PLUGINS=str(FILTERS), ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_LOCAL_TEMP=str(self.tmp / "ansible-tmp"))
+        env.pop("ANSIBLE_CONFIG", None)
+        run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(play),
+                              "-e", f"@{out / 'extra.json'}"],
+                             env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
+        return switch, out
+
     def test_each_converted_role(self):
         for role, (template, extra) in CONVERTED.items():
             with self.subTest(role=role):
-                prefix = role.replace("-", "_")
-                switch = f"{prefix}_service_profile"
-                text = (ROLES / role / "templates" / template).read_text()
-                values = {**_defaults(role), **extra}
-                self.assertIs(values[switch], False, f"{switch} must default to false")
-                pids = values[f"{switch}_pids_limit"]
+                switch, out = self.render(role, template, extra)
+                defaults = yaml.safe_load((ROLES / role / "defaults" / "main.yml").read_text())
+                self.assertIs(defaults[switch], False, f"{switch} must default to false")
+                pids = defaults[f"{switch}_pids_limit"]
 
-                off = _render(text, {**values, switch: False})
-                self.assertEqual(off, _render(_without_profile(text, switch), values))
+                self.assertEqual((out / "off.yml").read_text(), (out / "baseline.yml").read_text())
 
-                on = yaml.safe_load(_render(text, {**values, switch: True}))
+                on = yaml.safe_load((out / "on.yml").read_text())
                 self.assertEqual(sorted(on["services"]), sorted(pids), "one pids entry per service")
                 for name, service in on["services"].items():
                     self.assertEqual(service["cap_drop"], ["ALL"], name)
