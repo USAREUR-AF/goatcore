@@ -142,13 +142,52 @@ def resolve(value, rvars, where, depth=0):
     return names
 
 
+LIST_TERM = re.compile(r"^\(\s*L\s+if\s+.+\s+else\s+L\s*\)$", re.S)
+
+
+def top_level_parts(expr):
+    """expr split at each `+` outside parentheses, or None when the parentheses do not pair."""
+    parts, depth, cur = [], 0, ""
+    for c in expr:
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        if c == "+" and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+    if depth != 0:
+        return None
+    return parts + [cur.strip()]
+
+
+def closes_at_end(part):
+    """True when part's first `(` is closed by its last character."""
+    depth = 0
+    for i, c in enumerate(part):
+        depth += c == "("
+        depth -= c == ")"
+        if depth == 0:
+            return i == len(part) - 1
+    return False
+
+
 def list_literal_names(s):
-    """The names in an expression built only of quoted list literals, else None."""
+    """The names in an expression built only of quoted list literals, else None.
+
+    The expression, its list literals taken as L, is terms joined by `+`, each term
+    L or `(L if <condition> else L)`. Anything else, such as `x | default([])` or
+    `extra + []`, is not read here, and so fails the check."""
     m = LIST_EXPR.match(s)
     if not m or "[" not in m.group(1):
         return None
+    expr = m.group(1)
     names = []
-    for lit in LIST_LIT.findall(m.group(1)):
+    for lit in LIST_LIT.findall(expr):
         if QUOTED.sub("", lit).replace(",", "").strip():
             return None  # a list holding something other than quoted names
         for a, b in QUOTED.findall(lit):
@@ -156,6 +195,15 @@ def list_literal_names(s):
             if not VALID.match(n):
                 return None
             names.append(n)
+    shape = QUOTED.sub("Q", LIST_LIT.sub(" L ", expr))
+    parts = top_level_parts(shape)
+    if not parts:
+        return None
+    for part in parts:
+        if part == "L":
+            continue
+        if not (part.startswith("(") and closes_at_end(part) and LIST_TERM.match(part)):
+            return None
     return names
 
 
@@ -190,7 +238,7 @@ def task_packages(task, rvars, where):
 def collect(root):
     by_role, errors = {}, []
     roles = root / ROLES
-    for role_dir in sorted(p for p in roles.iterdir() if p.is_dir()):
+    for role_dir in sorted(p for p in roles.iterdir() if p.is_dir()) if roles.is_dir() else []:
         tdir = role_dir / "tasks"
         if not tdir.is_dir():
             continue
@@ -351,6 +399,18 @@ def _self_test():
     mixed = tree({"ops/ansible/m.yml": "- name: m\n  apt: {name: \"{{ [x] + ['a'] }}\"}\n"})
     _, errors = collect(mixed)
     assert len(errors) == 1, errors  # a list holding a variable is not read as names
+    cases += 1
+    # A literal inside any other expression is not the whole list: each one fails.
+    for expr in ("x | default([])", "extra + []", "['a'] + extra", "(['a'] if c else extra)",
+                 "['a'] | union(more)", "(['a'] if c else []) | list", "['a'] if c else []"):
+        t = tree({"ops/ansible/n.yml": "- name: n\n  apt: {name: \"{{ " + expr + " }}\"}\n"})
+        _, errors = collect(t)
+        assert len(errors) == 1, (expr, errors)
+    cases += 1
+    for expr, want in (("['a', 'b']", ["a", "b"]),
+                       ("['a'] + (['b'] if (x | default('y')) == 'y' else [])", ["a", "b"]),
+                       ("(['a'] if c else ['b']) + ['c']", ["a", "b", "c"])):
+        assert list_literal_names("{{ " + expr + " }}") == want, expr
     cases += 1
     return cases
 

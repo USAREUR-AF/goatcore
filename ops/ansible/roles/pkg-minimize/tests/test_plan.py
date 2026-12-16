@@ -71,8 +71,10 @@ def test_refuses_when_apt_cannot_plan():
 
 def test_hash_follows_the_decision_only():
     a = plan_mod.plan(SPEC, pkgs("tmux"), set(), sim(["Purg tmux [3]"]))
-    b = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), set(), sim(["Purg tmux [3]"]))
-    assert a["sha256"] == b["sha256"]  # an unrelated package does not change the decision
+    b = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), {"vim-tiny"}, sim(["Purg tmux [3]"]))
+    assert a["sha256"] == b["sha256"]  # an unrelated manual package does not change the decision
+    auto = plan_mod.plan(SPEC, pkgs("tmux", "vim-tiny"), set(), sim(["Purg tmux [3]"]))
+    assert auto["sha256"] != a["sha256"]  # an auto-installed one is marked manual: a new decision
     newer = pkgs("tmux")
     newer["tmux"]["version"] = "1.1"
     c = plan_mod.plan(SPEC, newer, set(), sim(["Purg tmux [3]"]))
