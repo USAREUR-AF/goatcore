@@ -108,6 +108,13 @@ class ReleaseFiles(unittest.TestCase):
         page = run('gh release create "$TAG" --verify-tag --latest=false --title "goat ${TAG#goatcore/v}" --notes-file "$RUNNER_TEMP/notes.md"')
         self.assertEqual(check({"s.yml": workflow(page)}), [])
 
+    def test_a_quoted_option_value_is_one_word(self):
+        for line in ('gh release create "$TAG" --title="Release notes" --notes-file notes.md',
+                     "gh release create \"$TAG\" --title='Release notes for '\"$TAG\""):
+            self.assertEqual(check({"q.yml": workflow(run(line))}), [], line)
+        files = run('gh release create "$TAG" --title="Release notes" dist/tool')
+        self.assertTrue(has(check({"q.yml": workflow(files)}), "without an actions/attest-build-provenance step"))
+
     def test_gh_release_create_with_files_and_upload_are_assets(self):
         create = run('gh release create "$TAG" --title "t" \\\n  dist/tool SHA256SUMS')
         self.assertTrue(has(check({"c.yml": workflow(create)}), "without an actions/attest-build-provenance step"))
@@ -211,6 +218,39 @@ class PublishOrder(unittest.TestCase):
     def test_a_release_that_runs_without_its_attest_job_is_refused(self):
         got = check({"r.yml": staged(release_if="${{ always() }}")})
         self.assertTrue(has(got, "no reproduce job", "no unconditional provenance attestation"), got)
+
+    def test_a_release_that_also_runs_on_a_failed_attest_job_is_refused(self):
+        for cond in ("${{ !cancelled() && (needs.attest.result == 'success' || needs.attest.result == 'failure') }}",
+                     "${{ always() && needs.attest.result == 'success' || github.event_name == 'push' }}"):
+            got = check({"r.yml": staged(release_if=cond)})
+            self.assertTrue(has(got, "no reproduce job", "no unconditional provenance attestation"), (cond, got))
+        self.assertEqual(check({"r.yml": staged(release_if="${{ !cancelled() && (needs.attest.result == 'success') }}")}), [])
+
+    def test_a_verify_that_cannot_fail_its_step_counts_as_none(self):
+        last = '--predicate-type %s' % mod.SPDX
+        for v in (VERIFY.replace(last, last + " || true"),
+                  VERIFY.replace("      - run: |\n", "      - run: |\n          set +e\n"),
+                  VERIFY.replace("      - run: |\n", "      - run: |\n          set +o errexit\n"),
+                  VERIFY.replace("          gh attestation verify dist/tool --bundle s.jsonl",
+                                 "          if gh attestation verify dist/tool --bundle s.jsonl").replace(last, last + "; then :; fi")):
+            self.assertNotEqual(v, VERIFY)
+            got = check({"r.yml": staged(verify=v)})
+            self.assertTrue(has(got, "no gh attestation verify of its provenance",
+                                "no gh attestation verify of its sbom"), (v, got))
+
+    def test_the_sbom_predicate_counts_only_as_an_argument(self):
+        prov = VERIFY.split("    gh attestation verify dist/tool --bundle s.jsonl")[0]
+        commented = prov + "\n          # SBOM predicate: --predicate-type %s" % mod.SPDX
+        got = check({"r.yml": staged(verify=commented)})
+        self.assertTrue(has(got, "no gh attestation verify of its sbom"), got)
+        wrapped = run(f"""
+            verify() {{
+              gh attestation verify dist/tool --bundle "$1" --repo "$GITHUB_REPOSITORY" \\
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/r.yml" --source-ref "$GITHUB_REF" "${{@:2}}"
+            }}
+            verify p.jsonl
+            verify s.jsonl --predicate-type {mod.SPDX}""")
+        self.assertEqual(check({"r.yml": staged(verify=wrapped)}), [])
 
     def test_every_reproduce_exemption_names_a_row_still_designed(self):
         doc = (ROOT / "docs/design/reproducible-builds-checked.md").read_text()

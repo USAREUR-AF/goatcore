@@ -119,7 +119,8 @@ def gh_release_files(line):
     m = re.search(r"\bgh\s+release\s+create\b(.*)", line)
     if not m:
         return False
-    words = re.findall(r"\"[^\"]*\"|'[^']*'|\S+", m.group(1))
+    # A word is a run of quoted and unquoted parts, so --title="Release notes" is one.
+    words = re.findall(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+", m.group(1))
     positional, skip = [], False
     for w in words:
         if w in ("|", "||", "&&", ";", ">", ">>") or w.startswith("#"):
@@ -397,11 +398,16 @@ def needs_of(job):
 def requires(job, dep):
     """True when `job` runs only if `dep` succeeded: GitHub's default for a need,
     unless the job's if: overrides it (always(), !cancelled(), failure()) without
-    naming needs.<dep>.result == 'success'."""
+    holding it to needs.<dep>.result == 'success' as a top-level && term, with no
+    top-level || (so `... && (needs.d.result == 'success' || ...)` does not)."""
     cond = str((job or {}).get("if", ""))
     if not re.search(r"always\(\)|cancelled\(\)|failure\(\)", cond):
         return True
-    return bool(re.search(r"needs\.%s\.result\s*==\s*'success'" % re.escape(dep), cond))
+    s = normalised(cond)
+    if "${{" in s or top_level_or(s):
+        return False
+    want = re.compile(r"needs\.%s\.result\s*==\s*'success'" % re.escape(dep))
+    return any(want.fullmatch(t) for t in and_terms(s))
 
 
 def required_ancestors(jobs, name):
@@ -439,17 +445,39 @@ def why_conditional(step, job):
     return None
 
 
+VERIFY = re.compile(r"\bgh\s+attestation\s+verify\b")
+SPDX_PREDICATE = re.compile(r"--predicate-type(?:\s+|=)[\"']?" + re.escape(SPDX) + r"[\"']?(?:\s|$)")
+
+
+def verify_fails_its_step(run, call):
+    """True when a failed gh attestation verify on this line fails the step: the
+    script does not turn errexit off, and the call is not caught by ||, an if,
+    a while or a leading !."""
+    if re.search(r"^\s*set\s+(\+[a-z]*e|\+o\s+errexit)", run, re.M):
+        return False
+    before = call[:VERIFY.search(call).start()]
+    if re.search(r"(^|[;&|(]\s*)(if|while|until|!)\s+$", before) or "||" in call:
+        return False
+    return True
+
+
 def verify_kinds(step):
     """For a step running gh attestation verify with --signer-workflow and
-    --source-ref on every call: which predicates it checks ('provenance', 'sbom')."""
+    --source-ref on every call, each call able to fail the step: which predicates
+    it checks. 'provenance' for a call with no SPDX --predicate-type; 'sbom' when
+    the SPDX predicate is given as a --predicate-type argument on a line that is
+    not a comment, on the call or to a shell function wrapping it."""
     run = str(step.get("run", ""))
-    calls = [l for l in joined_lines(run) if re.search(r"\bgh\s+attestation\s+verify\b", l)]
+    calls = [l.split(" #", 1)[0] for l in joined_lines(run) if VERIFY.search(l) and not l.lstrip().startswith("#")]
     if not calls or not all("--signer-workflow" in c and "--source-ref" in c for c in calls):
         return set()
+    if not all(verify_fails_its_step(run, c) for c in calls):
+        return set()
     kinds = set()
-    if any(SPDX not in c for c in calls):
+    if any(not SPDX_PREDICATE.search(c) for c in calls):
         kinds.add("provenance")
-    if SPDX in run:
+    code = [l.split(" #", 1)[0] for l in joined_lines(run) if not l.lstrip().startswith("#")]
+    if any(SPDX_PREDICATE.search(l) for l in code):
         kinds.add("sbom")
     return kinds
 
