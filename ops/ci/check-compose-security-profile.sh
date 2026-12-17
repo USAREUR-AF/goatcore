@@ -63,8 +63,19 @@ NOT_COMPOSE = {
 
 FLOW = []  # line numbers of a services key written in flow style, which this check does not read
 
+STRAY = []  # line numbers under services holding text that is neither a service key nor in one
+
+TAG = re.compile(r'\{%.*?%\}|\{#.*?#\}', re.S)
+PROFILE_CALL = re.compile(r'^\s*\{\{\s*[\'"][^\'"]+[\'"]\s*\|\s*container_service_profile(_pids)?\b.*\}\}\s*$')
+
+def without_tags(lines):
+    """Each line with its Jinja statements and comments removed; a tag spanning lines blanks them."""
+    text = TAG.sub(lambda m: '\n' * m.group(0).count('\n'), '\n'.join(lines))
+    return text.split('\n')
+
 def services(lines):
     """(name, first line number, body lines) for each key under services:."""
+    bare = without_tags(lines)
     for n, line in enumerate(lines):
         if re.match(r'^\s*\{[{%#]', line):
             continue  # a Jinja line
@@ -98,6 +109,16 @@ def services(lines):
                         out.append([k.group(2).strip().strip('"\''), j + 1, []])
                         j += 1
                         continue
+                else:
+                    # Text at a service's indent that is not a key (after a Jinja tag on its
+                    # line, or an expression) can render a service this check never reads.
+                    text = uncomment(bare[j])
+                    ind = len(text) - len(text.lstrip())
+                    after_tag = re.match(r'^\s*\{[%#]', lines[j]) is not None
+                    if text.strip() and not PROFILE_CALL.match(text) and (
+                            (child is None and ind > base) or ind == child
+                            or (after_tag and child is not None and ind <= child)):
+                        STRAY.append(j + 1)
                 if out and child is not None:
                     out[-1][2].append(lines[j])
                 j += 1
@@ -256,7 +277,13 @@ for rel in files:
     # Some .yml files are rendered by a play too; Jinja in a file makes it a template.
     jinja = rel.endswith('.j2') or '{%' in content or '{{' in content
     FLOW.clear()
+    STRAY.clear()
     found = services(lines)
+    for n in STRAY:
+        # Refused in a listed file too: a service the check cannot see would pass with the file.
+        files_bad.add(rel)
+        fails.append(f'{rel}:{n}: text under services that is not a service key; write each '
+                     'service as a key on its own line, with any Jinja tag on a line of its own')
     for n in FLOW:
         # Refused in a listed file too: the check would read no service there.
         files_bad.add(rel)
@@ -461,7 +488,7 @@ EOF
   printf 'services:\n  d:\n    image: x\n    pids_limit: 100\n' >"$t/ops/compose/x/compose.pids.yml"
   echo "ops/compose/x/compose.pids.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
   expect 1 "a listed file with a service-level pids_limit passed" || return 1
-  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a file with no service it can read, a nested pids entry and a stale list line fail; comments are allowed and never count)"
+  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a file with no service it can read, text under services that is not a service, a nested pids entry and a stale list line fail; comments are allowed and never count)"
 )
 
 if [ "${1:-}" = "--self-test" ]; then
