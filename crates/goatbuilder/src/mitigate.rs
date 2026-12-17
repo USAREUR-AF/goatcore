@@ -1329,6 +1329,49 @@ mod tests {
     }
 
     #[test]
+    fn a_write_that_fails_part_way_leaves_the_old_record_whole() {
+        // A pins text of its own length: repo() names its directory by it.
+        let dir = repo("components: {}\n# a write that fails part way\n");
+        let path = dir.join(RECORDS).join("zenoh-router-20261216T100000Z.yaml");
+        let old = Record {
+            schema: "goat-mitigation/v1".into(),
+            component: "zenoh-router".into(),
+            switch: "firewall-close".into(),
+            target: "7447/tcp".into(),
+            reason: "CVE-2026-0001".into(),
+            ack: "ada".into(),
+            thrown_at: "2026-12-16T10:00:00Z".into(),
+            state: "partial".into(),
+            ..Default::default()
+        };
+        write_record(&path, &old).unwrap();
+        let mut new = old.clone();
+        new.state = "thrown".into();
+        // The process stops half way through the new text: half of it is written, then
+        // the write fails.
+        let e = write_record_with(&path, &new, |f, bytes| {
+            std::io::Write::write_all(f, &bytes[..bytes.len() / 2])?;
+            Err(std::io::Error::other("stopped mid-write"))
+        })
+        .unwrap_err();
+        assert!(e.to_string().contains("stopped mid-write"), "{e}");
+        let (p, back) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        assert_eq!(p, path);
+        assert_eq!(back, old);
+        let left: Vec<_> = std::fs::read_dir(dir.join(RECORDS))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from(
+                "zenoh-router-20261216T100000Z.yaml"
+            )]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_lift_no_goatnet_confirms_is_not_thrown() {
         let nets = vec!["zagros".to_string(), "zagros_b".to_string()];
         let mut rec = Record::default();

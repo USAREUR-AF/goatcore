@@ -266,12 +266,14 @@ def test_a_lift_keeps_a_route_a_later_deploy_wrote(env):
 GOAT_DOCS_CURL = """#!/bin/sh
 case " $* " in *" --max-time "*) ;; *) echo "curl without --max-time" >&2; exit 99;; esac
 printf '%s' "$GOAT_DOCS_TEST_CODE"
+exit "${GOAT_DOCS_TEST_EXIT:-0}"
 """
 
 
-def goat_docs_verify(tmp_path, route_present, code):
+def goat_docs_verify(tmp_path, route_present, code, curl_exit=0):
     """Run the goat-docs stanza's verify from ops/pins/fleet-pins.yaml on this machine,
-    with a stand-in curl that answers `code`; its exit is what goatbuilder reads."""
+    with a stand-in curl that prints `code` and exits `curl_exit`; the verify's exit is
+    what goatbuilder reads."""
     pins = yaml.safe_load((REPO / "ops" / "pins" / "fleet-pins.yaml").read_text())
     verify = pins["components"]["goat-docs"]["mitigation"]["verify"]
     dynamic = tmp_path / "dynamic"
@@ -294,16 +296,20 @@ def goat_docs_verify(tmp_path, route_present, code):
         p = bindir / name
         p.write_text(body)
         p.chmod(0o755)
-    e = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GOAT_DOCS_TEST_CODE=code)
+    e = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GOAT_DOCS_TEST_CODE=code,
+             GOAT_DOCS_TEST_EXIT=str(curl_exit))
     return subprocess.run(["sh", "-c", verify], capture_output=True, text=True, env=e, timeout=60)
 
 
-@pytest.mark.parametrize("route_present, code, exit", [
-    (False, "404", 0),   # thrown: the route is gone and Traefik answers 404
-    (True, "404", 1),    # lifted: the route is back
-    (False, "503", 2),   # no answer either way: neither thrown nor lifted
-    (False, "000", 2),   # curl timed out or could not connect
+@pytest.mark.parametrize("route_present, code, curl_exit, exit", [
+    (False, "404", 0, 0),    # thrown: the route is gone and Traefik answers 404
+    (True, "404", 0, 1),     # lifted: the route is back
+    (False, "503", 0, 2),    # no answer either way: neither thrown nor lifted
+    (False, "000", 28, 2),   # curl timed out or could not connect
+    (False, "404", 28, 2),   # 404 headers came, then the body timed out
 ])
-def test_goat_docs_verify_answers_thrown_lifted_or_no_answer(tmp_path, route_present, code, exit):
-    r = goat_docs_verify(tmp_path, route_present, code)
+def test_goat_docs_verify_answers_thrown_lifted_or_no_answer(
+    tmp_path, route_present, code, curl_exit, exit
+):
+    r = goat_docs_verify(tmp_path, route_present, code, curl_exit)
     assert r.returncode == exit, r.stdout + r.stderr
