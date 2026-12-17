@@ -58,7 +58,9 @@
 # recorded the restart it owes on its host. This play restarts every owed stack in
 # one task, on the edge and core hosts at once, so a CA stage stops the flow once
 # rather than twice. A mark is removed only after its stack restarted, so a failed
-# run leaves the restart to the next. Then each edge's check that it dialled our core
+# run leaves the restart to the next. An edge and a core that are the same machine share
+# one directory of marks and run this task at the same moment: the lock lets the first
+# restart the stacks and the second find nothing owed. Then each edge's check that it dialled our core
 # runs on the restarted container (the edge play skips it when it defers). Off, this play reads our core alone and
 # restarts only what an earlier run left owed there.
 - name: Restart together what the edge and the republisher owe
@@ -74,6 +76,7 @@
           set -u
           failed=0
           [ -d "$OWED" ] || exit 0
+          exec 9>"$OWED/.lock" && flock 9 || exit 1
           for mark in "$OWED"/*; do
             [ -f "$mark" ] || continue
             case "$mark" in *.tmp) continue ;; esac
