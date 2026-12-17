@@ -11,3 +11,6 @@ utc,commit,trigger,runner,cpu_model,transport,flows,metric,value,unit,tls_mode,b
 2026-12-17T08:01:51Z,5d6925e2334a52e6f699b58a91758a55ad381bbd,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,1,throughput,239.9,Mbit/s,kernel,,,baseline 2/10
 2026-12-17T08:01:51Z,5d6925e2334a52e6f699b58a91758a55ad381bbd,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,8,throughput,508.4,Mbit/s,kernel,,,baseline 2/10
 2026-12-17T08:01:51Z,5d6925e2334a52e6f699b58a91758a55ad381bbd,push,ubuntu-24.04,AMD EPYC 7763 64-Core Processor,ws-tls,8,peak_rss,12252.0,KiB,kernel,,,baseline 2/10
+2026-12-17T15:34:13Z,5fc30b0d0dad455e2141319d56191e4f960c7c20,push,ubuntu-24.04,AMD EPYC 9V45 96-Core Processor,ws-tls,1,throughput,331.9,Mbit/s,kernel,,,baseline 0/10
+2026-12-17T15:34:13Z,5fc30b0d0dad455e2141319d56191e4f960c7c20,push,ubuntu-24.04,AMD EPYC 9V45 96-Core Processor,ws-tls,8,throughput,796.5,Mbit/s,kernel,,,baseline 0/10
+2026-12-17T15:34:13Z,5fc30b0d0dad455e2141319d56191e4f960c7c20,push,ubuntu-24.04,AMD EPYC 9V45 96-Core Processor,ws-tls,8,peak_rss,13892.0,KiB,kernel,,,baseline 0/10
