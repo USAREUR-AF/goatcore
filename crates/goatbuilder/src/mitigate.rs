@@ -1671,7 +1671,8 @@ mod tests {
             &dir.join("ops/scripts/with-aws"),
             // The play logs its words to plays.log and copies the record as it stands
             // while the play runs to during-play.yaml (once a run has named the play's group there,
-            // or after five seconds). verify answers for the hosts in
+            // or after five seconds). While reads-terminal is there it then reads stdin and
+            // the terminal, as a passphrase prompt does. verify answers for the hosts in
             // verify-hosts (core-a without it); ansible-inventory prints inventory.json,
             // or alpha_hosts and bravo_hosts of core-a, and fails while no-inventory is there.
             &format!(
@@ -1686,6 +1687,11 @@ case "$1" in
       sleep 0.1; i=$((i+1))
     done
     cp ../../ops/release/mitigations/*.yaml ../../during-play.yaml 2>/dev/null
+    if [ -e ../../reads-terminal ]; then
+      read -r x
+      (read -r x </dev/tty) 2>/dev/null
+      echo ended >> ../../terminal.log
+    fi
     echo 'PLAY RECAP'; echo 'core-a : ok=2 changed=1 unreachable=0 failed=0' ;;
   ansible)
     for h in $(cat ../../verify-hosts 2>/dev/null || echo core-a); do
@@ -2022,6 +2028,66 @@ esac
         assert!(
             !std::fs::read_to_string(p).unwrap().contains("play_pgid"),
             "cleared once the play has ended"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The run under a terminal, as an operator starts it: this test binary runs itself
+    /// again as the foreground process of a pty, and that run throws.
+    #[test]
+    fn a_play_that_reads_the_terminal_does_not_stop_the_run() {
+        const INNER: &str = "GB_TEST_MITIGATE_PTY_DIR";
+        if let Some(dir) = std::env::var_os(INNER) {
+            let dir = PathBuf::from(dir);
+            let r = run_with(&dir, &opts(false, None), &all_reachable).unwrap();
+            assert!(r.ok, "{:?}", r.checks);
+            std::fs::write(dir.join("run-ended"), "").unwrap();
+            return;
+        }
+        let dir = two_goatnets("terminal", 0);
+        std::fs::write(dir.join("reads-terminal"), "").unwrap();
+        let log = std::fs::File::create(dir.join("pty.log")).unwrap();
+        let mut run = crate::runner::Cmd::new("python3")
+            .args(["-c", "import pty, sys; pty.spawn(sys.argv[1:])"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mitigate::tests::a_play_that_reads_the_terminal_does_not_stop_the_run",
+                "--nocapture",
+            ])
+            .env(INNER, &dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while run.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let ended = run.try_wait().unwrap().is_some();
+        if !ended {
+            // The play is stopped on its read and the run waits for it: end both.
+            let (_, rec) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+            if let Some(pg) = rec.play_pgid {
+                let _ = crate::runner::Cmd::new("sh")
+                    .args(["-c", r#"kill -KILL "-$1""#, "sh", &pg.to_string()])
+                    .output();
+            }
+            let _ = run.kill();
+            let _ = run.wait();
+        }
+        let said = std::fs::read_to_string(dir.join("pty.log")).unwrap_or_default();
+        assert!(
+            ended,
+            "the run still waits for a play that reads the terminal: {said}"
+        );
+        assert!(dir.join("run-ended").exists(), "{said}");
+        let reads = std::fs::read_to_string(dir.join("terminal.log")).unwrap();
+        assert_eq!(
+            reads.lines().count(),
+            2,
+            "both plays ran to their end: {reads}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
