@@ -65,7 +65,7 @@ serde_json = "1"
 # Recipient-key provider: parse a member's P-256 public key from a cert PEM (SVID
 # leaf) or a raw public-key PEM. `pem` = PEM decode; must match the core's p256.
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
-x509-cert = { version = "0.2", features = ["pem"] }
+x509-cert = { version = "0.3", features = ["pem"] }
 # SVID validation: rustls-webpki does the vetted chain + signature + validity + EKU
 # path validation (handles intermediates, so it survives a future SPIRE
 # UpstreamAuthority); the `ring` backend is already in the tree via zenoh (no new
