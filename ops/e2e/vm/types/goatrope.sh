@@ -81,14 +81,15 @@ rope_sent() {
   vm_ssh "f=$ROPE_FILE; sudo test -e \"\$f\" || f=/var/lib/private/goatrope/send/feed-a.jsonl; sudo cat \"\$f\"; printf 'lines: %s\n' \"\$(sudo cat \"\$f\" | wc -l)\""
 }
 
-# The numbered feed, counted at feed-b's destination, and tap0's transmit counter before
-# and after it: what the machine forwards leaves by mgmt0, never by the tap port.
+# The numbered feed, counted at feed-b's destination, and both tap ports' transmit counters
+# before and after it: what the machine forwards leaves by mgmt0, never by a tap port.
+rope_tx() { vm_ssh 'cat /sys/class/net/tap0/statistics/tx_packets /sys/class/net/tap1/statistics/tx_packets | tr "\n" " "'; }
 rope_feed() {
   local a b
-  a="$(vm_ssh 'cat /sys/class/net/tap0/statistics/tx_packets')" || return 1
+  a="$(rope_tx)" || return 1
   "${ROPE_FEED[@]}" --count 500 || return 1
-  b="$(vm_ssh 'cat /sys/class/net/tap0/statistics/tx_packets')" || return 1
-  echo "frames sent by tap0 while it forwarded: before $a, after $b"
+  b="$(rope_tx)" || return 1
+  echo "frames sent by tap0, tap1 while it forwarded: before $a, after $b"
   [ "$a" = "$b" ] && echo "no frame sent"
 }
 

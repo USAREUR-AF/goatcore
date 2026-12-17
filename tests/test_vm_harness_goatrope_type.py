@@ -111,6 +111,27 @@ class GoatropeVmType(unittest.TestCase):
             self.assertIn("|GB-605", line)
             self.assertIn("|!Phase 1 ·", line)
         self.assertIn('|"payload_hex": "', p.stdout)
+        # What each step must say, so that a step losing its reason or its count fails here.
+        says = {m.group(1): m.group(2).split(" |") for m in re.finditer(r"^STEP (\S+) \d+ \|(.*)$", p.stdout, re.M)}
+        for name, text in {"refused-no-role": "its host_vars declare no goatrope_extra_toml",
+                           "refused-only-records": "a machine that only records is a network-tap",
+                           "refused-tap-table": "[tap] is rendered by goatrope's play",
+                           "refused-relay": "it declares [relay]",
+                           "refused-bad-toml": "it is not TOML",
+                           "sent-to-the-file": "lines: 3",
+                           "sent-to-the-network": "received 500 of them at the send's destination"}.items():
+            self.assertIn(text, says[name], name)
+        self.assertIn("no frame sent", says["sent-to-the-network"])
+
+    def test_the_network_send_fails_when_either_tap_port_sends_a_frame(self):
+        # The VM's counters, read once before the feed and once after it.
+        run = """vm_ssh() {{ local n=0; [ ! -e "$D/read" ] || n=1; : > "$D/read"
+  case "$1" in *tap0*) printf '%s ' $((11 + n * {0})) ;; esac; case "$1" in *tap1*) printf '%s ' $((7 + n * {1})) ;; esac; }}
+D="$(mktemp -d)"; trap 'rm -rf "$D"' EXIT; ROPE_FEED=(true); rope_feed"""
+        for moved, rc in (((0, 0), 0), ((1, 0), 1), ((0, 1), 1)):
+            p = source(then=run.format(*moved))
+            self.assertEqual(p.returncode, rc, (moved, p.stdout, p.stderr))
+            self.assertIn("before 11 7", p.stdout)
 
     def test_ci_runs_it(self):
         wf = (ROOT / ".github/workflows/vm-types.yml").read_text()

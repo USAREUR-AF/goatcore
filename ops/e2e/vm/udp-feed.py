@@ -9,7 +9,8 @@ QEMU's port BASE+10, reached from BASE+11), from 198.51.100.1 to 198.51.100.2 po
 payload carrying this run's id and its number. A machine that taps the link and runs
 decode-and-send forwards each payload to its destination; this script listens there, on
 127.0.0.1 port R (the VM reaches it as 10.0.2.2:R over its management interface), and
-counts the run's payloads that arrive. Exit 0 when the count is --expect (default: N)."""
+counts the run's payloads that arrive. Exit 0 when the count is --expect (default: N) and
+none of them arrived more than once."""
 import argparse
 import importlib.util
 import os
@@ -35,8 +36,15 @@ def seq_of(payload, run):
     return struct.unpack(">I", payload[16:20])[0]
 
 
+def bound(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", port))
+    return s
+
+
 def drain(sock, run, wait):
-    seen = set()
+    """The number of every payload of this run that arrives, in order, repeats included."""
+    seen = []
     end = time.time() + wait
     while True:
         sock.settimeout(max(0.0, end - time.time()) or 0.01)
@@ -48,10 +56,10 @@ def drain(sock, run, wait):
             continue
         s = seq_of(data, run)
         if s is not None:
-            seen.add(s)
+            seen.append(s)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("base", type=int)
     p.add_argument("--from", dest="src", required=True)
@@ -61,27 +69,27 @@ def main():
     p.add_argument("--expect", type=int)
     p.add_argument("--wait", type=float, default=5.0, help="seconds to wait for the last of them")
     p.add_argument("--gap", type=float, default=0.002)
-    a = p.parse_args()
+    a = p.parse_args(argv)
     tf = tap_farend()
     qsrc, msrc = tf.end_ports(a.base, a.src)
-    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sink = bound(a.sink)
     sink.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-    sink.bind(("127.0.0.1", a.sink))
-    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    tx.bind(("127.0.0.1", msrc))
+    tx = bound(msrc)
     run = os.urandom(8)
     print(f"run {run.hex()}: {a.count} UDP datagrams to 198.51.100.2:{a.port} from end {a.src}, "
           f"counted at the send's destination (127.0.0.1:{a.sink})", flush=True)
-    seen = set()
+    seen = []
     for seq in range(a.count):
         tx.sendto(tf.udp_frame(a.port, MAGIC + run + struct.pack(">I", seq)), ("127.0.0.1", qsrc))
         time.sleep(a.gap)
-        seen |= drain(sink, run, 0)
-    seen |= drain(sink, run, a.wait)
-    print(f"sent {a.count} from end {a.src}; received {len(seen)} of them at the send's destination")
+        seen += drain(sink, run, 0)
+    seen += drain(sink, run, a.wait)
+    distinct = len(set(seen))
+    print(f"sent {a.count} from end {a.src}; received {distinct} of them at the send's destination, "
+          f"in {len(seen)} arrivals")
     want = a.count if a.expect is None else a.expect
-    ok = len(seen) == want
-    print("as expected" if ok else f"expected {want}")
+    ok = distinct == want and len(seen) == distinct
+    print("as expected" if ok else f"expected {want}, each once")
     return 0 if ok else 1
 
 
