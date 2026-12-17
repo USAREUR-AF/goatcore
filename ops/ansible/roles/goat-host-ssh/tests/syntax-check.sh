@@ -57,6 +57,15 @@ marker() {
 
 drop=/etc/ssh/sshd_config.d/00-goat-host.conf
 receipt=/run/goat-host-ssh.reloaded
+pending=/etc/ssh/.goat-host-ssh.pending
+interrupt_install() {
+  local encoded
+  encoded=$(base64 < ../files/00-goat-host.conf | tr -d '\n')
+  inside python3 - install "$encoded" < ../files/verify.py | grep -Fx pending
+  inside stat -c '%u:%g:%a' "$pending" | grep -Fx 0:0:600
+  inside stat -c '%u:%g:%a' "$drop" | grep -Fx "0:0:$1"
+  inside cat "$drop" | diff -u ../files/00-goat-host.conf -
+}
 for release in 22.04 24.04 26.04; do
   base=$(awk -F'"' -v v="$release" 'index($2, "ubuntu:" v "@sha256:") == 1 {print $2}' ../../../../goatbuilder/bundle-ubuntu.yaml)
   [[ $base == ubuntu:*@sha256:* ]]
@@ -79,6 +88,10 @@ echo reload >> /run/reloads
 if [ -f /run/refuse ]; then rm /run/refuse; echo refused-reload >&2; exit 1; fi
 if [ -f /run/refuse-again ]; then rm /run/refuse-again; echo refused-rollback >&2; exit 1; fi
 kill -HUP "$(cat /run/sshd.pid)"
+if [ -f /run/edit-after-reload ]; then
+  rm /run/edit-after-reload
+  echo 'MaxAuthTries 4' > /etc/ssh/sshd_config.d/91-later.conf
+fi
 SH
 chmod +x /usr/local/bin/systemctl
 /usr/sbin/sshd
@@ -105,6 +118,7 @@ SETUP
   fi
   apply_role --check --diff
   inside test ! -e "$drop"
+  inside test ! -e "$pending"
   inside test ! -e "$receipt"
   inside test ! -e /run/reloads
 
@@ -117,10 +131,25 @@ SETUP
   inside grep -Fx 'AllowTcpForwarding no' "$drop"
   inside unlink "$drop"
 
+  inside ln -s /etc/ssh/sshd_config "$pending"
+  reject 'Unsafe SSH rollback record'
+  inside test -L "$pending"
+  inside unlink "$pending"
+
   # A conflicting setting before Include wins. Undo a first install.
   inside sed -i '1iX11Forwarding yes' /etc/ssh/sshd_config
   reject 'Expected x11forwarding no'
   inside test ! -e "$drop"
+  inside test ! -e /run/reloads
+  inside sed -i '1d' /etc/ssh/sshd_config
+
+  # Stop a first install after copying. A failed retry must undo that write.
+  interrupt_install 644
+  inside sed -i '1iX11Forwarding yes' /etc/ssh/sshd_config
+  reject 'Expected x11forwarding no'
+  inside test ! -e "$drop"
+  inside test ! -e "$pending"
+  inside test ! -e "$receipt"
   inside test ! -e /run/reloads
   inside sed -i '1d' /etc/ssh/sshd_config
 
@@ -134,8 +163,11 @@ SETUP
   inside test ! -e /run/reloads
   inside cp /run/original /etc/ssh/sshd_config
 
+  # A retry that finds the desired bytes still owns the original file.
+  interrupt_install 600
   inside touch /run/refuse
   reject 'refused-reload'
+  inside test ! -e "$pending"
   inside grep -Fx '# prior' "$drop"
   inside stat -c %a "$drop" | grep -Fx 600
   inside cat /run/reloads | wc -l | grep -Ex ' *2'
@@ -182,7 +214,8 @@ SETUP
   inside unlink "$drop"
   inside systemctl reload ssh.service
   marker allowed
-  inside install -m 600 /dev/stdin "$drop" < ../files/00-goat-host.conf
+  inside tee "$drop" < ../files/00-goat-host.conf >/dev/null
+  inside chmod 0600 "$drop"
   apply_role
   marker blocked
   inside cat /run/reloads | wc -l | grep -Ex ' *10'
@@ -200,6 +233,16 @@ SETUP
   marker blocked
   inside cat /run/reloads | wc -l | grep -Ex ' *13'
   apply_role | grep 'changed=0 .*failed=0'
+  # A write during reload must never advance the receipt to that later version.
+  inside cp "$receipt" /run/last-receipt
+  inside touch /etc/ssh/sshd_config /run/edit-after-reload
+  reject 'SSH configuration changed during reload'
+  inside cmp "$receipt" /run/last-receipt
+  apply_role
+  inside cat /run/reloads | wc -l | grep -Ex ' *15'
+  inside test ! -e "$pending"
+  apply_role | grep 'changed=0 .*failed=0'
+
   inside sed -i '1iPermitUserEnvironment yes' /etc/ssh/sshd_config
   reject 'Expected permituserenvironment no'
   inside cat "$drop" | diff -u ../files/00-goat-host.conf -

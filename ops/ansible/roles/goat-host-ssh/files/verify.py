@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Check what the installed OpenSSH server reads. Keep its full trace private."""
 
+import base64
 import hashlib
 import ipaddress
+import json
 import os
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 DROP_IN = "/etc/ssh/sshd_config.d/00-goat-host.conf"
+PENDING = Path("/etc/ssh/.goat-host-ssh.pending")
 RECEIPT = Path("/run/goat-host-ssh.reloaded")
 SETTINGS = ("x11forwarding", "permitemptypasswords", "permituserenvironment")
 
@@ -39,6 +43,95 @@ def preflight():
         if words and words[0].lower() not in SETTINGS:
             sys.exit(f"Unrelated SSH setting in {path}")
     return f"{mode:04o}"
+
+
+def snapshot():
+    mode = preflight()
+    return {
+        "mode": mode,
+        "text": None if mode == "absent" else Path(DROP_IN).read_bytes().decode(),
+    }
+
+
+def pending():
+    """Only trust state that root saved outside the included directory."""
+    try:
+        info = PENDING.lstat()
+    except FileNotFoundError:
+        return None
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid
+        or info.st_nlink != 1
+        or stat.S_IMODE(info.st_mode) != 0o600
+    ):
+        sys.exit("Unsafe SSH rollback record")
+    state = json.loads(PENDING.read_bytes())
+    prior = state["prior"]
+    if prior["mode"] not in ("absent", "0600", "0644") or (
+        (prior["mode"] == "absent") != (prior["text"] is None)
+    ):
+        sys.exit("Invalid SSH rollback record")
+    mode = "0600" if prior["mode"] == "0600" else "0644"
+    if state["target"]["mode"] != mode or not isinstance(state["target"]["text"], str):
+        sys.exit("Invalid SSH rollback target")
+    return state
+
+
+def write_fragment(fragment):
+    """Set ownership and permissions before exposing any new configuration."""
+    if fragment["mode"] == "absent":
+        Path(DROP_IN).unlink()
+        return
+    with tempfile.NamedTemporaryFile(dir=Path(DROP_IN).parent, delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            tmp.write(fragment["text"].encode())
+            tmp.flush()
+            os.fchown(tmp.fileno(), 0, 0)
+            os.fchmod(tmp.fileno(), int(fragment["mode"], 8))
+            os.fsync(tmp.fileno())
+            os.replace(path, DROP_IN)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def install(text):
+    current = snapshot()
+    state = pending()
+    if state is None:
+        if current["text"] == text:
+            return "unchanged"
+        mode = "0600" if current["mode"] == "0600" else "0644"
+        state = {"prior": current, "target": {"mode": mode, "text": text}}
+        # Publish a complete record without clobbering another open update.
+        with tempfile.NamedTemporaryFile(dir=PENDING.parent) as tmp:
+            tmp.write(json.dumps(state).encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.link(tmp.name, PENDING)
+    if state["target"]["text"] != text or current not in (
+        state["prior"],
+        state["target"],
+    ):
+        sys.exit(
+            "SSH drop-in changed during an interrupted update. Inspect it before retrying."
+        )
+    if current != state["target"]:
+        write_fragment(state["target"])
+    return "pending"
+
+
+def restore():
+    current = snapshot()
+    state = pending()
+    if state is None:
+        sys.exit("Missing SSH rollback record")
+    if current == state["target"]:
+        write_fragment(state["prior"])
+    elif current != state["prior"]:
+        sys.exit("SSH drop-in changed during apply. Inspect it before rollback.")
+    PENDING.unlink()
 
 
 def check(label, *args):
@@ -90,9 +183,8 @@ def config_version():
     return digest.hexdigest()
 
 
-def pending_reload():
+def pending_reload(version):
     """A previous run may have stopped between replacing the file and reloading."""
-    version = config_version()
     try:
         receipt = RECEIPT.lstat()
     except FileNotFoundError:
@@ -105,13 +197,24 @@ def pending_reload():
 if __name__ == "__main__":
     if sys.argv[1:] == ["preflight"]:
         prior = preflight()
-        subprocess.run(["/usr/sbin/sshd", "-t"], check=True)
+        # An interrupted install must reach the rollback block even if
+        # the pending configuration no longer parses.
+        if pending() is None:
+            subprocess.run(["/usr/sbin/sshd", "-t"], check=True)
         print(prior)
+    elif len(sys.argv) == 3 and sys.argv[1] == "install":
+        print(install(base64.b64decode(sys.argv[2], validate=True).decode()))
+    elif sys.argv[1:] == ["restore"]:
+        restore()
     elif sys.argv[1:] == ["effective"]:
+        version = config_version()
         check("global")
         check("operator", "-C", operator_context())
-        print("reload" if pending_reload() else "current")
-    elif sys.argv[1:] == ["version"]:
-        print(config_version())
+        if config_version() != version:
+            sys.exit("SSH configuration changed during validation")
+        print(version if pending_reload(version) else "current")
+    elif len(sys.argv) == 3 and sys.argv[1] == "confirm":
+        if config_version() != sys.argv[2]:
+            sys.exit("SSH configuration changed during reload. Inspect it and retry.")
     else:
-        sys.exit("Expected preflight, effective or version")
+        sys.exit("Expected preflight, install, restore, effective or confirm")
