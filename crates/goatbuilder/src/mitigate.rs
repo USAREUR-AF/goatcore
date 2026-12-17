@@ -2085,6 +2085,15 @@ esac
                 "{why}"
             );
             assert!(why.contains("firewall-close 7447/tcp 7448/udp"), "{why}");
+            // The recovery is a command that runs, and names the case the fresh-source
+            // check judges against the release tag.
+            assert!(
+                why.contains(
+                    "goatbuilder mitigate zenoh-router --lift --reason '<why>' --ack '<name>'"
+                ),
+                "{why}"
+            );
+            assert!(why.contains("merge that commit to main"), "{why}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
