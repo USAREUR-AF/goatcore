@@ -340,6 +340,24 @@ class ImageGate(unittest.TestCase):
             self.assertTrue(has(got, "job 'push' pushes in"), (cond, got))
         self.assertEqual(check({"i.yml": self.two_jobs(push_if="%s && github.event_name != 'pull_request'" % G)}), [])
 
+    def test_the_gate_as_any_top_level_and_term_passes(self):
+        for cond in ("(github.event_name != 'pull_request' && %s)" % G,
+                     "github.event_name != 'pull_request' && %s" % G,
+                     "${{ (github.event_name != 'pull_request' && %s) && github.event_name == 'push' }}" % G,
+                     "(needs.other.outputs.x == 'true' || github.event_name == 'workflow_dispatch') && (github.event_name != 'pull_request' && %s)" % G):
+            self.assertEqual(check({"i.yml": self.two_jobs(push_if=cond)}), [], cond)
+        step = step_if(self.PUSH, "steps.p.outcome == 'success' && %s" % G)
+        self.assertEqual(check({"i.yml": self.two_jobs(push_if=None, push=step)}), [])
+        self.assertEqual(check({"i.yml": self.two_jobs(attest_if="${{ needs.push.outputs.digest != '' && %s }}" % G)}), [])
+
+    def test_the_gate_under_a_top_level_or_or_a_negation_is_refused(self):
+        for cond in ("github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && %s)" % G,
+                     "github.event_name != 'pull_request' && !%s" % G,
+                     "github.event_name != 'pull_request' && (%s || github.event_name == 'workflow_dispatch')" % G,
+                     "(github.event_name != 'pull_request' || %s)" % G):
+            got = check({"i.yml": self.two_jobs(push_if=cond)})
+            self.assertTrue(has(got, "job 'push' pushes in"), (cond, got))
+
     def test_a_condition_written_as_more_than_one_expression_is_refused(self):
         split = "${{ %s && github.event_name != 'pull_request' }} && ${{ github.event_name == 'push' }}" % G
         got = check({"i.yml": self.two_jobs(push_if=split)})

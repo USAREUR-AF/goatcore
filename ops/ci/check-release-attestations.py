@@ -14,7 +14,8 @@ check. For every workflow under .github/workflows/ this refuses:
     platform. Every step that pushes an image is checked, whatever registry it
     names. A job that calls _image-build.yml is covered through it;
   - an image pushed on a run that is neither on main nor on a tag: a job that
-    pushes has the job if: MAIN_OR_TAG (or `(MAIN_OR_TAG) && ...`), or else every
+    pushes has the job if: MAIN_OR_TAG (or MAIN_OR_TAG as one && term of it, with
+    no top-level ||), or else every
     pushing step in it has that step if: or, for docker/build-push-action, that
     push: with outputs that do not push. The attest-image job needs every other
     push job, and its if: is absent, MAIN_OR_TAG, or
@@ -253,19 +254,51 @@ def normalised(cond):
     return s
 
 
+def and_terms(s):
+    """A normalised condition with no top-level || as its top-level && terms, each
+    normalised; a term that is itself such a condition is split in turn, so
+    `a && (b && c)` gives a, b and c."""
+    terms, depth, quoted, start = [], 0, False, 0
+    for k, ch in enumerate(s):
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and s.startswith("&&", k):
+            terms.append(s[start:k])
+            start = k + 2
+    terms.append(s[start:])
+    out = []
+    for t in (normalised(t) for t in terms):
+        if t != s and t and not top_level_or(t) and "&&" in t:
+            out.extend(and_terms(t))
+        else:
+            out.append(t)
+    return out
+
+
 def after_main_or_tag(cond):
-    """For a condition that is MAIN_OR_TAG, or `(MAIN_OR_TAG) && <more>` with no
-    top-level || in <more>: <more> ('' for the first). Otherwise None, and for a
-    condition written as more than one ${{ }} expression."""
+    """For a condition that is MAIN_OR_TAG, or that has MAIN_OR_TAG as one of its
+    top-level && terms and no top-level ||: the other terms joined by && ('' for
+    none). Otherwise None, and for a condition written as more than one ${{ }}
+    expression. `(MAIN_OR_TAG) && <more>`, `<more> && (MAIN_OR_TAG)` and
+    `github.event_name != 'pull_request' && (MAIN_OR_TAG)` all qualify."""
     s = normalised(cond)
     if "${{" in s or "}}" in s:
         return None
     if s == MAIN_OR_TAG:
         return ""
-    head = f"({MAIN_OR_TAG}) && "
-    if s.startswith(head) and s[len(head):] and not top_level_or(s[len(head):]):
-        return s[len(head):]
-    return None
+    if top_level_or(s):
+        return None
+    terms = and_terms(s)
+    if MAIN_OR_TAG not in terms or "" in terms:
+        return None
+    terms.remove(MAIN_OR_TAG)
+    return " && ".join(terms)
 
 
 def main_or_tag_only(cond):
@@ -274,8 +307,8 @@ def main_or_tag_only(cond):
 
 def why_step_ungated(step):
     """Why a pushing step can push on a run that is neither on main nor on a tag,
-    or None: its if: is MAIN_OR_TAG first, or, for docker/build-push-action, its
-    push: is MAIN_OR_TAG first and its outputs do not push."""
+    or None: its if: holds it to MAIN_OR_TAG, or, for docker/build-push-action,
+    its push: does and its outputs do not push."""
     if "if" in step and main_or_tag_only(step["if"]):
         return None
     if uses(step, BUILD_PUSH):
@@ -294,7 +327,7 @@ def image_gate_problems(name, workflow):
         succeed) every other job that pushes an image;
       - such a job's if: is absent, MAIN_OR_TAG, or
         `(MAIN_OR_TAG) && needs.<a job it requires>.outputs.<x> != ''`;
-      - a job that pushes has the job if: MAIN_OR_TAG or `(MAIN_OR_TAG) && ...`,
+      - a job that pushes has the job if: MAIN_OR_TAG or MAIN_OR_TAG && ..., in any order,
         or else every pushing step in it is held to MAIN_OR_TAG (why_step_ungated)."""
     jobs = jobs_of(workflow)
     pushers = pushing_jobs(workflow)
