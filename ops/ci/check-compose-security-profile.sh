@@ -390,6 +390,18 @@ EOF
   printf 'volumes:\n  data: {}\n' >"$t/ops/compose/x/compose.flow.yml"
   expect 1 "a compose file with no service passed" || return 1
   rm "$t/ops/compose/x/compose.flow.yml"
+  # A service the check cannot see after a profiled one fails the file.
+  g="$t/ops/ansible/roles/r/templates/docker-compose.second.yml.j2"
+  good() { printf "services:\n  a:\n    image: x\n{{ 'a' | container_service_profile }}\n    deploy:\n      resources:\n        limits:\n{{ 'a' | container_service_profile_pids(r_service_profile_pids_limit) }}\n"; }
+  { good; printf '{%% if on %%}\n{%% endif %%}  # a comment after a tag\n'; } >"$g"
+  expect 0 "a Jinja tag alone on its line, or followed by a comment, was refused" || return 1
+  { good; printf '{%% if on %%}  f:\n    image: x\n{%% endif %%}\n'; } >"$g"
+  expect 1 "a second service after a Jinja tag on its line passed" || return 1
+  { good; printf '{# c #}  f:\n    image: x\n'; } >"$g"
+  expect 1 "a second service after a Jinja comment on its line passed" || return 1
+  { good; printf '  {{ extra_services }}\n'; } >"$g"
+  expect 1 "services rendered from an expression passed" || return 1
+  rm "$g"
   # A file in which no service is found fails, whatever its shape, unless the check names it.
   none() { # file description: the file alone fails
     expect 1 "$2" || return 1
