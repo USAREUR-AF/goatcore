@@ -2745,6 +2745,8 @@ Selects the peers currently in --from (all of them, or the subset named by --han
 | `--from <FROM>` | Source group (suffix or full name) |  |
 | `--to <TO>` | Destination group (suffix or full name). Must be covered by at least one enabled policy (fail-closed) — stamp the matrix rule first if it isn't |  |
 | `--handle <HANDLE>` | Select a single member: peer id, mesh IP, or a name/hostname substring (same matching as `goat admin peer cut`). Also the handle used for the Ory-plane leg when --planes includes ory or a marker flag is set |  |
+| `--peer-id <PEER_ID>` | Select one mesh peer by exact NetBird ID |  |
+| `--prepare-declaration <PREPARE_DECLARATION>` | Prepare a declaration proposal from this read-only scope directory |  |
 | `--list <LIST>` | File with one selector per line (blank lines + `#` comments ok) |  |
 | `--filter <FILTER>` | Comma-joined predicates over the --from members: `last_seen>14d` (dormant longer than N days; never-seen counts as dormant), `connected=true\|false` |  |
 | `--planes <PLANES>` | Which plane(s) to touch: `mesh` (default), `ory`, `both`. The ory plane swaps --from/--to VERBATIM inside the identity's Ory `traits.groups` — Ory vocabulary only; mesh role names never enter Ory traits | `mesh` |
@@ -2756,6 +2758,7 @@ Selects the peers currently in --from (all of them, or the subset named by --han
 | `--mgmt-url <MGMT_URL>` | Override the NetBird mgmt URL (else the profile's) |  |
 | `--json` | Emit the plan/result as JSON |  |
 | `--write-entry` | On a scope governed by warrant (its `ops/warrant/membership/<scope>/_scope.yaml` says `converge: enforce`), add the entry that expresses this move to the scope directory instead of changing the mesh: edited in place where the peer already has an entry, else into `holds.yaml` / `services.yaml` / `people.yaml` by kind. Commit it and open a PR; the converger applies it |  |
+| `--replace-stale-binding <REPLACE_STALE_BINDING>` | When writing a quarantine hold for --peer-id, replace the stale ordinary binding only if it still names this previous ID |  |
 | `--owner <OWNER>` | `owner:` of the written/printed entry (default: your operator handle) |  |
 | `--reason <REASON>` | `reason:` of the written/printed entry (≤200 chars) |  |
 | `--expires <EXPIRES>` | `expires:` (YYYY-MM-DD) of the written/printed entry. Default: 7 days for a quarantine hold, 90 days for P2P / PLATFORM-ADMIN / BREAKGLASS / EXTERNAL-INFRA, none otherwise |  |

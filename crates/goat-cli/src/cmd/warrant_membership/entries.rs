@@ -31,6 +31,10 @@ pub fn entry_yaml(e: &MembershipEntry, indent: &str) -> String {
     };
     let mut out = format!("{indent}- peer: {}\n", yaml_scalar(&e.peer));
     let sub = format!("{indent}  ");
+    if let Some(id) = &e.peer_id {
+        let id = serde_json::to_string(id).expect("string serialization");
+        out.push_str(&format!("{sub}peer_id: {id}\n"));
+    }
     if let Some(h) = &e.hold {
         out.push_str(&format!("{sub}hold: {}\n", yaml_scalar(h)));
     }
@@ -67,6 +71,12 @@ pub fn merge_entry(
     new: MembershipEntry,
 ) -> anyhow::Result<MembershipEntry> {
     let Some(old) = existing else { return Ok(new) };
+    anyhow::ensure!(
+        old.peer_id.is_none() || new.peer_id.is_none() || old.peer_id == new.peer_id,
+        "entry `{}` is already bound to a different peer ID",
+        old.peer
+    );
+    let peer_id = new.peer_id.clone().or_else(|| old.peer_id.clone());
     let new_form = new.form()?;
     let old_form = old.form()?;
     let expires = new.expires.clone().or_else(|| old.expires.clone());
@@ -101,13 +111,9 @@ pub fn merge_entry(
             EntryForm::GrantAbsent { grant, absent }
         }
     };
-    Ok(MembershipEntry::with_form(
-        &new.peer,
-        merged,
-        &new.owner,
-        &new.reason,
-        expires,
-    ))
+    let mut entry = MembershipEntry::with_form(&new.peer, merged, &new.owner, &new.reason, expires);
+    entry.peer_id = peer_id;
+    Ok(entry)
 }
 
 fn indent_of(line: &str) -> usize {
@@ -219,7 +225,43 @@ pub fn write_entry(
     target: &str,
     entry: MembershipEntry,
 ) -> anyhow::Result<(MembershipEntry, PathBuf)> {
+    write_entry_edit(dir, scope, target, entry, None)
+}
+
+pub(crate) fn write_entry_edit(
+    dir: &Path,
+    scope: &str,
+    target: &str,
+    entry: MembershipEntry,
+    replace_stale_binding: Option<&str>,
+) -> anyhow::Result<(MembershipEntry, PathBuf)> {
     let decl = load_decl(dir, scope)?;
+    let prepared = prepare_entry(dir, &decl, target, entry, replace_stale_binding)?;
+    let path = dir.join(&prepared.fragment);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| anyhow::anyhow!("create {}: {e}", parent.display()))?;
+    }
+    write_atomic(&path, prepared.text.as_bytes())?;
+    Ok((prepared.entry, path))
+}
+
+pub(crate) struct PreparedEntry {
+    pub entry: MembershipEntry,
+    pub fragment: PathBuf,
+    pub replaces_existing: bool,
+    pub creates_fragment: bool,
+    pub text: String,
+}
+
+/// Prepare and validate the same edit as the writer, entirely in memory.
+pub(crate) fn prepare_entry(
+    dir: &Path,
+    decl: &MembershipDecl,
+    target: &str,
+    entry: MembershipEntry,
+    replace_stale_binding: Option<&str>,
+) -> anyhow::Result<PreparedEntry> {
     let existing = decl.entries().iter().find(|e| e.peer == entry.peer);
     let rel = decl
         .sources
@@ -228,14 +270,36 @@ pub fn write_entry(
         .unwrap_or_else(|| PathBuf::from(target));
     check_fragment_name(&rel)?;
     let path = dir.join(&rel);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => NEW_FRAGMENT.to_string(),
+    let (text, creates_fragment) = match std::fs::read_to_string(&path) {
+        Ok(t) => (t, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (NEW_FRAGMENT.to_string(), true),
         Err(e) => anyhow::bail!("read {}: {e}", path.display()),
     };
-    let merged = merge_entry(existing, entry)?;
+    let merged = if let Some(previous_id) = replace_stale_binding {
+        let old =
+            existing.ok_or_else(|| anyhow::anyhow!("no entry to rebind for `{}`", entry.peer))?;
+        anyhow::ensure!(
+            old.peer_id.as_deref() == Some(previous_id)
+                && entry.peer_id.as_deref().is_some_and(|id| id != previous_id),
+            "entry `{}` does not have the requested stale peer ID binding",
+            entry.peer
+        );
+        let old_declares_probation = old
+            .exact
+            .iter()
+            .chain(&old.grant)
+            .flatten()
+            .any(|group| crate::cmd::members::is_probation_group(group));
+        anyhow::ensure!(
+            matches!(entry.form()?, EntryForm::Hold) && !old.declares_quarantine() && !old_declares_probation,
+            "only an ordinary entry may be rebound to a quarantine hold; review existing containment separately"
+        );
+        entry
+    } else {
+        merge_entry(existing, entry)?
+    };
     let next = splice_entry(&text, &merged);
-    let check = parse_fragment(&next, scope).map_err(|e| {
+    let check = parse_fragment(&next, &decl.scope).map_err(|e| {
         anyhow::anyhow!(
             "refusing to write {}: the edit would not parse ({e})",
             path.display()
@@ -249,12 +313,13 @@ pub fn write_entry(
             merged.peer
         );
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| anyhow::anyhow!("create {}: {e}", parent.display()))?;
-    }
-    write_atomic(&path, next.as_bytes())?;
-    Ok((merged, path))
+    Ok(PreparedEntry {
+        entry: merged,
+        fragment: rel,
+        replaces_existing: existing.is_some(),
+        creates_fragment,
+        text: next,
+    })
 }
 
 /// The header a writer gives a fragment it creates.
@@ -329,5 +394,80 @@ mod tests {
         assert!(check_fragment_name(Path::new("../x.yaml")).is_err());
         assert!(check_fragment_name(Path::new("_scope.yaml")).is_err());
         assert!(check_fragment_name(Path::new("orgs/acme.yaml")).is_ok());
+    }
+
+    #[test]
+    fn rebind_hold_requires_the_stale_id_and_preserves_existing_containment() {
+        let original = "version: 1\nentries:\n  - peer: peer-a\n    peer_id: previous-id\n    grant: [ZAGROS-DEV-P2P]\n    owner: operator\n    reason: fixture\n";
+        let (_temp, dir) = scope_dir(&[("_scope.yaml", SCOPE_REPORT), (PEOPLE_FILE, original)]);
+        let mut hold =
+            MembershipEntry::with_form("peer-a", EntryForm::Hold, "operator", "hold", None);
+        hold.peer_id = Some("replacement-id".into());
+
+        for stale_id in [None, Some("wrong-id"), Some("replacement-id")] {
+            assert!(
+                write_entry_edit(&dir, "zagros-dev", HOLDS_FILE, hold.clone(), stale_id).is_err()
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(PEOPLE_FILE)).unwrap(),
+                original
+            );
+        }
+        let (written, path) = write_entry_edit(
+            &dir,
+            "zagros-dev",
+            HOLDS_FILE,
+            hold.clone(),
+            Some("previous-id"),
+        )
+        .unwrap();
+        assert_eq!(written, hold);
+        assert_eq!(path, dir.join(PEOPLE_FILE));
+        assert_eq!(
+            load_decl(&dir, "zagros-dev").unwrap().entries(),
+            &[hold.clone()]
+        );
+        assert!(!dir.join(HOLDS_FILE).exists());
+
+        hold.peer_id = Some("third-id".into());
+        assert!(
+            write_entry_edit(&dir, "zagros-dev", HOLDS_FILE, hold, Some("replacement-id")).is_err()
+        );
+    }
+
+    #[test]
+    fn prepare_entry_returns_the_existing_fragment_without_writing() {
+        let original = "version: 1\nentries:\n  - peer: peer-a\n    grant: [ZAGROS-DEV-P2P]\n    owner: operator\n    reason: fixture\n";
+        let (_temp, dir) =
+            scope_dir(&[("_scope.yaml", SCOPE_REPORT), ("orgs/acme.yaml", original)]);
+        let decl = load_decl(&dir, "zagros-dev").unwrap();
+        let proposed = MembershipEntry::with_form(
+            "peer-a",
+            EntryForm::GrantAbsent {
+                grant: set(&["ZAGROS-DEV-OBSERVER"]),
+                absent: set(&["ZAGROS-DEV-DEVELOPER"]),
+            },
+            "operator",
+            "fixture move",
+            None,
+        );
+        let prepared = prepare_entry(&dir, &decl, PEOPLE_FILE, proposed.clone(), None).unwrap();
+        assert_eq!(prepared.fragment, PathBuf::from("orgs/acme.yaml"));
+        assert!(prepared.replaces_existing && !prepared.creates_fragment);
+        assert_eq!(
+            prepared.entry.grant.as_deref().unwrap(),
+            ["ZAGROS-DEV-OBSERVER", "ZAGROS-DEV-P2P"]
+        );
+        let mut new_peer = proposed;
+        new_peer.peer = "peer-b".into();
+        let prepared = prepare_entry(&dir, &decl, PEOPLE_FILE, new_peer, None).unwrap();
+        assert_eq!(prepared.fragment, PathBuf::from(PEOPLE_FILE));
+        assert!(!prepared.replaces_existing && prepared.creates_fragment);
+        assert!(prepared.text.starts_with("version: 1\nentries:\n"));
+        assert!(!dir.join(PEOPLE_FILE).exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("orgs/acme.yaml")).unwrap(),
+            original
+        );
     }
 }

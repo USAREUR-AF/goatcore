@@ -117,6 +117,20 @@ identities:
     consumers:
       - id-admin-console
 
+  console-move-planner:
+    purpose: >-
+      The identity console's Move Group planner reads NetBird membership and
+      policy through the management read endpoint. Its credential rotates
+      independently of enrollment watching.
+    without_it: Move Group stays disabled. Enrollment watching continues.
+    service_user: svc-console-move-planner
+    token_env: "{SITE}_MOVE_PLANNER_NB_TOKEN"
+    token_name: console-move-planner
+    required_when: {var: id_admin_console_move_planner_enabled, role: id-admin-console}
+    onepassword: {item: "{goatnet}-move-planner", field: nb_token}
+    consumers:
+      - id-admin-console
+
   provenance-guard:
     purpose: >-
       machine-provenance-guard (ADR 1130): compares mesh peers against the

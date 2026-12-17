@@ -234,10 +234,35 @@ entries:
     expires: 2026-09-30                   # review date
 ```
 
-Fields: `peer` (required, unique across the directory), `owner` (required),
+Fields: `peer` (required, unique across the directory), `peer_id` (optional exact NetBird ID, as a string), `owner` (required),
 `reason` (required, ≤200 chars), `expires` (`YYYY-MM-DD`), and exactly one of:
 `grant`/`absent` (either or both), `exact`, `hold: quarantine`. Group names are
 full names carrying the scope's `site_prefix`.
+
+Console Move Group proposals include both the reviewed NetBird name and ID.
+The warrant planner requires the name to identify exactly one live peer with
+that ID. If the name is ambiguous or its ID differs, the planner reports a
+blocked change. If the name is absent, the planner reports the missing name.
+A stale binding blocks ordinary reconciliation for the conflicting name and
+ID. A separately declared quarantine or dormancy hold can still apply when
+the current name identifies a unique peer and satisfies its own binding, if
+present. The same rule allows an independently resolved declaration or baseline
+to remove access without adding any groups. Entries that omit `peer_id`
+retain name-based matching. Adding, changing or dropping a binding requires
+widening review.
+
+For a governed console move, the CLI substitutes the generated entry in an
+in-memory declaration and runs the same membership planner as the converger.
+It uses the resolved baseline and the configured ACL taxonomy, and refuses a
+move whose resulting row cannot converge or does not implement the requested
+source removal and destination grant. The preview shows the selected peer's
+effective additions, removals and proposed expiry. It carries forward an
+existing expiry, and shows the default expiry when a new sensitive grant
+requires one. Confirmation re-evaluates the declaration and binds both the
+candidate YAML and its effective result. A verified confirmation whose live
+checks fail saves that outcome for recovery. Replay returns the recorded
+outcome. When current access or membership authority cannot be verified,
+a successful handoff is shown as history without copyable YAML.
 
 **Not adopted: selector rules** ("every device of org X gets group Y"). They
 shorten the file but widen what one line can grant, and the narrowing check can
@@ -403,11 +428,51 @@ On a governed scope each of these writes or prints the entry instead:
 | Tool | On a governed scope |
 |---|---|
 | `goat admin members move` | refuses `--apply`; prints the entry, `--write-entry` adds it to `people.yaml` (a hold to `holds.yaml`), or edits the device's entry in place in whichever file already holds it |
+| Console **Move Group** | Uses the CLI preview and exact peer ID. Previews and confirmation evaluate a declaration from the read-only scope directory with `--prepare-declaration`. Security quarantine holds and releases use §4.6. The console uses its existing admin permission and target-rank checks. An authorized operator submits the proposal through the goatnet configuration repository. The deployed converger owns the live change. See the [console workflow](../../ops/goat-id-console/README.md#move-a-peer-between-mesh-groups). |
 | `goat admin platform-admin grant\|revoke` | mesh leg prints the entry for `people.yaml`; other legs unchanged |
 | `ops/scripts/external-service-finish.py` | writes the host's `exact` entry into `services.yaml` in the same PR |
 | `ops/scripts/lifecycle-sweep.py` | dormancy holds become `exact: [<P>-PROBATION-<role>]` entries for `holds.yaml` in a PR (a narrowing) |
 
+Move Group is available on authoritative tenant identity records. The
+preview and confirm routes check the realm before resolving peer ownership
+through onboarding records. Both routes have a shared request budget for
+authorization, planning and response preparation. Enforced previews show the
+effective change. Only a fresh confirmation returns copyable YAML. The
+identity page shows saved receipts and failures by operation ID for seven
+days. The target-specific audit view filters retained move records before
+applying its result limit.
+
+For report-only and explicitly ungoverned scopes, Move Group confirmation
+provides a copyable, mesh-only CLI command scoped to the reviewed peer and
+groups. The operator runs it with their administrator profile. The CLI
+resolves authority and checks the exact peer's source and lifecycle
+membership again before adding it to the destination. The live NetBird write
+is a separate request, so a hold can take effect between that check and the
+write. Use the hold and release workflow for a device undergoing a lifecycle
+change.
+When the console cannot establish authority, it shows which configuration to
+check and withholds the handoff.
+
 ### 4.6 Quarantine and release
+
+Move Group omits quarantine, probation and P2P groups. Its CLI proposal path
+refuses to replace an active quarantine or dormancy declaration, change an
+isolated peer, or add or remove P2P through the effective warrant plan.
+Move Group also excludes `PLATFORM-ADMIN`, `BREAKGLASS`, and `EXTERNAL-INFRA`
+transitions in both the selection and the effective warrant plan. Those
+changes go through their dedicated workflows.
+Move Group validates ownership through onboarding and reads NetBird peers
+and groups with `MOVE_PLANNER_NB_TOKEN` on the HTTPS read-only management route.
+An unavailable enrollment watcher leaves planner-owned devices available
+for Move Group. Access and hold release continue to use watcher data. A
+missing planner token or reuse of the enrollment watcher's token disables
+the planner. The identity page gives its optional planner and receipt reads
+their own time limits inside the page budget, so a slow planner leaves the
+other identity sections available. The governed operator CLI creates the hold
+via `--strip-others`. When a unique replacement has taken the device name, an
+exact-ID quarantine hold can explicitly replace a stale ordinary binding with
+`--replace-stale-binding`. The writer requires the previous declared ID and
+the new live ID. Existing containment requires a separate reviewed correction.
 
 Quarantine is a `hold: quarantine` entry; release is reverting the commit that
 added it. A peer has one entry, so a hold replaces any `grant`/`absent`/`exact`

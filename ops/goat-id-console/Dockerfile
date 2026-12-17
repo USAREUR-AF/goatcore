@@ -1,7 +1,8 @@
 # Multi-stage build for goat-id-console.
 #
 # Stage 1: build a static binary (no CGO, embed.FS for assets).
-# Stage 2: the runtime-static base (ops/base-images/) — no shell, no package manager.
+# Stage 2: runtime-cc (ops/base-images/) supplies the loader and libraries for
+# the optional mounted Goat CLI planner. The image has no shell or package manager.
 #
 # Per ADR 0860: this is the admin tenant of the IdP plane and runs behind
 # an oauth2-proxy sidecar with --allowed-group=ADMINS (same role pattern
@@ -18,7 +19,7 @@
 
 # Base images are build arguments named for their role; the defaults are
 # the public images in ops/base-images/ (docs/design/base-images.md).
-ARG BASE_RUNTIME_STATIC=cgr.dev/chainguard/static:latest@sha256:9616212efb30553fb3426d2ce6dc82ff0c0199b209052683a76401331b654b80
+ARG BASE_RUNTIME_CC=cgr.dev/chainguard/glibc-dynamic:latest@sha256:a6de5304f0918018c49bb04bc21f39e6ca8495b5dca2db3a4afe2ae85b466763
 
 FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 WORKDIR /src
@@ -60,7 +61,7 @@ RUN go build \
 # copy under /etc/goat-id-console/group-permissions.yml so the binary boots
 # without a separate volume mount. Operators override via env or by bind-
 # mounting a newer copy at the same path.
-FROM ${BASE_RUNTIME_STATIC}
+FROM ${BASE_RUNTIME_CC}
 # The store this image's server opens. The id-admin-console role reads it with
 # `docker image inspect` and refuses to deploy an image whose store differs
 # from the goatnet's declared id_admin_console_store. An image without the label

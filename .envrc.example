@@ -332,6 +332,9 @@ export MINIO_PASS=""  # SECRET
 # ops/scripts/ansible-preflight.sh
 export MIRROR_GHCR_TOKEN=""  # SECRET
 
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_NB_TOKEN=""  # SECRET
+
 # ops/ansible/roles/mesh-health/templates/mesh-health-snapshot.sh.j2, ops/ci/check-membership-reconcile.py …
 export NB_API_TOKEN=""  # SECRET
 
@@ -2689,6 +2692,15 @@ export MODE=""
 export MODULES=""
 
 # ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_GOAT_BIN=""
+
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_PROFILE_DIR=""
+
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_READ_URL=""
+
+# ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
 # ops/quality/rust/mutants.py
@@ -2861,6 +2873,9 @@ export NODE_EXPORTER_TEXTFILE_HOST_DIR=""
 
 # ops/e2e/vm/founder.sh
 export NODE_SITE=""
+
+# ops/goat-id-console/internal/config/config.go
+export NOTIFY_MGMT_URL=""
 
 # ops/zenoh-ingress-gateway/probes/acl-baseline-probe.py, ops/zenoh-ingress-gateway/probes/acl-squat-probe.py
 export NOVA_CERT_DIR=""
