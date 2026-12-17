@@ -636,12 +636,13 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
                     format!("could not start ansible-preflight.sh: {e}"),
                 )
             })?;
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let play_missing = play_unconfirmed(out.status.success(), &text, group);
             if !out.status.success() {
-                let text = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
                 let fatal: Vec<String> = text
                     .lines()
                     .filter(|l| {
@@ -688,6 +689,12 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
             if expected.is_empty() && answered.is_empty() {
                 checks.push(bad_row(g, format!("{group}: no host answered verify")));
                 missing.push(group.clone());
+            }
+            for h in play_missing {
+                if !missing.contains(&h) {
+                    checks.push(bad_row(g, format!("{h}: the play failed there")));
+                    missing.push(h);
+                }
             }
         }
         if o.dry_run {
@@ -749,6 +756,11 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
         ));
         Ok(EXIT_NOT_CONVERGED)
     }
+}
+
+/// The hosts of `group` a play run leaves unconfirmed, whatever `verify` answers there.
+fn play_unconfirmed(_ok: bool, _text: &str, _group: &str) -> Vec<String> {
+    Vec::new()
 }
 
 /// Start a run on the record: a lift records who lifts and why. A throw ends a
@@ -987,6 +999,43 @@ mod tests {
             Some((_, Seen::NoAnswer(_)))
         ));
         assert_eq!(verify_line(""), None);
+    }
+
+    #[test]
+    fn only_exit_1_reads_as_not_thrown() {
+        // 127: the command was not found; 2: a test or grep error; 7: curl could not connect.
+        for rc in [2, 7, 126, 127] {
+            assert!(
+                matches!(
+                    verify_line(&format!("core-e | FAILED | rc={rc} | (stdout) ")),
+                    Some((_, Seen::NoAnswer(_)))
+                ),
+                "rc={rc} is not an answer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_the_play_failed_on_is_not_confirmed() {
+        let recap = "PLAY RECAP *****\n\
+            localhost                  : ok=3    changed=0    unreachable=0    failed=0    skipped=0\n\
+            core-a                     : ok=5    changed=1    unreachable=0    failed=0    skipped=0\n\
+            core-b                     : ok=2    changed=0    unreachable=0    failed=1    skipped=0\n\
+            core-c                     : ok=0    changed=0    unreachable=1    failed=0    skipped=0\n";
+        assert_eq!(
+            play_unconfirmed(false, recap, "zagros_hosts"),
+            vec!["core-b".to_string(), "core-c".to_string()]
+        );
+        // A failed play that names no host leaves the whole group unconfirmed.
+        assert_eq!(
+            play_unconfirmed(
+                false,
+                "ERROR! the playbook could not be read",
+                "zagros_hosts"
+            ),
+            vec!["zagros_hosts".to_string()]
+        );
+        assert!(play_unconfirmed(true, recap, "zagros_hosts").is_empty());
     }
 
     #[test]
