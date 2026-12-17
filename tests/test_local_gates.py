@@ -129,7 +129,11 @@ class PathsFilter(unittest.TestCase):
 
 
 class Only(unittest.TestCase):
-    """--only runs every step of the gates it names, and refuses a name that selects none."""
+    """--only plans every step of the gates it names, and refuses a name that selects no gate.
+
+    A gate it does select may still have nothing to run here: its ci-only steps, and its slow
+    ones with --fast, are listed as such and the exit is 0.
+    """
 
     WORKFLOWS = {
         "docs.yml": ("docs/**", {"check": "echo checked", "again": "echo checked"}),
