@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,5 +153,29 @@ func TestSweepRecoverySessions(t *testing.T) {
 	n, err := s.SweepRecoverySessions(context.Background())
 	if err != nil || n != 1 || strings.Join(deleted, ",") != "recent-code" {
 		t.Fatalf("ended %d (%v), deleted %v", n, err, deleted)
+	}
+}
+
+// With no tenant Kratos the sweep warns once and does not start, rather than
+// warning on every pass.
+func TestRunRecoverySweepWarnsOnceWithoutTenant(t *testing.T) {
+	var buf bytes.Buffer
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+
+	s := newOnboardTestServer(t)
+	s.Kratos = map[string]*kratos.Client{}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.RunRecoverySweep(ctx, time.Millisecond); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("the sweep kept running with no tenant identity provider")
+	}
+	if got := strings.Count(buf.String(), "level=WARN"); got != 1 || !strings.Contains(buf.String(), "no tenant identity provider") {
+		t.Fatalf("want one warning naming the missing provider, got %d:\n%s", got, buf.String())
 	}
 }

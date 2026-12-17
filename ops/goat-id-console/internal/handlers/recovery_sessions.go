@@ -144,13 +144,10 @@ func (s *Server) handlePasskeyRegistered(w http.ResponseWriter, r *http.Request)
 // rule names. It keeps no state; the mint record and Kratos are its inputs.
 // A failure for one identity is logged and the sweep goes on to the next.
 func (s *Server) SweepRecoverySessions(ctx context.Context) (int, error) {
-	if s.Onboard == nil {
-		return 0, errNoMintRecord
+	if err := s.recoverySweepReady(); err != nil {
+		return 0, err
 	}
 	cli := s.Kratos["tenant"]
-	if cli == nil {
-		return 0, errors.New("no tenant identity provider")
-	}
 	since := time.Now().Add(-(s.recoveryLifespan() + recoverySessionHour)).Unix()
 	subjects, err := s.Onboard.RecentRecoveryMintSubjects(ctx, since)
 	if err != nil {
@@ -168,4 +165,43 @@ func (s *Server) SweepRecoverySessions(ctx context.Context) (int, error) {
 		total += n
 	}
 	return total, nil
+}
+
+var errNoTenantKratos = errors.New("no tenant identity provider")
+
+// recoverySweepReady says whether the sweep has what it reads. Both are fixed
+// when the console starts, so a missing one is reported once, not every pass.
+func (s *Server) recoverySweepReady() error {
+	if s.Onboard == nil {
+		return errNoMintRecord
+	}
+	if s.Kratos["tenant"] == nil {
+		return errNoTenantKratos
+	}
+	return nil
+}
+
+// RunRecoverySweep runs SweepRecoverySessions every interval until ctx ends.
+// When the sweep cannot run (no store, no tenant Kratos), it logs one warning
+// and returns, since neither can appear while the console runs.
+func (s *Server) RunRecoverySweep(ctx context.Context, every time.Duration) {
+	if err := s.recoverySweepReady(); err != nil {
+		slog.WarnContext(ctx, "recovery session sweep not started", slog.Any("error", err))
+		return
+	}
+	slog.InfoContext(ctx, "recovery session sweep armed", slog.Duration("every", every))
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := s.SweepRecoverySessions(ctx); err != nil {
+				slog.WarnContext(ctx, "recovery session sweep failed", slog.Any("error", err))
+			} else if n > 0 {
+				slog.InfoContext(ctx, "recovery session sweep pass", slog.Int("ended", n))
+			}
+		}
+	}
 }
