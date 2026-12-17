@@ -428,6 +428,45 @@ EOF
   expect 1 "a second service after a Jinja comment on its line passed" || return 1
   { good; printf '  {{ extra_services }}\n'; } >"$g"
   expect 1 "services rendered from an expression passed" || return 1
+  # Lines under services the check cannot read fail; the cases are numbered. Every service the
+  # check can see carries a profile, so the line it cannot read is each case's only fault.
+  cp "$t/ops/ansible/roles/r/defaults/main.yml" "$t/def2.bak"
+  printf 'r_service_profile: false\nr_service_profile_pids_limit:\n  a: 128\n  f: 128\n' >"$t/ops/ansible/roles/r/defaults/main.yml"
+  svc() { # name [profile-call line]: a profiled service
+    call="${2:-}"
+    [ -n "$call" ] || call="{{ '$1' | container_service_profile }}"
+    printf '  %s:\n    image: x\n%s\n    deploy:\n      resources:\n        limits:\n' "$1" "$call"
+    printf "{{ '%s' | container_service_profile_pids(r_service_profile_pids_limit) }}\n" "$1"
+  }
+  n=0
+  unread() { # pre services-body post: the file is pre, services:, a profiled a, then post
+    n=$((n + 1))
+    { printf '%b' "$1"; printf 'services:\n'; printf '%b' "$2"; printf '%b' "$3"; } >"$g"
+    expect 1 "unread case $n passed" || return 1
+  }
+  a="$(svc a)
+"
+  unread '' "$a" '{{ extra }}\n' || return 1
+  unread '' "$a" "$(svc f)\n    {{ more }}\n" || return 1
+  unread "{% macro s(x) %}\n  {{ x }}:\n    image: x\n{% endmacro %}\n" "$a" "{{ s('f') }}\n" || return 1
+  unread '' "$a" "{{ '' }}  f:\n    image: x\n" || return 1
+  unread '' "$a" "{% include 'svc.j2' %}\n" || return 1
+  unread '' "$a" '{% if on\n%}  f:\n    image: x\n{% endif %}\n' || return 1
+  unread '' "$a" "{# one\nnote: x #}\n{{ {'k': 'f'}['k'] }}:\n    image: x\n" || return 1
+  unread '' "$a" "{{ {'k': 'f'}['k'] }}:\n    image: x\n$(svc g)\n" || return 1
+  unread '' "$(svc a "{{ 'a' | container_service_profile ~ extra }}")\n" '' || return 1
+  unread '' "$a" '{# one\n two #}  f:\n    image: x\n' || return 1
+  unread '' "$(svc a "{{ 'a' | container_service_profile }}{{ extra }}")\n" '' || return 1
+  unread "{% macro p(x) %}\n    cap_add: [\"{{ x }}\"]\n{% endmacro %}\n" "$a" "$(svc f)\n{{ p('ALL') }}\n" || return 1
+  unread "{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n" "$a" "$(svc f)\n    cap_add:\n{{ p('ALL') }}\n" || return 1
+  unread '' "$a" "{%\n  include 'svc.j2' %}\n" || return 1
+  unread "{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n{% macro p(x) %}\n  g:\n    image: x\n{% endmacro %}\n" "$a" "$(svc f)\n    ports:\n{{ p(80) }}\n" || return 1
+  unread '' "$a" "{%+ include 'svc.j2' %}\n" || return 1
+  unread "{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n{%+ macro p(x) %}\n  g:\n    image: x\n{%+ endmacro %}\n" "$a" "$(svc f)\n    ports:\n{{ p(80) }}\n" || return 1
+  # A macro that writes only list entries under ports stays legal.
+  { printf '{%% macro publish(port) %%}\n      - "{{ port }}:{{ port }}"\n{%% endmacro %%}\nservices:\n'; svc a; svc f; printf '    ports:\n{{ publish(80) | trim("\\n") }}\n'; } >"$g"
+  expect 0 "a macro writing port entries under ports was refused" || return 1
+  cp "$t/def2.bak" "$t/ops/ansible/roles/r/defaults/main.yml"
   rm "$g"
   # A file in which no service is found fails, whatever its shape, unless the check names it.
   none() { # file description: the file alone fails
