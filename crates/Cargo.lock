@@ -2189,6 +2189,7 @@ dependencies = [
  "i18n-embed 0.16.0",
  "i18n-embed-fl 0.10.1",
  "jsonschema",
+ "libc",
  "once_cell",
  "proptest",
  "rcgen",

@@ -807,6 +807,25 @@ impl Cmd {
         self
     }
 
+    /// Starts the child as the leader of its own session: it has no controlling terminal,
+    /// so opening /dev/tty fails at once where a background process group would be stopped
+    /// on the read. The child also leads a new process group whose id is its pid.
+    #[cfg(unix)]
+    pub fn new_session(&mut self) -> &mut Cmd {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs in the child between fork and exec. setsid(2) is
+        // async-signal-safe, and building the error from errno allocates nothing.
+        unsafe {
+            self.inner.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        self
+    }
+
     pub fn current_dir<P: AsRef<Path>>(&mut self, d: P) -> &mut Cmd {
         self.inner.current_dir(d);
         self

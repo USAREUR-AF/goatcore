@@ -964,6 +964,7 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "jsonschema",
+ "libc",
  "once_cell",
  "regex",
  "ring",

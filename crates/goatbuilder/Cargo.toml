@@ -64,6 +64,12 @@ ed25519-dalek = "2"
 ring = "0.17"
 x509-parser = { version = "0.16", features = ["verify"] }
 
+# setsid for a child that must not wait on the operator's terminal (src/runner.rs,
+# `Cmd::new_session`): std has no stable call for it. Other crates here already link it;
+# unix only.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Golden command tests, the same framework and conventions as goat-cli
 # (crates/goat-cli/tests/cli_golden.rs): `.toml` cases in tests/cmd/,

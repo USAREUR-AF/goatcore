@@ -884,11 +884,12 @@ fn switch_everywhere(
             if !trunk.is_empty() {
                 cmd.env(crate::fresh::TRUNK_ENV, &trunk);
             }
-            // Its own process group: everything the play starts is one group, which the
-            // record names while it runs.
-            cmd.stdout(std::process::Stdio::piped())
+            // Its own session: everything the play starts is one process group, which the
+            // record names while it runs, and nothing in it can wait on the terminal.
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .process_group(0);
+                .new_session();
             let child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
