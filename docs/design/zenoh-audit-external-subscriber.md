@@ -73,6 +73,119 @@ Audit retention is an environment/owner decision. This implementation does not
 change existing retention or locks. Historical bodies need an owner-led inventory
 and handling decision before further archival; existing locks must be respected.
 
+## The metadata-only writer as the default
+
+| Part | Status |
+|---|---|
+| Metadata-only writer, its role settings, the image-label gate and GB-612 | built |
+| Fleet pin, role default, new-site start, existing-site refusal, storage certificate and name, example site, load test | designed, not built |
+
+goatcore's fleet pin moves to the metadata-only writer (`cutover: v2`), at goatstuff `1c02551d68` or a later
+build. A new site starts with it. A site that already ran the older writer is refused until a person has followed
+[the cutover procedure](../operations/audit-replay-cutover.md); nothing switches it. This settles
+[issue 3859](https://github.com/usareur-af/goatcore/issues/3859).
+
+### Which sites are new
+
+The role decides from what it finds, because a variable set wrong would start a new key sequence over stored
+history. It runs these checks after the image-label gate and before it renders or restarts anything.
+
+| Found | The role |
+|---|---|
+| `watermark.json` in `audit_subscriber_state_dir` | deploys: the site already runs this writer |
+| no watermark, and any trace of an earlier writer | refuses, and names `docs/operations/audit-replay-cutover.md` |
+| no watermark, and the store or Docker cannot be read | refuses: an unread store is not an empty one |
+| no watermark and no trace | a new site: writes the watermark at zero, then deploys |
+
+A trace is any of: a container named `audit-subscriber`, running or stopped; the role's rendered compose file; a
+file in the local NDJSON directory; an object under `<audit_subscriber_id>/` in the audit bucket. The bucket check
+uses the MinIO root credential through `docker exec`, as `tasks/lifecycle.yml` does. An observe-only site has no
+bucket, so only the first three apply.
+
+The watermark is written by the pinned image itself, run once with `--initialize-state-after 0`. That command
+refuses to replace existing state, so a repeated or interrupted run cannot reset a sequence.
+
+### The refusal comes before the node changes
+
+`audit_subscriber_v2_enabled` becomes `true` in the role's defaults. The config preflight reads group_vars only and
+cannot see the host, so it stops relying on a default: where the pin is `cutover: v2`, it requires the site to state
+`audit_subscriber_v2_enabled` itself.
+
+| Site's group_vars | Pin | Preflight (phase 3) |
+|---|---|---|
+| `true`, written by the scaffold for a new site | `v2` | passes |
+| not set | `v2` | GB-612, which names the cutover procedure |
+| `false` | `v2` | GB-612, as today |
+| `false` | `none` | passes: the site holds the older image on purpose |
+| not set | `none` | GB-612: state `false`, because the default is now `true` |
+| `true` | `none` | GB-612, as today |
+
+A play run without the preflight still meets the role's own checks above.
+
+A deviation on the audit-subscriber row that sets `value:` must also set `cutover:`. Today one without it takes the
+row's, so moving the row to `v2` would relabel every older image pinned that way. `goatbuilder pins` and
+`generate-pins.py` refuse it in the same words. An overlay adds the missing keys before it takes this goatcore
+release.
+
+### Storage for a new site
+
+The writer sends only over HTTPS and checks the store's certificate, so a site that keeps audit storage needs a
+certificate and a name before the writer starts.
+
+- **Certificate.** The certificate manifest gains a `minio` leaf with `eku: serverAuth` and the storage name as its
+  DNS name. `mint-site-certs.sh` mints it with the site's other leaves, and `minio_tls_cert_src`,
+  `minio_tls_key_src` and `minio_tls_ca_src` default to that output. It is renewed as the other leaves are.
+- **Name.** `minio_service_host` is `storage.<site_dns_zone>`. The MinIO role waits for health on the host, and the
+  writer and the portal connect from containers, so one setting, `minio_service_host_entry` (`<name>:<address>`),
+  gives all three the address: a line in the host's `/etc/hosts`, and `extra_hosts` in the two compose files. It is
+  empty where DNS already serves the name.
+- **Settings.** `minio_tls_enabled: true` and `audit_subscriber_receiving_site: <site id>`. The writer's endpoint is
+  left unset, so it follows `minio_s3_endpoint`.
+
+`goatlite-render.py` writes these into the site files, and the zagros example follows from it. A goatlite, and the
+example as shipped, keep `minio_enabled: false` and declare the writer absent, so they gain no service. The settings
+take effect on a site that turns storage on.
+
+### The load test
+
+`zenoh-loadtest.yml` runs a second writer, and today refuses a `v2` image. It changes first, in its own commit:
+
+- its compose file sets the receiving site, its own state directory, the storage CA and the store's host entry;
+- each run uses a new subscriber ID, `<host>-loadtest-<run id>`, and a state directory of that name, initialized at
+  zero, so no run continues another's sequence;
+- the bucket denylist in `ops/loadtest/lib-loadtest.sh` stays as it is, so no run writes to or wipes
+  `audit-integrity`;
+- `probe-minio.sh` reads each record's `ts`, the time the writer saw the sample, in place of the publish time from
+  the message body. The result is named observed-to-stored delay. The load generator's own report keeps the
+  publish latency.
+
+The image check then accepts `v2` and refuses an image without the label.
+
+### Going back
+
+A site goes back to an earlier `v2` image by pin, with its state directory kept. It does not go back to the older
+writer: the role refuses that image while `audit_subscriber_v2_enabled` is true, and the cutover procedure says what
+to do when the writer cannot run.
+
+### Order
+
+1. Overlays set `cutover:` beside every audit-subscriber `value:` and state `audit_subscriber_v2_enabled` per site.
+2. goatcore, one pull request: the load test; the certificate, name and scaffold; the role's checks; the preflight
+   and pin rules; then the pin and the default, last.
+3. The object store move ([pull request 2603](https://github.com/usareur-af/goatcore/pull/2603)) edits the same role
+   files. Whichever merges second rebases, and its store selector feeds the bucket check.
+
+### Proof
+
+| Case | Where | Expected |
+|---|---|---|
+| Each row of the two tables above | role fixture and preflight tests | deploys, or refuses with the running container and files unchanged |
+| A stopped older writer, and a store with one old object and no container | role fixture | both refused |
+| The initialization run twice | role fixture | the second changes nothing |
+| A deviation with `value:` and no `cutover:` | `generate-pins.py` and `goatbuilder pins` parity | both refuse, in the same words |
+| A new site with storage on, from the example | throwaway host | the first object's key ends in `-v2-meta.ndjson`, and its certificate verifies by name from the host and both containers |
+| Load test | the same host | every sequence number is stored, and the delay is reported |
+
 ## Legacy design history
 
 The older body-capture and retention statements below are superseded by the
