@@ -142,6 +142,9 @@ pub struct Options<'a> {
     pub ack: &'a str,
     pub lift: bool,
     pub dry_run: bool,
+    /// The open record to act on, by its file stem: required when the component has
+    /// more than one.
+    pub record: Option<&'a str>,
 }
 
 /// What a component's stanza runs for one action: its play and tags, and the check that
@@ -1239,6 +1242,7 @@ mod tests {
             ack,
             lift,
             dry_run: true,
+            record: None,
         };
         let r = |o: Options| run(&dir, &o).unwrap();
         assert!(refused(&r(o("zenoh-router", "", "ada", false))).contains("--reason is required"));
@@ -1470,6 +1474,7 @@ mod tests {
             ack: "ada",
             lift: false,
             dry_run: false,
+            record: None,
         };
         let r = run_with(&dir, &o, &bravo_unreachable).unwrap();
         assert!(!r.ok);
@@ -1516,6 +1521,7 @@ mod tests {
             ack: "bea",
             lift: true,
             dry_run: false,
+            record: None,
         };
         let r = run_with(&dir, &o, &bravo_unreachable).unwrap();
         assert!(!r.ok);
@@ -1583,6 +1589,7 @@ mod tests {
                 ack: "ada",
                 lift,
                 dry_run: true,
+                record: None,
             };
             let why = refused(&run(&dir, &o).unwrap());
             assert!(

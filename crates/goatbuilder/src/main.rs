@@ -497,6 +497,10 @@ pub enum Cmd {
         /// Print what would run on each goatnet; run nothing, write no record.
         #[arg(long)]
         dry_run: bool,
+        /// The open record to act on, by its file name without .yaml (needed when the
+        /// component has more than one open record).
+        #[arg(long, value_name = "ID")]
+        record: Option<String>,
     },
     /// A site from nothing to verified: the standup's phases in the doctrine's
     /// order with a fail-closed gate at each end, the observability host as a
@@ -2676,11 +2680,11 @@ fn main() {
             }
         }
         Cmd::Mitigate { list: true, .. } => mitigate::list(&repo),
-        Cmd::Mitigate { component, lift, reason, ack, dry_run, .. } => {
+        Cmd::Mitigate { component, lift, reason, ack, dry_run, record, .. } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "mitigate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                mitigate::run(&repo, &mitigate::Options { component: component.as_deref().unwrap_or(""), reason, ack, lift: *lift, dry_run: *dry_run })
+                mitigate::run(&repo, &mitigate::Options { component: component.as_deref().unwrap_or(""), reason, ack, lift: *lift, dry_run: *dry_run, record: record.as_deref() })
             }
         }
         Cmd::Pins { check } => pins::run(&repo, *check),

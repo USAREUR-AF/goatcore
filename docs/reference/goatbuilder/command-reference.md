@@ -252,6 +252,7 @@ The switch that takes one component off the network while its fix is built (ADR 
 | `--reason <REASON>` | Why the switch is thrown or lifted (recorded) | `` |
 | `--ack <ACK>` | Who throws or lifts it (required: the switch reaches every goatnet) | `` |
 | `--dry-run` | Print what would run on each goatnet; run nothing, write no record |  |
+| `--record <RECORD>` | The open record to act on, by its file name without .yaml (needed when the component has more than one open record) |  |
 
 ## `goatbuilder standup`
 
