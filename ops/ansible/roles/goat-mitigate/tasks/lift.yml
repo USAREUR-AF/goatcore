@@ -6,11 +6,29 @@
   changed_when: (_goat_mitigate_nft.stdout_lines | last | default('')) == 'changed'
   when: goat_mitigate_stanza.switch == 'firewall-close'
 
+- name: "Look for a live {{ goat_mitigate_stanza.route | default('') }}"
+  ansible.builtin.stat:
+    path: "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}"
+  register: _goat_mitigate_live_route
+  when: goat_mitigate_stanza.switch == 'route-off'
+
+# A deploy between the throw and the lift renders the route again: that file is
+# the current one, so it stays and the copy the throw kept is dropped.
 - name: "Put the route {{ goat_mitigate_stanza.route | default('') }} back"
   ansible.builtin.command:
-    argv: [mv, -f, "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}", "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}"]
+    argv: [mv, "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}", "{{ goat_mitigate_route_dir }}/{{ goat_mitigate_stanza.route }}"]
     removes: "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}"
-  when: goat_mitigate_stanza.switch == 'route-off'
+  when:
+    - goat_mitigate_stanza.switch == 'route-off'
+    - not _goat_mitigate_live_route.stat.exists
+
+- name: "Drop the kept copy of {{ goat_mitigate_stanza.route | default('') }}: a deploy wrote the live route"
+  ansible.builtin.file:
+    path: "{{ goat_mitigate_route_keep_dir }}/{{ goat_mitigate_stanza.route }}"
+    state: absent
+  when:
+    - goat_mitigate_stanza.switch == 'route-off'
+    - _goat_mitigate_live_route.stat.exists
 
 - name: "Unmask {{ goat_mitigate_stanza.service | default('') }}"
   ansible.builtin.command:

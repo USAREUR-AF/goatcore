@@ -541,6 +541,19 @@ fn switch_everywhere(
             o.component
         )));
     }
+    if let Some((p, r)) = &open {
+        if r.switch != sw.kind || r.target != sw.target {
+            return Err(refuse(format!(
+                "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch: lift it from a checkout of the stanza it was thrown with, then throw the new one",
+                o.component,
+                p.strip_prefix(repo).unwrap_or(p).display(),
+                r.switch,
+                r.target,
+                sw.kind,
+                sw.target
+            )));
+        }
+    }
     let nets = goatnets(repo, o.component)?;
     if nets.is_empty() {
         return Err(refuse(format!(
@@ -603,7 +616,15 @@ fn switch_everywhere(
         if refused {
             return Ok(EXIT_REFUSED);
         }
-        begin(&mut rec, o.lift, o.reason, o.ack, &now());
+    }
+    // A dry run starts the same in-memory record a real run does, so it lists the same
+    // goatnets; it never writes it.
+    begin(&mut rec, o.lift, o.reason, o.ack, &now());
+    let names: Vec<String> = nets.iter().map(|(g, _)| g.clone()).collect();
+    if !o.dry_run {
+        // On disk before any host changes: a first throw has a record --lift can find,
+        // and a lift is recorded as begun.
+        save(&path, &mut rec, &names)?;
     }
     let row = serde_json::json!({"operator": o.ack, "record": id});
     let mut unfinished = Vec::new();
@@ -617,7 +638,16 @@ fn switch_everywhere(
             ));
             continue;
         }
-        let t = reach(repo, &name, &d.members, o.dry_run)?;
+        if !o.dry_run {
+            // Saved before this goatnet's play changes any host: a run that stops in it
+            // leaves the goatnet unconfirmed, and the next run plays it again.
+            started(rec.goatnets.entry(g.clone()).or_default(), o.lift);
+            save(&path, &mut rec, &names)?;
+        }
+        let t = match reach(repo, &name, &d.members, o.dry_run) {
+            Ok(t) => t,
+            Err(e) => return Err(keep(o, &path, &mut rec, &names, e)),
+        };
         let inv = push::inventory_args(&t);
         let mut hosts = Vec::new();
         let mut missing = Vec::new();
@@ -644,12 +674,16 @@ fn switch_everywhere(
             if !trunk.is_empty() {
                 cmd.env(crate::fresh::TRUNK_ENV, &trunk);
             }
-            let out = cmd.output().map_err(|e| {
-                goat_errors::coded(
-                    "GB-320",
-                    format!("could not start ansible-preflight.sh: {e}"),
-                )
-            })?;
+            let out = match cmd.output() {
+                Ok(out) => out,
+                Err(e) => {
+                    let e = goat_errors::coded(
+                        "GB-320",
+                        format!("could not start ansible-preflight.sh: {e}"),
+                    );
+                    return Err(keep(o, &path, &mut rec, &names, e.into()));
+                }
+            };
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -672,11 +706,13 @@ fn switch_everywhere(
             }
             // The play's exit is not the answer: verify asks each host.
             let (expected, _) = push::expected_hosts(repo, &t, group, "").unwrap_or_default();
-            let vout = push::ansible_cmd(repo, "ansible", &check)
-                .output()
-                .map_err(|e| {
-                    goat_errors::coded("GB-320", format!("could not start ansible: {e}"))
-                })?;
+            let vout = match push::ansible_cmd(repo, "ansible", &check).output() {
+                Ok(out) => out,
+                Err(e) => {
+                    let e = goat_errors::coded("GB-320", format!("could not start ansible: {e}"));
+                    return Err(keep(o, &path, &mut rec, &names, e.into()));
+                }
+            };
             let mut answered = BTreeSet::new();
             for l in String::from_utf8_lossy(&vout.stdout).lines() {
                 let Some((host, seen)) = verify_line(l) else {
@@ -740,6 +776,7 @@ fn switch_everywhere(
             );
             unfinished.push(g.clone());
         }
+        save(&path, &mut rec, &names)?;
     }
     if o.dry_run {
         checks.push(ok_row(
@@ -748,9 +785,7 @@ fn switch_everywhere(
         ));
         return Ok(EXIT_OK);
     }
-    let names: Vec<String> = nets.iter().map(|(g, _)| g.clone()).collect();
-    rec.state = record_state(&rec, &names).into();
-    write_record(&path, &rec)?;
+    save(&path, &mut rec, &names)?;
     let rel = path
         .strip_prefix(repo)
         .unwrap_or(&path)
@@ -822,6 +857,46 @@ fn begin(rec: &mut Record, lift: bool, reason: &str, ack: &str, at: &str) {
     }
 }
 
+/// Write the record with its state over `nets`.
+fn save(path: &Path, rec: &mut Record, nets: &[String]) -> Result<()> {
+    rec.state = record_state(rec, nets).into();
+    write_record(path, rec)
+}
+
+/// A run stopped by `e` after it may have changed hosts: save what it confirmed so far,
+/// then return `e`. A dry run writes nothing.
+fn keep(
+    o: &Options,
+    path: &Path,
+    rec: &mut Record,
+    nets: &[String],
+    e: anyhow::Error,
+) -> anyhow::Error {
+    if o.dry_run {
+        return e;
+    }
+    match save(path, rec, nets) {
+        Ok(()) => e,
+        // Hosts may have changed and the record does not say so: that is the error to read.
+        Err(w) => refuse(format!("{w:#}; the run had stopped on: {e:#}")),
+    }
+}
+
+/// This run is about to play a goatnet: until every host confirms, the goatnet is
+/// not confirmed. A lift that stops here leaves the record `partial`, and a later
+/// throw plays the goatnet again.
+fn started(net: &mut Net, lift: bool) {
+    let why = Some(format!(
+        "{} started, not confirmed",
+        if lift { "lift" } else { "throw" }
+    ));
+    if lift {
+        net.not_lifted = why;
+    } else {
+        net.not_mitigated = why;
+    }
+}
+
 /// Whether this run has nothing left to do on a goatnet.
 fn net_done(n: &Net, lift: bool) -> bool {
     if lift {
@@ -858,7 +933,7 @@ fn record_state(rec: &Record, nets: &[String]) -> &'static str {
     let all = |f: &dyn Fn(&Net) -> bool| nets.iter().all(|g| rec.goatnets.get(g).is_some_and(f));
     if all(&|n| n.lifted_at.is_some()) {
         "lifted"
-    } else if all(&|n| n.verified_at.is_some() && n.lifted_at.is_none()) {
+    } else if all(&|n| n.verified_at.is_some() && n.lifted_at.is_none() && n.not_lifted.is_none()) {
         "thrown"
     } else {
         "partial"
@@ -1296,12 +1371,7 @@ mod tests {
     }
 
     /// alpha is reached and played; bravo cannot be reached.
-    fn bravo_unreachable(
-        _: &Path,
-        name: &str,
-        _: &[String],
-        _: bool,
-    ) -> Result<push::Transport> {
+    fn bravo_unreachable(_: &Path, name: &str, _: &[String], _: bool) -> Result<push::Transport> {
         if name == "bravo" {
             return Err(goat_errors::coded("GB-006", "door to bravo did not open").into());
         }
@@ -1329,7 +1399,10 @@ mod tests {
             .unwrap()
             .expect("a record of the throw that reached alpha");
         assert!(rec.goatnets["alpha"].verified_at.is_some());
-        assert!(rec.goatnets.get("bravo").is_none_or(|n| n.verified_at.is_none()));
+        assert!(rec
+            .goatnets
+            .get("bravo")
+            .is_none_or(|n| n.verified_at.is_none()));
         assert_eq!(rec.state, "partial");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1379,6 +1452,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lift_that_stops_before_it_confirms_leaves_the_record_partial() {
+        let nets = vec!["zagros".to_string()];
+        let mut rec = Record::default();
+        begin(&mut rec, false, "CVE-2026-0001", "ada", "t0");
+        let net = rec.goatnets.entry("zagros".into()).or_default();
+        started(net, false);
+        assert_eq!(record_state(&rec, &nets), "partial");
+        confirm(
+            rec.goatnets.get_mut("zagros").unwrap(),
+            false,
+            "t1",
+            &["core-a".to_string()],
+        );
+        assert_eq!(record_state(&rec, &nets), "thrown");
+        assert!(rec.goatnets["zagros"].not_mitigated.is_none());
+
+        // The lift's run stops after its play started: not thrown, and a throw plays it again.
+        begin(&mut rec, true, "early", "bea", "t2");
+        started(rec.goatnets.get_mut("zagros").unwrap(), true);
+        assert_eq!(record_state(&rec, &nets), "partial");
+        begin(&mut rec, false, "CVE-2026-0001", "ada", "t3");
+        assert!(!net_done(&rec.goatnets["zagros"], false));
+    }
+
+    #[test]
     fn an_open_record_of_another_switch_or_target_is_refused() {
         // The stanza now closes 7447/tcp 7448/udp; the open record closed 9999/tcp.
         let pins = format!(
@@ -1408,7 +1506,10 @@ mod tests {
                 dry_run: true,
             };
             let why = refused(&run(&dir, &o).unwrap());
-            assert!(why.contains("was thrown as firewall-close 9999/tcp"), "{why}");
+            assert!(
+                why.contains("was thrown as firewall-close 9999/tcp"),
+                "{why}"
+            );
             assert!(why.contains("firewall-close 7447/tcp 7448/udp"), "{why}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
