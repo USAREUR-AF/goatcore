@@ -7,6 +7,7 @@ read-only storage, and a write listener on loopback with the fill's password.
 Both carry the service profile. The docker-engine role writes the CA, the
 host's client certificate and its key under /etc/docker/certs.d/<host:port>/
 and leaves daemon.json alone."""
+import importlib.util
 from pathlib import Path
 import unittest
 
@@ -16,6 +17,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = ROOT / "ops/ansible/roles/goat-registry"
 ENGINE = ROOT / "ops/ansible/roles/docker-engine"
+_spec = importlib.util.spec_from_file_location(
+    "container_service_profile", ROOT / "ops/ansible/filter_plugins/container_service_profile.py")
+_csp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_csp)
 
 
 def defaults(role):
@@ -24,6 +29,8 @@ def defaults(role):
 
 def render(name, **over):
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    env.filters.update(_csp.FilterModule().filters())
+    env.filters["bool"] = lambda x: x if isinstance(x, bool) else str(x).lower() in ("1", "true", "yes", "on")
     v = defaults(ROLE)
     v.update(goat_registry_enabled=True, goat_registry_read_bind="192.0.2.10")
     v.update(over)
@@ -83,8 +90,16 @@ class Compose(unittest.TestCase):
         self.assertTrue(any("htpasswd" in v for v in vols), vols)
         self.assertFalse(any("client-ca.crt" in v for v in vols), vols)
 
+    def test_profile_switch_off_by_default(self):
+        self.assertIs(defaults(ROLE)["goat_registry_service_profile"], False)
+
+    def test_profile_filters_render_the_same_services(self):
+        on = yaml.safe_load(render("docker-compose.yml.j2", goat_registry_service_profile=True))["services"]
+        self.assertEqual(on, self.c)
+
     def test_every_service_carries_the_profile(self):
-        for name, s in self.c.items():
+        on = yaml.safe_load(render("docker-compose.yml.j2", goat_registry_service_profile=True))["services"]
+        for name, s in list(self.c.items()) + [(n + " (filters)", v) for n, v in on.items()]:
             self.assertEqual(s["cap_drop"], ["ALL"], name)
             self.assertNotIn("cap_add", s, name)
             self.assertEqual(s["security_opt"], ["no-new-privileges:true"], name)
