@@ -11,7 +11,7 @@ from pathlib import Path
 
 DROP_IN = "/etc/ssh/sshd_config.d/00-goat-host.conf"
 RECEIPT = Path("/run/goat-host-ssh.reloaded")
-SETTINGS = ("permitemptypasswords", "permituserenvironment")
+SETTINGS = ("x11forwarding", "permitemptypasswords", "permituserenvironment")
 
 
 def preflight():

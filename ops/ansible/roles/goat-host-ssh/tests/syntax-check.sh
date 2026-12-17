@@ -84,8 +84,8 @@ SETUP
   inside unlink "$drop"
 
   # A conflicting setting before Include wins. Undo a first install.
-  inside sed -i '1iPermitEmptyPasswords yes' /etc/ssh/sshd_config
-  reject 'Expected permitemptypasswords no for global'
+  inside sed -i '1iX11Forwarding yes' /etc/ssh/sshd_config
+  reject 'Expected x11forwarding no'
   inside test ! -e "$drop"
   inside test ! -e /run/reloads
   inside sed -i '1d' /etc/ssh/sshd_config
@@ -111,7 +111,7 @@ SETUP
   inside stat -c '%u:%g:%a' "$receipt" | grep -Fx 0:0:600
   inside cat "$drop" | diff -u ../files/00-goat-host.conf -
   inside sshd -T -C user=testadmin,addr=127.0.0.1,host=127.0.0.1 |
-    grep -Ex '(permituserenvironment|permitemptypasswords) no' |
+    grep -Ex '(x11forwarding|permituserenvironment|permitemptypasswords) no' |
     sort | diff -u <(tr '[:upper:]' '[:lower:]' < ../files/00-goat-host.conf | sort) -
   marker blocked
   apply_role | grep 'changed=0 .*failed=0'

@@ -16,7 +16,7 @@
 #   journalctl --header | grep 'File path'     # under /var/log/journal
 #   findmnt -o TARGET,OPTIONS /tmp /var/tmp     # nodev,nosuid,noexec
 #   sudo auditctl -l | grep -c 'container_'     # container engine rules
-#   sudo sshd -T | grep -E '^(permitemptypasswords|permituserenvironment) '
+#   sudo sshd -T | grep -E '^(x11forwarding|permitemptypasswords|permituserenvironment) '
 #   sudo aide --check --config /etc/aide/aide.conf   # 0 changes on a fresh database
 #   systemctl list-timers goat-aide-check.timer      # the daily check is on
 #   cat /var/lib/node_exporter/textfile/goat_aide.prom   # after its first run
