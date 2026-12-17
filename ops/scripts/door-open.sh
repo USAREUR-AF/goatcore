@@ -117,25 +117,43 @@ close_door() {
 # that reaches the host settles it.
 # landed is the name the host that answered gives itself; on_target says whether it
 # is the door's target.
-landed=""
+listener() { lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1; }
+landed=""; asked_of=""
 ssh_lands() {
+  asked_of="$(listener)"
   landed="$(ssh -p "$PORT" -o BatchMode=yes -o ConnectTimeout=10 \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
       "${USER_}@127.0.0.1" 'head -n 1 /etc/hostname' </dev/null 2>/dev/null)"
 }
 on_target() { [ "$landed" = "$TARGET" ]; }
+# Recorded only when the listener is still the one that was asked for the name.
 confirm_door() {
   local pid
-  pid="$(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)"
-  if [ -n "$pid" ]; then echo "$pid $TARGET" >"$CONFIRMED_FILE"; else rm -f "$CONFIRMED_FILE"; fi
+  pid="$(listener)"
+  if [ -n "$pid" ] && [ "$pid" = "$asked_of" ]; then echo "$pid $TARGET" >"$CONFIRMED_FILE"; else rm -f "$CONFIRMED_FILE"; fi
 }
-# The listener belongs to the door this script started (its own process group).
+# The listener belongs to the door this script started: it is in that door's process
+# group, which outlives the process that led it. With no listener to see, the door's
+# own process decides.
 ours() {
   local pid left
   pid="$(cat "$PIDFILE" 2>/dev/null)"
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-  left="$(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)"
-  [ -z "$left" ] || [ "$(ps -o pgid= -p "$left" 2>/dev/null | tr -d ' ')" = "$pid" ]
+  [ -n "$pid" ] || return 1
+  left="$(listener)"
+  if [ -z "$left" ]; then kill -0 "$pid" 2>/dev/null; return; fi
+  [ "$(ps -o pgid= -p "$left" 2>/dev/null | tr -d ' ')" = "$pid" ]
+}
+# close_own — stop the door this script started. A listener another session started,
+# which can have taken the port meanwhile, is left alone.
+close_own() {
+  local pid
+  if ours; then close_door; return; fi
+  pid="$(cat "$PIDFILE" 2>/dev/null)"
+  rm -f "$PIDFILE" "$CONFIRMED_FILE"
+  [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null
+  port_open || return 0
+  echo "door-open: port ${PORT} is held by a session this script did not open; it is left alone. Close that session, then open door ${ENV} again." >&2
+  return 1
 }
 
 case "$MODE" in
@@ -180,27 +198,27 @@ if port_open && banner_ok && ssh_lands && on_target; then
   confirm_door
   echo "door ${ENV}: already open, ssh lands on ${TARGET}"
 else
-  if port_open && [ -n "$landed" ] && ! ours; then
-    echo "door-open: port ${PORT} lands on ${landed}, not on ${TARGET}, and this script did not open it. Close that session, then open door ${ENV} again." >&2
+  if port_open && ! ours; then
+    echo "door-open: port ${PORT} lands on ${landed:-a host that gives no name}, not on ${TARGET}, and this script did not open it. Close that session, then open door ${ENV} again." >&2
     exit 1
   fi
   # A listening port whose ssh does not land is a timed-out session holding the
   # port. Kill ours before re-opening, or the new session cannot bind.
-  if port_open && [ -f "$PIDFILE" ]; then
+  if port_open; then
     echo "door ${ENV}: stale session on ${PORT}, replacing it"
-    close_door || exit 1
+    close_own || exit 1
   fi
   open_door
   # A fresh session can hold the port and still pass nothing through. Close
   # it and open one more, once; then a silent door is a refusal, not a hang.
   if ! banner_ok; then
     echo "door ${ENV}: port ${PORT} is listening but no SSH banner came through within ${BANNER_TIMEOUT}s; closing that session and opening a fresh one"
-    close_door || exit 1
+    close_own || exit 1
     open_door
     if ! banner_ok; then
       echo "door-open: GB-006: door ${ENV} did not open: port ${PORT} listens but no SSH banner came through within ${BANNER_TIMEOUT}s, twice (a fresh session each time). The SSM hop holds the port and nothing answers behind it; check that the door peer is a connected peer of the ${ENV} mesh (docs/design/env-doors.md). Last output:" >&2
       tail -5 "$LOGFILE" >&2
-      close_door
+      close_own
       exit 1
     fi
   fi
@@ -214,7 +232,7 @@ else
   fi
   if ! on_target; then
     echo "door-open: a fresh door ${ENV} lands on ${landed:-a host that gives no name}, not on ${TARGET}; closing it. Check the address doors.yaml gives ${TARGET}." >&2
-    close_door
+    close_own
     exit 1
   fi
   confirm_door

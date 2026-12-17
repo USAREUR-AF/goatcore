@@ -183,3 +183,51 @@ while True: s.accept()[0].close()
   [ "$status" -eq 1 ]
   [[ "$output" == *"lands on other-host, not on door-target"* ]]
 }
+
+# another <name>: a session this script did not start, on the same port.
+another() {
+  nohup "$FIXTURE/ops/scripts/env-door.sh" other >/dev/null 2>&1 3>&- &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do listening && break; sleep 1; done
+  listening
+}
+
+@test "a listener this script did not start is left alone when its host gives no name, an old pid file included" {
+  another
+  : > "$FIXTURE/lands-on"
+  mkdir -p "$FIXTURE/tmp/goat-doors"; echo 999999 > "$FIXTURE/tmp/goat-doors/zagros.pid"
+  listener=$(cat "$FIXTURE/listener.pid")
+  run "$FIXTURE/ops/scripts/door-open.sh" zagros 3>&-
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"port $PORT lands on a host that gives no name, not on door-target, and this script did not open it"* ]]
+  alive "$listener"
+}
+
+@test "another session takes the port while the door starts: it is left alone" {
+  # This door never binds; the other session is there by the time the port answers.
+  cp "$FIXTURE/ops/scripts/env-door.sh" "$FIXTURE/bin/real-door"
+  cat > "$FIXTURE/ops/scripts/env-door.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${2:-}" != --print ] || exec "$FIXTURE/bin/real-door" "$@"
+: > "$FIXTURE/starting"; sleep 60
+SH
+  echo other-host > "$FIXTURE/lands-on"
+  ( until [ -e "$FIXTURE/starting" ]; do sleep 0.1; done
+    exec python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$FIXTURE/bin/real-door" other ) >/dev/null 2>&1 3>&- &
+  run "$FIXTURE/ops/scripts/door-open.sh" zagros 3>&-
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"held by a session this script did not open; it is left alone"* ]]
+  alive "$(cat "$FIXTURE/listener.pid")"
+  listening
+}
+
+@test "a door whose first process is gone is still this script's own, and is replaced" {
+  run "$FIXTURE/ops/scripts/door-open.sh" zagros 3>&-
+  [ "$status" -eq 0 ]
+  for _ in 1 2 3 4 5 6 7 8 9 10; do listening && break; sleep 1; done
+  first=$(cat "$FIXTURE/listener.pid")
+  kill -KILL "$(cat "$FIXTURE/tmp/goat-doors/zagros.pid")"
+  : > "$FIXTURE/lands-on"
+  run "$FIXTURE/ops/scripts/door-open.sh" zagros 3>&-
+  [[ "$output" == *"stale session on $PORT, replacing it"* ]]
+  ! alive "$first"
+}
