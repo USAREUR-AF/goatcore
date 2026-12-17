@@ -3,21 +3,22 @@
 | Field | Value |
 |---|---|
 | Status | Built, not deployed: the roles and play below. No host runs them yet; each host is applied only with the host-hardening reviewer's go for that host. |
-| Canon | [ADR 0800](../adr/0800-open-source-edr.md) (goat-auditd is the only source of audit rules) · [ADR 0900](../adr/0900-ubuntu-lts-luks-x86.md) (host hardening goes through goat's own roles; the stock usg-stig playbook and `usg fix` are not run on goat hosts) |
-| Code | `ops/ansible/host-security-services.yml` · `ops/ansible/roles/goat-host-journal/` · `ops/ansible/roles/goat-host-tmp/` · `ops/ansible/roles/goat-auditd/` (container engine watches) · `ops/ansible/roles/goat-aide/` |
+| Canon | [ADR 0800](../adr/0800-open-source-edr.md) (goat-auditd is the only source of audit rules) · [ADR 0900](../adr/0900-ubuntu-lts-luks-x86.md) (x86 host baseline) · [ADR 1181](../adr/1181-bringup-guarantees-operator-access.md) (operator access) |
+| Code | `ops/ansible/host-security-services.yml` · `ops/ansible/roles/goat-host-journal/` · `ops/ansible/roles/goat-host-tmp/` · `ops/ansible/roles/goat-auditd/` (container engine watches) · `ops/ansible/roles/goat-host-ssh/` · `ops/ansible/roles/goat-aide/` |
 | Controls | SI-7 (AIDE), AU-2 and AU-12 (audit rules), AU-11 (journal retention) |
 | Related | [host-audit-and-runtime-detection.md](host-audit-and-runtime-detection.md) · [os-baseline-and-luks.md](os-baseline-and-luks.md) |
 
 ## What the play does, in order
 
-`host-security-services.yml -e target=<one host>` runs four roles on one host per run (a target naming several hosts is refused unless `-e host_security_services_many=true`), then builds the AIDE database last, so it records the finished host.
+`host-security-services.yml -e target=<one host>` runs five roles on one host per run (a target naming several hosts is refused unless `-e host_security_services_many=true`), then builds the AIDE database last, so it records the finished host.
 
 | Step | Role | What it sets on the host |
 |---|---|---|
 | 1 | `goat-host-journal` | `/etc/systemd/journald.conf.d/10-persistent.conf`: `Storage=persistent`, `SystemMaxUse=2G`, `SystemKeepFree=1G`, `MaxRetentionSec=30day` (the `journald_*` variables a goatnet already sets still apply). Restarts journald when the file changes, then checks the journal writes under `/var/log/journal`. `mgmt-host-baseline.yml` writes the same file with the same bytes (below). |
 | 2 | `goat-host-tmp` | `/tmp` and `/var/tmp` mounted `nodev,nosuid,noexec`, live, no reboot. A directory that is not its own mount (stock Ubuntu) becomes a bind mount of itself (`tmp.mount`, `var-tmp.mount` in `/etc/systemd/system`), so its contents stay visible. A directory that is already a mount gets a drop-in with its current options plus these three, then a remount. The role owns these three flags: one taken out of `goat_host_tmp_options` is cleared, also on a mount whose fstab line or unit set it. apt is pointed at `/var/lib/goat-apt-tmp` for debconf config scripts (`APT::ExtractTemplates::TempDir`), which it would otherwise run from `/tmp`. |
 | 3 | `goat-auditd` | The existing STIG rule set, plus the container engine (below). |
-| 4 | `goat-aide` | Installs AIDE, writes `/etc/aide/aide.conf.d/99_goat` (audit tools and excludes, below), checks the configuration parses, writes the daily check (`/usr/local/sbin/goat-aide-check`, `goat-aide-check.service`, `goat-aide-check.timer`) and turns Ubuntu's `dailyaidecheck.timer` off. |
+| 4 | `goat-host-ssh` | Sets `PermitEmptyPasswords no` and `PermitUserEnvironment no` in `/etc/ssh/sshd_config.d/00-goat-host.conf`. |
+| 5 | `goat-aide` | Installs AIDE, writes `/etc/aide/aide.conf.d/99_goat` (audit tools and excludes, below), checks the configuration parses, writes the daily check (`/usr/local/sbin/goat-aide-check`, `goat-aide-check.service`, `goat-aide-check.timer`) and turns Ubuntu's `dailyaidecheck.timer` off. |
 | last | `goat-aide` `init` | `aideinit` when there is no database. An existing database is kept unless `-e goat_aide_reinit=true`: a rebuild after an unreviewed change would record that change as the reference. Then `goat-aide-check.timer` is turned on, only if the database exists: a run that stops earlier leaves the check off instead of failing daily on a missing database. After a build it also starts `goat-aide-check.service` once, in the background, so the result and its alerts match the new database within minutes rather than at the next daily run. |
 
 ## The journal file written by two plays
@@ -38,6 +39,14 @@ One list for Docker and Podman; a path the host does not have is left out when t
 | `container_storage` | `-a always,exit -F path=<root> -F perm=wa` | `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/containers/storage`, and the `data-root` in `/etc/docker/daemon.json` when it names one |
 
 A storage root is a path rule on the directory itself, not a `-w` watch: a `-w` watch on a directory is recursive and would record every write a container makes.
+
+## OpenSSH
+
+The play uses GOAT roles and keeps the existing authentication methods, keys and crypto settings. It leaves the initramfs unlock service alone. Check mode previews the drop-in. On apply, the role runs `sshd -t` and checks that the daemon reads the file and reports both settings as `no` with `sshd -T`. For `sshd -T -C`, the role reads the SSH connection addresses before sudo. With other transports it checks the operator name alone. These checks cover the default Ubuntu service configuration, the global settings and the operator context. Other accounts, source addresses, host names or custom daemon options require separate verification.
+
+After validation the role reloads `ssh.service` unless `/run/goat-host-ssh.reloaded` records a successful reload for the current configuration. The role checks the device, inode and change time of `sshd_config`, the `sshd_config.d` directory and its `*.conf` files. This catches an interrupted install or a removed override. The first apply after reboot also reloads the service. Custom include paths require separate verification.
+
+If validation fails after a write, the role restores the prior file or removes a first install. If reload fails after a write, it also tries to reload the restored configuration and reports failure. Keep the current session open until a fresh operator login succeeds. Verify each affected access path before recording host compliance.
 
 ## AIDE
 
