@@ -81,6 +81,7 @@ on:
       - 'ops/ansible/filter_plugins/**'
       - 'tests/ansible_filter_plugins/test_acl_scope.py'
       - '.github/workflows/netbird-acl-parity.yml'
+      - 'ops/ci/pip/requirements-ci-ansible-2.20.11.txt'
 
 concurrency:
   group: netbird-acl-parity-${{ github.ref }}
@@ -99,7 +100,7 @@ jobs:
         with:
           python-version: '3.x'
       - name: Install PyYAML, Jinja2, ansible-core and pytest
-        run: pip install --no-input pyyaml jinja2 ansible-core pytest
+        run: pip install --no-input --require-hashes --no-deps -r ops/ci/pip/requirements-ci-ansible-2.20.11.txt
       # On this tree they judge the example taxonomy and the matrix generated
       # from ops/warrant/demo; a goatnet's environment repository runs them
       # again on its own pair.
