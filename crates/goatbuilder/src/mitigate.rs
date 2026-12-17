@@ -795,7 +795,19 @@ fn switch_everywhere(
                 ));
             }
             // The play's exit is not the answer: verify asks each host.
-            let (expected, _) = push::expected_hosts(repo, &t, group, "").unwrap_or_default();
+            // Without the hosts the group should have, a host that did not answer is not
+            // seen as missing: the goatnet is not confirmed.
+            let expected = match push::expected_hosts(repo, &t, group, "") {
+                Ok((hosts, _)) => hosts,
+                Err(e) => {
+                    checks.push(bad_row(
+                        g,
+                        format!("{group}: the inventory could not be read ({e}): not confirmed"),
+                    ));
+                    missing.push(group.clone());
+                    Vec::new()
+                }
+            };
             let vout = match push::ansible_cmd(repo, "ansible", &check).output() {
                 Ok(out) => out,
                 Err(e) => {
@@ -826,7 +838,7 @@ fn switch_everywhere(
                 checks.push(bad_row(g, format!("{h}: did not answer verify")));
                 missing.push(h.clone());
             }
-            if expected.is_empty() && answered.is_empty() {
+            if expected.is_empty() && answered.is_empty() && !missing.contains(group) {
                 checks.push(bad_row(g, format!("{group}: no host answered verify")));
                 missing.push(group.clone());
             }
