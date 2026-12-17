@@ -81,8 +81,24 @@ def build_push(**inputs):
     return "\n      - uses: docker/build-push-action@0000000000000000000000000000000000000000 # v7\n        with:\n" + lines
 
 
-def check(workflows, pins=None):
-    return mod.problems(workflows, pins or {})
+def approved_for(workflows, kinds="provenance+sbom"):
+    """APPROVED's text with a line for every named verify step in these workflows."""
+    lines = []
+    for name, text in workflows.items():
+        w = mod.load_yaml(text)
+        for jn, job in mod.jobs_of(w).items():
+            for s in (job or {}).get("steps") or []:
+                if isinstance(s, dict) and mod.verify_step(s) and s.get("name"):
+                    lines.append(mod.approved_line(name, jn, s, job, w, kinds))
+    return "\n".join(lines)
+
+
+def check(workflows, pins=None, approved=None, kinds="provenance+sbom"):
+    """The checker's problems, with the workflows' verify steps approved unless
+    approved (APPROVED's text) is given."""
+    if approved is None:
+        approved = approved_for(workflows, kinds)
+    return mod.problems(workflows, pins or {}, approved=approved)
 
 
 def has(got, *parts):
@@ -115,6 +131,23 @@ class ReleaseFiles(unittest.TestCase):
         files = run('gh release create "$TAG" --title="Release notes" dist/tool')
         self.assertTrue(has(check({"q.yml": workflow(files)}), "without an actions/attest-build-provenance step"))
 
+    def test_gh_flags_before_release_and_the_upload_host_are_assets(self):
+        for line in ('gh -R "$GITHUB_REPOSITORY" release upload "$TAG" dist/tool',
+                     'gh --repo "$GITHUB_REPOSITORY" release create "$TAG" dist/tool',
+                     'gh api -X POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/1/assets?name=tool" --input dist/tool',
+                     'curl -sS -X POST --data-binary @dist/tool "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/1/assets?name=tool"'):
+            self.assertTrue(has(check({"a.yml": workflow(run(line))}), "without an actions/attest-build-provenance step"), line)
+        self.assertEqual(check({"v.yml": workflow(run('gh -R "$GITHUB_REPOSITORY" release view "$TAG"'))}), [])
+
+    def test_a_composite_action_that_publishes_or_pushes_is_refused(self):
+        def action(step):
+            return "name: a\nruns:\n  using: composite\n  steps:\n" + step.lstrip("\n") + "\n        shell: bash\n"
+        got = mod.problems({}, {}, {".github/actions/up/action.yml": action(run('gh release upload "$TAG" dist/tool'))})
+        self.assertTrue(has(got, ".github/actions/up/action.yml: the composite action attaches release files"), got)
+        got = mod.problems({}, {}, {".github/actions/push/action.yml": action(run("docker push ghcr.io/example-org/tool:1"))})
+        self.assertTrue(has(got, "the composite action pushes an image"), got)
+        self.assertEqual(mod.problems({}, {}, {".github/actions/ok/action.yml": action(run("echo hi"))}), [])
+
     def test_gh_release_create_with_files_and_upload_are_assets(self):
         create = run('gh release create "$TAG" --title "t" \\\n  dist/tool SHA256SUMS')
         self.assertTrue(has(check({"c.yml": workflow(create)}), "without an actions/attest-build-provenance step"))
@@ -122,12 +155,20 @@ class ReleaseFiles(unittest.TestCase):
         self.assertTrue(has(check({"u.yml": workflow(upload)}), "without an actions/attest-build-provenance step"))
 
 
+SPDX = "https://spdx.dev/Document/v2.3"
 VERIFY = run(f"""
-    gh attestation verify dist/tool --bundle p.jsonl --repo "$GITHUB_REPOSITORY" \\
+    set -euo pipefail
+    gh attestation verify "dist/tool" --bundle "p.jsonl" --repo "$GITHUB_REPOSITORY" \\
       --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/r.yml" --source-ref "$GITHUB_REF"
-    gh attestation verify dist/tool --bundle s.jsonl --repo "$GITHUB_REPOSITORY" \\
-      --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/r.yml" --source-ref "$GITHUB_REF" \\
-      --predicate-type {mod.SPDX}""")
+    gh attestation verify "dist/tool" --bundle "s.jsonl" --repo "$GITHUB_REPOSITORY" \\
+      --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/r.yml" --predicate-type {SPDX} \\
+      --source-ref "$GITHUB_REF"
+""").replace("      - run: |", "      - name: Verify the attestations\n        run: |")
+
+
+def with_key(step, line):
+    """The verify step with one more key, before its run:."""
+    return step.replace("        run: |", f"        {line}\n        run: |", 1)
 
 
 def staged(attest_steps=None, verify=VERIFY, release_if=None, attest_if=None, reproduce=True, needs_attest=True):
@@ -182,27 +223,18 @@ class PublishOrder(unittest.TestCase):
 
     def test_an_if_or_continue_on_error_on_the_verify_step_is_refused(self):
         for key in ("if: false", "continue-on-error: true"):
-            v = VERIFY.replace("      - run: |", f"      - {key}\n        run: |")
+            v = with_key(VERIFY, key)
             got = check({"r.yml": staged(verify=v)})
-            self.assertTrue(has(got, "conditional gh attestation verify", "no gh attestation verify of its provenance",
-                                "no gh attestation verify of its sbom"), (key, got))
+            self.assertTrue(has(got, "conditional gh attestation verify", "no approved gh attestation verify of its provenance",
+                                "no approved gh attestation verify of its sbom"), (key, got))
 
     def test_no_verify_is_refused(self):
         got = check({"r.yml": staged(verify=None)})
-        self.assertTrue(has(got, "no gh attestation verify of its provenance", "no gh attestation verify of its sbom"), got)
+        self.assertTrue(has(got, "no approved gh attestation verify of its provenance", "no approved gh attestation verify of its sbom"), got)
 
-    def test_a_verify_without_source_ref_is_refused(self):
-        got = check({"r.yml": staged(verify=VERIFY.replace(' --source-ref "$GITHUB_REF"', ""))})
-        self.assertTrue(has(got, "no gh attestation verify of its provenance", "no gh attestation verify of its sbom"), got)
-
-    def test_a_verify_without_signer_workflow_is_refused(self):
-        v = re.sub(r'--signer-workflow "[^"]*" ', "", VERIFY)
-        self.assertTrue(has(check({"r.yml": staged(verify=v)}), "no gh attestation verify of its provenance"))
-
-    def test_a_verify_of_provenance_only_is_refused(self):
-        v = VERIFY.split("    gh attestation verify dist/tool --bundle s.jsonl")[0]
-        got = check({"r.yml": staged(verify=v)})
-        self.assertTrue(has(got, "no gh attestation verify of its sbom"), got)
+    def test_a_verify_approved_for_provenance_only_is_refused(self):
+        got = check({"r.yml": staged()}, kinds="provenance")
+        self.assertTrue(has(got, "no approved gh attestation verify of its sbom"), got)
         self.assertFalse(has(got, "of its provenance"), got)
 
     def test_no_reproduce_is_refused_unless_its_row_is_designed(self):
@@ -226,31 +258,14 @@ class PublishOrder(unittest.TestCase):
             self.assertTrue(has(got, "no reproduce job", "no unconditional provenance attestation"), (cond, got))
         self.assertEqual(check({"r.yml": staged(release_if="${{ !cancelled() && (needs.attest.result == 'success') }}")}), [])
 
-    def test_a_verify_that_cannot_fail_its_step_counts_as_none(self):
-        last = '--predicate-type %s' % mod.SPDX
-        for v in (VERIFY.replace(last, last + " || true"),
-                  VERIFY.replace("      - run: |\n", "      - run: |\n          set +e\n"),
-                  VERIFY.replace("      - run: |\n", "      - run: |\n          set +o errexit\n"),
-                  VERIFY.replace("          gh attestation verify dist/tool --bundle s.jsonl",
-                                 "          if gh attestation verify dist/tool --bundle s.jsonl").replace(last, last + "; then :; fi")):
-            self.assertNotEqual(v, VERIFY)
-            got = check({"r.yml": staged(verify=v)})
-            self.assertTrue(has(got, "no gh attestation verify of its provenance",
-                                "no gh attestation verify of its sbom"), (v, got))
-
-    def test_the_sbom_predicate_counts_only_as_an_argument(self):
-        prov = VERIFY.split("    gh attestation verify dist/tool --bundle s.jsonl")[0]
-        commented = prov + "\n          # SBOM predicate: --predicate-type %s" % mod.SPDX
-        got = check({"r.yml": staged(verify=commented)})
-        self.assertTrue(has(got, "no gh attestation verify of its sbom"), got)
-        wrapped = run(f"""
-            verify() {{
-              gh attestation verify dist/tool --bundle "$1" --repo "$GITHUB_REPOSITORY" \\
-                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/r.yml" --source-ref "$GITHUB_REF" "${{@:2}}"
-            }}
-            verify p.jsonl
-            verify s.jsonl --predicate-type {mod.SPDX}""")
-        self.assertEqual(check({"r.yml": staged(verify=wrapped)}), [])
+    def test_a_status_function_in_any_case_drops_the_need_unless_a_term_restores_it(self):
+        for cond in ("${{ success() || github.event_name == 'push' }}", "${{ Always() }}", "${{ always( ) }}",
+                     "${{ !Cancelled() }}", "${{ FAILURE() || needs.attest.result == 'success' }}"):
+            got = check({"r.yml": staged(release_if=cond)})
+            self.assertTrue(has(got, "no reproduce job", "no unconditional provenance attestation"), (cond, got))
+        for cond in ("${{ success() && github.ref_type == 'tag' }}", "${{ Success( ) }}",
+                     "${{ Always() && needs.attest.result == 'success' }}"):
+            self.assertEqual(check({"r.yml": staged(release_if=cond)}), [], cond)
 
     def test_every_reproduce_exemption_names_a_row_still_designed(self):
         doc = (ROOT / "docs/design/reproducible-builds-checked.md").read_text()
@@ -264,6 +279,74 @@ class PublishOrder(unittest.TestCase):
             self.assertIn(row, rows, f"{wf}: row {row} is not in reproducible-builds-checked.md section 5")
             self.assertIn(wf, " ".join(rows[row]), f"{wf}: row {row} does not name it")
             self.assertEqual(rows[row][-1], "Designed", f"{wf}: row {row} is {rows[row][-1]}: remove the exemption")
+
+
+class ApprovedSteps(unittest.TestCase):
+    """A gh attestation verify step counts only by its line in release-verify-steps.txt:
+    a digest of the whole step and of the job and workflow settings that run it."""
+    BASE = staged()
+    LINES = approved_for({"r.yml": BASE})
+
+    def refused(self, text, *parts):
+        got = check({"r.yml": text}, approved=self.LINES)
+        self.assertTrue(has(got, "runs gh attestation verify and is not approved", "A reviewer reads the step's text",
+                            *parts), got)
+
+    def test_the_approved_step_passes(self):
+        self.assertEqual(len(self.LINES.splitlines()), 1)
+        self.assertEqual(check({"r.yml": self.BASE}, approved=self.LINES), [])
+
+    def test_any_change_to_the_step_or_what_runs_it_is_refused(self):
+        b = self.BASE
+        line = "r.yml | attest | Verify the attestations | <provenance|sbom|provenance+sbom> | sha256:"
+        for changed in (b.replace('--bundle "p.jsonl"', '--bundle "q.jsonl"'),
+                        with_key(b, "shell: bash"),
+                        with_key(b, "continue-on-error: true"),
+                        b.replace("  attest:\n", "  attest:\n    continue-on-error: true\n"),
+                        b.replace("  attest:\n", "  attest:\n    defaults:\n      run:\n        shell: sh\n"),
+                        b.replace("jobs:\n", "defaults:\n  run:\n    shell: sh\njobs:\n", 1),
+                        b.replace("  attest:\n", "  attest:\n    env:\n      BASH_ENV: ./setup.sh\n"),
+                        b.replace("jobs:\n", "env:\n  BASH_ENV: ./setup.sh\njobs:\n", 1),
+                        b.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-22.04\n", 1),
+                        b.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    container: alpine:3\n", 1)):
+            self.assertNotEqual(changed, b)
+            self.refused(changed, "its approved line has another digest", line)
+
+    def test_the_reviewers_shapes_fail_the_same_way(self):
+        b = self.BASE
+        for changed in (b.replace('"$GITHUB_REF"\n  release:', '"$GITHUB_REF" || true\n  release:'),
+                        b.replace("set -euo pipefail", "set -euo pipefail\n          set +e"),
+                        b.replace('          gh attestation verify "dist/tool" --bundle "s.jsonl"',
+                                  '          echo gh attestation verify "dist/tool" --bundle "s.jsonl"')):
+            self.assertNotEqual(changed, b)
+            self.refused(changed, "its approved line has another digest", "no approved gh attestation verify of its provenance")
+
+    def test_an_unused_or_malformed_line_is_refused(self):
+        gone = self.LINES + "\nother.yml | j | Gone | sbom | sha256:" + "0" * 64
+        got = check({"r.yml": self.BASE}, approved=gone)
+        self.assertEqual(got, [mod.APPROVED + ": the line for other.yml | j | Gone matches no verify step: remove it"])
+        got = check({"r.yml": self.BASE}, approved=self.LINES + "\nr.yml | attest | x | both | sha256:1")
+        self.assertTrue(has(got, "not `workflow | job | step | provenance, sbom or provenance+sbom | sha256:<digest>`"), got)
+
+    def test_a_verify_step_needs_a_name_it_alone_has_in_its_job(self):
+        twice = "\n      - name: Verify the attestations\n        run: echo done"
+        got = check({"r.yml": staged(attest_steps=[PROVENANCE, ASSET_SBOM, twice])})
+        self.assertTrue(has(got, "the name 'Verify the attestations' used twice", "no approved gh attestation verify"), got)
+        unnamed = VERIFY.replace("      - name: Verify the attestations\n        run: |", "      - run: |")
+        got = check({"r.yml": staged(verify=unnamed)})
+        self.assertTrue(has(got, "a gh attestation verify step with no name"), got)
+
+    def test_a_publish_step_beside_a_verify_may_not_call_a_status_function(self):
+        ok = workflow(PROVENANCE, ASSET_SBOM, VERIFY, release())
+        self.assertEqual(check({"wg-cp0-release.yml": ok}), [])
+        for cond in ("${{ always() }}", "${{ Success( ) && github.ref_type == 'tag' }}", "${{ !cancelled() }}"):
+            got = check({"wg-cp0-release.yml": workflow(PROVENANCE, ASSET_SBOM, VERIFY, step_if(release(), cond))})
+            self.assertTrue(has(got, "with a status function in its if:, beside a verify step"), (cond, got))
+
+    def test_the_real_file_holds_the_nine_steps(self):
+        lines, bad = mod.parse_approved((ROOT / mod.APPROVED).read_text())
+        self.assertEqual(bad, [])
+        self.assertEqual(len(lines), 9)
 
 
 class Images(unittest.TestCase):

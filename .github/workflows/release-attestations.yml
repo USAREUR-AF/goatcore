@@ -7,7 +7,8 @@
 # without a provenance step and an SBOM step, one that pushes a ghcr.io image
 # without the attest-image action, a registry-bound image build that leaves
 # BuildKit's attestations on, and a pin with image_workflow: null whose image a
-# goatcore workflow pushes. It runs when any of those files changes.
+# goatcore workflow pushes, and a gh attestation verify step without its approved
+# line in ops/ci/release-verify-steps.txt. It runs when any of those files changes.
 
 name: release-attestations
 
@@ -18,6 +19,7 @@ on:
       - '.github/actions/**'
       - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/check-release-attestations.py'
+      - 'ops/ci/release-verify-steps.txt'
       - 'tests/test_release_attestations.py'
   push:
     branches: [main]
@@ -26,6 +28,7 @@ on:
       - '.github/actions/**'
       - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/check-release-attestations.py'
+      - 'ops/ci/release-verify-steps.txt'
       - 'tests/test_release_attestations.py'
   workflow_dispatch:
 

@@ -1,0 +1,15 @@
+# The gh attestation verify steps a release may count, one per workflow | job | step name,
+# with the attestations each proves and the digest check-release-attestations.py computes
+# over the step and the job and workflow settings that change how it runs. Add or change a
+# line only after a reviewer has read the step's text for a verify that cannot fail; the
+# checker prints the line to add. docs/design/sbom-and-provenance.md section 6.
+
+_release-binary.yml | checksums | Stage the provenance and the SBOM attestations, then verify each against its asset | provenance+sbom | sha256:fcd03f4cbc69ea569419702d967765b8fe40da1a87bec67de4981d98b98bef99
+goat-pod-api-release.yml | sign | Stage the provenance as goat-pod-api.intoto.jsonl, then verify it for each asset | provenance | sha256:22f4a4ff678193d91497cc950abd3131aad968afcb6651c4a9fe466993bffecd
+goat-pod-api-release.yml | sign | Stage the SBOM attestations as goat-pod-api.spdx.intoto.jsonl, then verify one for each binary | sbom | sha256:911065b124d8bcfaff9837c4fda7a9a76ebb61feef72b55814264da4ba317ba6
+grant-crypto-sdk-release.yml | checksums | Stage the provenance as grant-crypto-sdk.intoto.jsonl, then verify it for each asset | provenance | sha256:cbe42efda29116dae078665f7bf305c00871bab3fc5ee9f94cb7b8d77d3249d3
+grant-crypto-sdk-release.yml | checksums | Stage the SBOM attestations as grant-crypto-sdk.spdx.intoto.jsonl, then verify one for each tarball but the docs | sbom | sha256:aaa8d1edf6fe48151a8dc0189b7ab2ea23bff56af6c3d2fb592d52e07e8b182b
+snitch.yml | sign | Stage the provenance as snitch.intoto.jsonl, then verify it for each binary | provenance | sha256:36ca558cdfaae652bc073b86b222c3ad9901077a5139ecb155d5c02b4a9f8e60
+snitch.yml | sign | Stage the SBOM attestations as snitch.spdx.intoto.jsonl, then verify one for each binary | sbom | sha256:035578a630ab0a13e8e5773f52ef56ccb51d2c6c0f1b59fcbbfc969c2c57a756
+wg-cp0-release.yml | sign | Stage the provenance as wg-cp0.intoto.jsonl, then verify it for each asset | provenance | sha256:e4cbd9ff16a3374dc81e290fe02c38a5f35c7d6c6e1fcc04a7a6701569159886
+wg-cp0-release.yml | sign | Stage the SBOM attestations as wg-cp0.spdx.intoto.jsonl, then verify one for each asset | sbom | sha256:cda4bbd7169c56cf614ef07aec9dae7b41d6c73f41e0a1980bc50308286d6412

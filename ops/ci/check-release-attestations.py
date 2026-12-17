@@ -39,12 +39,28 @@ switch it off or let it fail without failing its job: no step if:, and no
 continue-on-error on the step or its job other than a literal false. A step that
 does not count is named, and the workflow is refused.
 
+A gh attestation verify step is not judged from its shell text. It counts only
+when ops/ci/release-verify-steps.txt (goat-owners) has its line: workflow, job
+and step name, the attestations it proves, and a digest of the whole step with
+the job's env, defaults, container, runs-on and continue-on-error and the
+workflow's env and defaults. A verify step without its line is refused, and the
+message prints the line to add once a reviewer has read the step's text for a
+verify that cannot fail; a line that matches no step is refused. A publish step
+in a verify step's job may not call a status function in its if:. An earlier
+step in the same job can still change the environment through GITHUB_ENV or
+GITHUB_PATH. A composite action under .github/actions that attaches release
+files or pushes an image is refused. A job requires a need to succeed as requires() states: a status
+function in its if: (any case) drops the requirement unless a top-level && term
+restores it.
+
 The granularity is the workflow: whether each asset a workflow names has its own
 attestation is checked when the workflow runs, by its gh attestation verify step.
 
     check-release-attestations.py [--repo DIR]
 """
 import argparse
+import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -112,11 +128,16 @@ def joined_lines(script):
     return re.sub(r"\\\n\s*", " ", script).splitlines()
 
 
+# gh, then any global flags (`gh -R owner/repo release upload`), then the command.
+GH = r"\bgh(?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+(?!release\b)[^\s-]\S*)?)*\s+"
+
+
 def gh_release_files(line):
-    """True when a `gh release upload`, or a `gh release create` given files, is on the line."""
-    if re.search(r"\bgh\s+release\s+upload\b", line):
+    """True when a `gh release upload`, a `gh release create` given files, or a call
+    to GitHub's upload host (uploads.github.com: `gh api`, curl) is on the line."""
+    if re.search(GH + r"release\s+upload\b", line) or "uploads.github.com" in line:
         return True
-    m = re.search(r"\bgh\s+release\s+create\b(.*)", line)
+    m = re.search(GH + r"release\s+create\b(.*)", line)
     if not m:
         return False
     # A word is a run of quoted and unquoted parts, so --title="Release notes" is one.
@@ -376,7 +397,6 @@ def pushed_image_names(text, workflow):
 
 
 REPRODUCE = "./.github/workflows/_reproduce-binary.yml"
-SPDX = "https://spdx.dev/Document/v2.3"
 # Release workflows whose rebuild-and-compare (ADR 1316) is designed, not built, each
 # with its row in docs/design/reproducible-builds-checked.md section 5. They must still
 # attest and verify before they publish; the reproduce step is required of them once
@@ -395,19 +415,27 @@ def needs_of(job):
     return [n] if isinstance(n, str) else list(n)
 
 
+STATUS = re.compile(r"\b(?:always|cancelled|failure|success)\s*\(\s*\)", re.I)
+
+
 def requires(job, dep):
-    """True when `job` runs only if `dep` succeeded: GitHub's default for a need,
-    unless the job's if: overrides it (always(), !cancelled(), failure()) without
-    holding it to needs.<dep>.result == 'success' as a top-level && term, with no
-    top-level || (so `... && (needs.d.result == 'success' || ...)` does not)."""
+    """True when `job` runs only if `dep` succeeded. GitHub requires every need
+    to succeed unless the job's if: calls a status function (always(),
+    cancelled(), failure(), success(); names in any case). With one, the need
+    is required only when the condition has no top-level || and either
+    needs.<dep>.result == 'success' is one of its top-level && terms, or every
+    status function in it is a bare success() term."""
     cond = str((job or {}).get("if", ""))
-    if not re.search(r"always\(\)|cancelled\(\)|failure\(\)", cond):
+    if not STATUS.search(cond):
         return True
     s = normalised(cond)
     if "${{" in s or top_level_or(s):
         return False
-    want = re.compile(r"needs\.%s\.result\s*==\s*'success'" % re.escape(dep))
-    return any(want.fullmatch(t) for t in and_terms(s))
+    terms = and_terms(s)
+    want = re.compile(r"needs\.%s\.result\s*==\s*'success'" % re.escape(dep), re.I)
+    if any(want.fullmatch(t) for t in terms):
+        return True
+    return all(re.fullmatch(r"success\s*\(\s*\)", t, re.I) for t in terms if STATUS.search(t))
 
 
 def required_ancestors(jobs, name):
@@ -445,44 +473,98 @@ def why_conditional(step, job):
     return None
 
 
+# A verify step is not judged from its shell text. Each one is compared, whole, with
+# an approved copy: APPROVED holds one line per workflow, job and step name, with
+# the kinds the step proves and a digest of the parsed step (every key) and of what
+# can change how it runs: the job's env, defaults, container, runs-on and
+# continue-on-error, and the workflow's env and defaults (a BASH_ENV there runs
+# before the step's script). A reviewer reads a step's text for a verify that
+# cannot fail before its line is added; CODEOWNERS holds the file to goat-owners.
+APPROVED = "ops/ci/release-verify-steps.txt"
 VERIFY = re.compile(r"\bgh\s+attestation\s+verify\b")
-SPDX_PREDICATE = re.compile(r"--predicate-type(?:\s+|=)[\"']?" + re.escape(SPDX) + r"[\"']?(?:\s|$)")
+KINDS = {"provenance": {"provenance"}, "sbom": {"sbom"}, "provenance+sbom": {"provenance", "sbom"}}
 
 
-def verify_fails_its_step(run, call):
-    """True when a failed gh attestation verify on this line fails the step: the
-    script does not turn errexit off, and the call is not caught by ||, an if,
-    a while or a leading !."""
-    if re.search(r"^\s*set\s+(\+[a-z]*e|\+o\s+errexit)", run, re.M):
-        return False
-    before = call[:VERIFY.search(call).start()]
-    if re.search(r"(^|[;&|(]\s*)(if|while|until|!)\s+$", before) or "||" in call:
-        return False
-    return True
+def verify_step(step):
+    """True for a step whose text has gh attestation verify."""
+    return bool(VERIFY.search(" ".join(str(v) for v in step.values())))
 
 
-def verify_kinds(step):
-    """For a step running gh attestation verify with --signer-workflow and
-    --source-ref on every call, each call able to fail the step: which predicates
-    it checks. 'provenance' for a call with no SPDX --predicate-type; 'sbom' when
-    the SPDX predicate is given as a --predicate-type argument on a line that is
-    not a comment, on the call or to a shell function wrapping it."""
-    run = str(step.get("run", ""))
-    calls = [l.split(" #", 1)[0] for l in joined_lines(run) if VERIFY.search(l) and not l.lstrip().startswith("#")]
-    if not calls or not all("--signer-workflow" in c and "--source-ref" in c for c in calls):
+def step_digest(step, job, workflow):
+    job, workflow = job or {}, workflow or {}
+    body = {"step": step,
+            "job": {k: job.get(k) for k in ("env", "defaults", "container", "runs-on", "continue-on-error")},
+            "workflow": {k: workflow.get(k) for k in ("env", "defaults")}}
+    return "sha256:" + hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def step_key(name, jn, step, job):
+    return (name, jn, str(step.get("name") or ""))
+
+
+def approved_line(name, jn, step, job, workflow, kinds="<provenance|sbom|provenance+sbom>"):
+    return " | ".join(step_key(name, jn, step, job) + (kinds, step_digest(step, job, workflow)))
+
+
+def parse_approved(text):
+    """APPROVED's lines: {(workflow, job, step): (kinds, digest)}, and its problems."""
+    out, bad = {}, []
+    for n, line in enumerate(str(text or "").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = [c.strip() for c in line.split(" | ")]
+        if len(cells) != 5 or cells[3] not in KINDS or not re.fullmatch(r"sha256:[0-9a-f]{64}", cells[4]):
+            bad.append(f"{APPROVED} line {n}: not `workflow | job | step | provenance, sbom or provenance+sbom | sha256:<digest>`")
+            continue
+        out[tuple(cells[:3])] = (KINDS[cells[3]], cells[4])
+    return out, bad
+
+
+def named_once(step, job):
+    label = step.get("name")
+    return bool(label) and sum(1 for s in (job or {}).get("steps") or []
+                               if isinstance(s, dict) and s.get("name") == label) == 1
+
+
+def approved_kinds(approved, name, jn, step, job, workflow):
+    """The kinds an approved verify step proves; empty for any other step, and for
+    one whose name is not its alone in its job."""
+    entry = approved.get(step_key(name, jn, step, job))
+    if not entry or not named_once(step, job) or entry[1] != step_digest(step, job, workflow):
         return set()
-    if not all(verify_fails_its_step(run, c) for c in calls):
-        return set()
-    kinds = set()
-    if any(not SPDX_PREDICATE.search(c) for c in calls):
-        kinds.add("provenance")
-    code = [l.split(" #", 1)[0] for l in joined_lines(run) if not l.lstrip().startswith("#")]
-    if any(SPDX_PREDICATE.search(l) for l in code):
-        kinds.add("sbom")
-    return kinds
+    return entry[0]
 
 
-def publish_order_problems(name, workflow):
+def verify_step_problems(name, workflow, approved, seen):
+    """Every verify step must match its approved line, named once in its job; seen
+    collects the keys found. A publish step in a verify step's job may not call a
+    status function in its if:, which would publish after the verify failed."""
+    out = []
+    for jn, job in jobs_of(workflow).items():
+        steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
+        verifies = [s for s in steps if verify_step(s)]
+        for s in steps:
+            if verifies and attaches_release_files(s) and STATUS.search(str(s.get("if", ""))):
+                out.append(f"{name}: job '{jn}' publishes in '{s.get('name') or s.get('uses')}' with a status "
+                           "function in its if:, beside a verify step: it would publish after the verify failed")
+        for step in verifies:
+            key = step_key(name, jn, step, job)
+            seen.add(key)
+            if not named_once(step, job):
+                out.append(f"{name}: job '{jn}' has a gh attestation verify step with "
+                           f"{'no name' if not key[2] else 'the name ' + repr(key[2]) + ' used twice'}: "
+                           f"each is approved in {APPROVED} by a name it alone has in its job")
+                continue
+            if approved_kinds(approved, name, jn, step, job, workflow):
+                continue
+            changed = " (its approved line has another digest: the step or its job changed)" if key in approved else ""
+            out.append(f"{name}: job '{jn}' step '{key[2]}' runs gh attestation verify and is not approved in "
+                       f"{APPROVED}{changed}. A reviewer reads the step's text for a verify that cannot fail; "
+                       f"then the line is: {approved_line(name, jn, step, job, workflow)}")
+    return out
+
+
+def publish_order_problems(name, workflow, approved):
     """Per job that attaches release files: reproduce -> attest -> verify -> publish,
     each in a job the publishing job requires, or earlier in its own steps."""
     jobs = jobs_of(workflow)
@@ -505,7 +587,7 @@ def publish_order_problems(name, workflow):
         for jn, js in before.items():
             for i, s in enumerate(js):
                 label = s.get("name") or s.get("uses") or "a step"
-                if verify_kinds(s):
+                if approved_kinds(approved, name, jn, s, jobs.get(jn), workflow):
                     why = why_conditional(s, jobs.get(jn))
                     if why:
                         dead.append(f"{where} after a conditional gh attestation verify in '{jn}' "
@@ -531,14 +613,14 @@ def publish_order_problems(name, workflow):
         for kind, spot in att.items():
             if spot is None:
                 continue
-            if not any(kind in verify_kinds(s) and unconditional(s, jobs.get(jn)) and after(spot, jn, i)
+            if not any(kind in approved_kinds(approved, name, jn, s, jobs.get(jn), workflow) and unconditional(s, jobs.get(jn)) and after(spot, jn, i)
                        for jn, js in before.items() for i, s in enumerate(js)):
-                out.append(f"{where} with no gh attestation verify of its {kind} attestation "
-                           "(with --signer-workflow and --source-ref) between attesting and publishing")
+                out.append(f"{where} with no approved gh attestation verify of its {kind} attestation "
+                           f"({APPROVED}) between attesting and publishing")
     return out
 
 
-def workflow_problems(name, text):
+def workflow_problems(name, text, approved, seen):
     """Problems of one workflow file, and the ghcr.io image names it pushes."""
     if name in OUTSIDE:
         return [], set()
@@ -556,7 +638,8 @@ def workflow_problems(name, text):
                 f"{name}: attaches release files without an SBOM step (attest-asset-sbom, or actions/attest with sbom-path)"
             )
 
-    problems += publish_order_problems(name, workflow)
+    problems += verify_step_problems(name, workflow, approved, seen)
+    problems += publish_order_problems(name, workflow, approved)
 
     if pushes_image(workflow):
         images = [(j, s) for j, s in job_steps_of(workflow) if uses(s, ATTEST_IMAGE)]
@@ -596,14 +679,39 @@ def pin_problems(pins, pushed):
     return problems
 
 
-def problems(workflows, pins):
-    """workflows: {file name: text}; pins: the parsed fleet-pins.yaml."""
-    found, pushed = [], {}
+def action_problems(actions):
+    """actions: {path under .github/actions: action.yml text}. A composite action
+    that attaches release files or pushes an image would publish from inside a
+    step the publishing job's checks do not see: a release is published, and an
+    image pushed, only from a workflow's own steps."""
+    out = []
+    for name in sorted(actions):
+        action = load_yaml(actions[name]) or {}
+        for step in ((action.get("runs") or {}).get("steps") or []):
+            if not isinstance(step, dict):
+                continue
+            what = ("attaches release files" if attaches_release_files(step)
+                    else "pushes an image" if step_pushes(step) else None)
+            if what:
+                out.append(f"{name}: the composite action {what} in "
+                           f"'{step.get('name') or step.get('uses') or 'a step'}': publish from a workflow's own steps")
+    return out
+
+
+def problems(workflows, pins, actions=None, approved=""):
+    """workflows: {file name: text}; pins: the parsed fleet-pins.yaml; actions:
+    {path: action.yml text} of the composite actions under .github/actions;
+    approved: APPROVED's text."""
+    lines, found = parse_approved(approved)
+    found += action_problems(actions or {})
+    seen, pushed = set(), {}
     for name in sorted(workflows):
-        p, names = workflow_problems(name, workflows[name])
+        p, names = workflow_problems(name, workflows[name], lines, seen)
         found += p
         for n in names:
             pushed.setdefault(n, set()).add(name)
+    for key in sorted(set(lines) - seen):
+        found.append(f"{APPROVED}: the line for {' | '.join(key)} matches no verify step: remove it")
     return found + pin_problems(pins, pushed)
 
 
@@ -614,13 +722,17 @@ def main(argv):
     wdir = args.repo / WORKFLOWS
     workflows = {p.name: p.read_text() for p in sorted(wdir.glob("*.y*ml"))}
     pins = load_yaml((args.repo / PINS).read_text())
-    found = problems(workflows, pins)
+    actions = {str(p.relative_to(args.repo)): p.read_text()
+               for p in sorted((args.repo / ".github/actions").glob("*/action.y*ml"))}
+    approved = (args.repo / APPROVED).read_text() if (args.repo / APPROVED).exists() else ""
+    found = problems(workflows, pins, actions, approved)
     for p in found:
         print(f"::error::{p}")
     if found:
         print(f"check-release-attestations: {len(found)} problem(s); see docs/design/sbom-and-provenance.md section 6")
         return 1
-    print(f"check-release-attestations: {len(workflows)} workflows, {len(OUTSIDE)} outside ADR 1318: ok")
+    print(f"check-release-attestations: {len(workflows)} workflows, {len(actions)} composite actions, "
+          f"{len(OUTSIDE)} outside ADR 1318: ok")
     return 0
 
 
