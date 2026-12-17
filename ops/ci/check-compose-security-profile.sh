@@ -505,6 +505,28 @@ EOF
   unread "{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n{% macro p(x) %}\n  g:\n    image: x\n{% endmacro %}\n" "$a" "$(svc f)\n    ports:\n{{ p(80) }}\n" || return 1
   unread '' "$a" "{%+ include 'svc.j2' %}\n" || return 1
   unread "{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n{%+ macro p(x) %}\n  g:\n    image: x\n{%+ endmacro %}\n" "$a" "$(svc f)\n    ports:\n{{ p(80) }}\n" || return 1
+  sm="{% macro s(x) %}\n  {{ x }}:\n    image: x\n{% endmacro %}\n"
+  pm="{% macro p(x) %}\n      - {{ x }}\n{% endmacro %}\n"
+  unread '' "$a" "    {{ extra | default('a: b') }}\n" || return 1
+  unread '' "$a" "    {{ {'labels': {'k': 'v'}} | to_nice_yaml }}\n" || return 1
+  unread '' "$a" '  {% if on -%}\n      f:\n    image: x\n{% endif %}\n' || return 1
+  unread "$sm$pm{% set p = s %}\n" "$a" "$(svc f)\n    ports:\n{{ p('f') }}\n" || return 1
+  unread "$pm" "$a" "$(svc f)\n    ports:\n{{ p(\"80\\\\n  g:\") }}\n" || return 1
+  unread '' "$a" '{% if off %}\nx-a:\n{% endif %}\n  f:\n    image: x\n' || return 1
+  unread "$sm" "$a" "{% call s('f') %}{% endcall %}\n" || return 1
+  unread '' "$a" '{% print extra %}\n' || return 1
+  unread '' "$a" "{% filter replace('QQ', ':') %}\n      fQQ\n{% endfilter %}\n" || return 1
+  unread '' "$a" "    environment:\n      A: \"{{ '{#' }}\"\n  f:\n    image: x\n    environment:\n      B: \"{{ '#}' }}\"\n" || return 1
+  unread '' "$a" "    environment:\n      A: \"{{ '{%' }}\"\n  f:\n    image: x\n    environment:\n      B: \"{{ '%}' }}\"\n" || return 1
+  unread '' "$a" '{% if off %}\nx-a:\n{% else %}\n  f:\n    image: x\n{% endif %}\n' || return 1
+  unread '' "$a" '{% if off %}\nx-a:\n{% elif on %}\n  f:\n    image: x\n{% endif %}\n' || return 1
+  unread '' "$a" '{% if off %}\nx-a:\n{% endif %}\n{% if off %}\nx-b:\n{% endif %}\n  f:\n    image: x\n' || return 1
+  unread '' "$a" '{% if off %}x-a: 1\n{% endif %}\n  f:\n    image: x\n' || return 1
+  unread '' "$a" '{% if off %}x-a: 1{% endif %}\n  f:\n    image: x\n' || return 1
+  unread '' "$a" '  {% if on %}\nf:\n    image: x\n  {% endif %}\n' || return 1
+  # A load statement written inside a Jinja comment loads nothing.
+  { printf '{# no {%% include "x.j2" %%} here #}\nservices:\n'; svc a; } >"$g"
+  expect 0 "a load statement inside a Jinja comment was refused" || return 1
   # A macro that writes only list entries under ports stays legal.
   { printf '{%% macro publish(port) %%}\n      - "{{ port }}:{{ port }}"\n{%% endmacro %%}\nservices:\n'; svc a; svc f; printf '    ports:\n{{ publish(80) | trim("\\n") }}\n'; } >"$g"
   expect 0 "a macro writing port entries under ports was refused" || return 1
