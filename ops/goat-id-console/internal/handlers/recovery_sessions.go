@@ -100,8 +100,9 @@ func (s *Server) endRecoverySessions(r *http.Request, cli *kratos.Client, identi
 
 // handlePasskeyRegistered is the Kratos settings after-webauthn hook. It takes
 // only the identity id from the body; what it ends is decided from Kratos's
-// own records. Gated by RECOVERY_HOOK_TOKEN, compared in constant time; the
-// route is reached only on the network Kratos and the console share.
+// own records. Token-gated: RECOVERY_HOOK_TOKEN, compared in constant time.
+// Served on the console's listener until the two-member network (step 4b2 of
+// docs/design/recovery-code-approval.md) is built.
 func (s *Server) handlePasskeyRegistered(w http.ResponseWriter, r *http.Request) {
 	token := ""
 	if s.Cfg != nil {

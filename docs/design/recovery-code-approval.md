@@ -162,12 +162,18 @@ rule of item 4, and a passwordless credential older than the session never spare
    added after the code signed it in. A passkey the person already held does not count. The person signs in again with
    the passkey they registered.
 2. **The hop.** Kratos and the console run on one machine, so the hop is in ADR 1323's same-machine
-   category: kernel-isolated, caller identity checked. Kratos and the console share a Docker network
-   with `internal: true` that only those two join (ADR 1323 decision 5's shape), named `kratos-console-hook`, and
-   the console publishes the route on that network only, not on `mgmt` or the front door. The caller's
-   identity is the network's membership and a bearer token Kratos sends in `Authorization`
-   (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
-   refused with 401. No TLS on this hop, per ADR 1323 decision 1.
+   category: kernel-isolated, caller identity checked. No TLS on this hop, per ADR 1323 decision 1.
+   - *Designed (step 4b2, not built).* Kratos and the console share a Docker network with
+     `internal: true` that only those two join (ADR 1323 decision 5's shape), named `kratos-console-hook`, and
+     the route is reached only on that network, not on `mgmt` or the front door. The caller's identity
+     is the network's membership and the bearer token below; the token comes from the secret store as
+     `ory_recovery_hook_token`.
+   - *Built (step 4b1).* The route is token-gated: Kratos sends a bearer token in `Authorization`,
+     which the console compares in constant time with `RECOVERY_HOOK_TOKEN`; a call without it is
+     refused with 401, and a console with no token configured answers 503. Until step 4b2 is built, the
+     route is served on the console's existing listener. A caller holding the token can only make the
+     console apply item 4's rule to an identity's `code_recovery` sessions, so it ends only what that
+     rule ends.
 3. **The sweeper.** Every minute the console lists, for each identity with a `recovery_code_mints` row
    younger than the recovery lifespan plus one hour plus Kratos's session lifespan (24 hours,
    `session.lifespan` in the `ory` role's `kratos.yaml.j2`), its active sessions from Kratos, and

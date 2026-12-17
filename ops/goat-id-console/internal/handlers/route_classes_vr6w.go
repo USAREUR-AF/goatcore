@@ -89,7 +89,7 @@ var routeNotTargetVr6w = map[string]string{ //nolint:gosec // behavior kept as r
 	"GET /static/":                               "static assets",
 	"GET /api/onboard/capabilities":              "unauthenticated capability list, no data",
 	"POST /api/notify":                           "token-gated stage notification source, acts on no identity",
-	"POST /internal/recovery/passkey-registered": "token-gated Kratos settings hook: ends a recovery code's sessions from Kratos's own records, on the two-member network",
+	"POST /internal/recovery/passkey-registered": "Kratos settings hook, token-gated; served on the console's listener until the two-member network (4b2) is built; ends a recovery code's sessions from Kratos's own records",
 	"GET /docs/onboarding":                       "documentation page",
 	// Public intake and invite redemption.
 	"GET /invites/{token}/accept":      "public redemption; the preset was capped when the invite was minted",
