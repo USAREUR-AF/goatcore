@@ -201,7 +201,7 @@ fn refuses_a_window_that_starts_too_far_ahead_and_records_nothing() {
 #[test]
 fn admits_a_window_that_starts_within_the_allowance() {
     let k = Keys::new(STARTER, NAMESPACE);
-    let start = NOW + 300;
+    let start = NOW + goat_edr::exercise::MAX_START_AHEAD_SECS;
     let bytes = manifest_from("run-skew", start, start + 600);
     let sig = k.sign(&bytes, NAMESPACE);
     admit(&bytes, &sig, &k.allowed(), &k.ledger(), NOW).unwrap();
