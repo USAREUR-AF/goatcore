@@ -95,6 +95,7 @@ docs/design/platform-admin-lifecycle.md
 docs/design/pluggable-dependencies.md
 docs/design/portal-lexicon.md
 docs/design/pqc-kill-switch.md
+docs/design/rapid-vulnerability-response.md
 docs/design/release-candidate-validation.md
 docs/design/release-graduation.md
 docs/design/rpi-ubuntu-2604-steps.md
