@@ -20,8 +20,12 @@ Where the saltlick comes from:
                    instead of the pinned commit (the nightly run gives `main`)
     SALTLICK_REPO  default https://github.com/USAREUR-AF/saltlick
 
-Without Go, git, openssl or the network the tests SKIP and say which was missing. With
-GOAT_TEST_REQUIRE_SALTLICK=1 (CI sets it) they fail instead.
+The tests run only when asked: GOAT_TEST_SALTLICK=1, or GOAT_TEST_REQUIRE_SALTLICK=1,
+which federation-directory-real.yml and saltlick-main-nightly.yml set. The general
+Python suite collects this file and skips it, so a saltlick change does not fail a
+required check. Without Go, git, openssl or the network the tests SKIP and say which
+was missing; with GOAT_TEST_REQUIRE_SALTLICK=1 they fail instead. A command that runs
+past SH_TIMEOUT counts as missing, so pytest names it before the job's deadline.
 """
 import contextlib
 import hashlib
@@ -55,6 +59,11 @@ BASE = {s: VEC / f"compose-full/package-{s}.canonical.json" for s in ("xaa", "xa
 BUNDLE = (b'{"keys":[{"use":"jwt-svid","kty":"OKP","crv":"Ed25519","kid":"k1",'
           b'"x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],"spiffe_sequence":1}\n')
 REQUIRED = os.environ.get("GOAT_TEST_REQUIRE_SALTLICK") == "1"
+pytestmark = pytest.mark.skipif(
+    not (REQUIRED or os.environ.get("GOAT_TEST_SALTLICK") == "1"),
+    reason="runs against a real saltlick only with GOAT_TEST_SALTLICK=1 or GOAT_TEST_REQUIRE_SALTLICK=1")
+# Under the 15-minute job deadline of the workflows that run this file.
+SH_TIMEOUT = 420
 
 
 def unavailable(why):
@@ -72,7 +81,11 @@ def pinned(key):
 
 
 def sh(args, cwd, env=None):
-    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=900)
+    """The finished command; one that runs past SH_TIMEOUT comes back as exit 124."""
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=SH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"`{' '.join(args)}` ran past {SH_TIMEOUT} s")
 
 
 @pytest.fixture(scope="session")
@@ -173,6 +186,8 @@ class TlsFront:
                     break
                 dst.sendall(chunk)
         except OSError:
+            # Either end closing mid-copy ends this direction; the other direction
+            # and close() tear down the rest.
             pass
         with contextlib.suppress(OSError):
             dst.shutdown(socket.SHUT_WR)
@@ -207,6 +222,7 @@ def directory(saltlick, tls_cert, tmp_path, monkeypatch):
                 if fetch(url + "/v1/version", crt)[0] == 200:
                     break
             except OSError:
+                # Refused or reset until saltlick listens; the loop retries until `ends`.
                 pass
             if time.monotonic() > ends:
                 pytest.fail("saltlick did not answer /v1/version within 30 s")

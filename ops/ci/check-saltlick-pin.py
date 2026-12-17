@@ -36,7 +36,7 @@ SHAPES = {
     "SALTLICK_COMMIT": re.compile(r"[0-9a-f]{40}"),
     "SALTLICK_IMAGE": re.compile(r"ghcr\.io/usareur-af/saltlick@sha256:[0-9a-f]{64}"),
 }
-IMAGE_REF = re.compile(r"usareur-af/saltlick(:v?\d[\w.-]*|@sha256:[0-9a-f]{64})", re.IGNORECASE)
+IMAGE_REF = re.compile(r"usareur-af/saltlick(:\w[\w.-]*|@sha256:[0-9a-f]{64})", re.IGNORECASE)
 # This file's self-test writes references of both kinds.
 SELF = "ops/ci/check-saltlick-pin.py"
 
@@ -111,6 +111,8 @@ def self_test():
     cases = [
         ("one pin, a stated minimum, a feature sentence", good, pin, 0),
         ("an image tag in a document", {**good, "docs/y.md": "image `ghcr.io/usareur-af/saltlick:v1.2.3`\n"}, pin, 1),
+        ("an image tag latest in a compose file", {**good, "ops/c.yml": "image: ghcr.io/usareur-af/saltlick:latest\n"}, pin, 1),
+        ("an image tag main in a script", {**good, "ops/z.sh": "docker pull ghcr.io/usareur-af/saltlick:main\n"}, pin, 1),
         ("an image digest in a script", {**good, "ops/z.sh": 'I="ghcr.io/USAREUR-AF/saltlick@sha256:' + "c" * 64 + '"\n'}, pin, 1),
         ("the pinned commit copied", {**good, "ops/z.sh": "REF=" + "a" * 40 + "\n"}, pin, 1),
         ("the pinned digest copied", {**good, "ops/z.sh": "D=" + "b" * 64 + "\n"}, pin, 1),
