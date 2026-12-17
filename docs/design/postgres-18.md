@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Image built; its CI and the upgrade designed, not built.** The Dockerfile builds the 18 image (`PG_MAJOR=18`), measured on one local amd64 build (section 6, B1). The workflow that builds and publishes it, the paths in the roles and the per-site upgrade are designed, not built. Every goatnet runs PostgreSQL 16.15 with Spock 5 today. |
+| Status | **Image and the paths in the roles built; its CI and the upgrade designed, not built.** The Dockerfile builds the 18 image (`PG_MAJOR=18`), measured on one local amd64 build (section 6, B1). `postgres_major` sets the paths in the roles, and the image deploy refuses a pin on another major (C0, C1). The workflow that builds and publishes the image and the per-site upgrade are designed, not built. Every goatnet runs PostgreSQL 16.15 with Spock 5 today. |
 | Decided by | [ADR 1325](../adr/INDEX.md) decision 4: the server end of the database hop's hybrid key exchange needs PostgreSQL 18, and the move is its own change with its own migration across every Spock member |
 | Companions | [`postgres-os-refresh.md`](postgres-os-refresh.md) (how the image's packages are pinned), [`pgbackrest.md`](pgbackrest.md), [`spock-mesh-peering.md`](spock-mesh-peering.md), [`island-mode-multi-writer.md`](island-mode-multi-writer.md) |
 | Audience | Whoever builds the image or the upgrade step, and whoever runs the upgrade on a goatnet |
@@ -62,7 +62,7 @@ site on 18 and a site on 16 run from the same roles.
 
 | Place | Where |
 |---|---|
-| `postgres_container_data_path` | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:161` |
+| `postgres_container_data_path` | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:166` |
 | `pgbackrest_pg1_path` | `ops/ansible/roles/pgbackrest/defaults/main.yml:33` |
 | `postgres_encoding_migrate_pgdata` | `ops/ansible/roles/postgres-encoding-migrate/defaults/main.yml:60` |
 | the promote command in the failover script | `ops/ansible/roles/keepalived-mgmt/templates/keepalived-mgmt-notify-master.sh.j2:23` |
