@@ -142,13 +142,14 @@ prompt_secret() {
   # prompt_secret <varname> <description>
   local var=$1 desc=$2 val confirm
   while true; do
-    read -r -s -p "$desc: " val
+    # IFS= keeps a space or tab at either end of the value.
+    IFS= read -r -s -p "$desc: " val
     echo ""
     if [[ -z "$val" ]]; then
       echo "  (empty value not accepted; retry)" >&2
       continue
     fi
-    read -r -s -p "$desc (confirm): " confirm
+    IFS= read -r -s -p "$desc (confirm): " confirm
     echo ""
     if [[ "$val" == "$confirm" ]]; then
       printf -v "$var" '%s' "$val"

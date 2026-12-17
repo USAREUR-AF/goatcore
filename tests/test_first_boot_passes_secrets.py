@@ -23,7 +23,8 @@ SCRIPT = ROOT / "ops/bootstrap/first-boot/first-boot.sh"
 ANSIBLE = shutil.which("ansible-playbook")
 EXTRA_VARS = ("postgres_superuser_password", "netbird_encryption_key", "pgbackrest_cipher_pass",
               "bootstrap_owner_email")
-# In the order the script asks. A quote of each kind, a $ and a space in every one.
+# In the order the script asks. Every one holds a quote of each kind, a $ and a space,
+# and starts and ends with a space and a tab.
 COMMON = ["PG_PASS", "REPLICATOR_PASS"]
 FULL = ["NB_ENCKEY", "BKP_KEY", "RELAY_SECRET", "KRATOS_COOKIE", "KRATOS_CIPHER", "HYDRA_SYSTEM", "HYDRA_COOKIE"]
 OWNER = "owner@example.org"
@@ -33,7 +34,7 @@ INVENTORY = ("[zagros_hosts]\ncore-a ansible_host=192.0.2.1 ansible_connection=s
 
 
 def value(name):
-    return f"""{name} ' " $HOME `id` \\ end"""
+    return f""" \t{name} ' " $HOME `id` \\ end\t """
 
 
 def script_text():

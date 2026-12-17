@@ -262,7 +262,7 @@ When prompted, type each secret + confirm:
 ssh operator@<orin> "tail -f /var/log/goat/first-boot.jsonl"
 ```
 
-Expect 7 phase markers ending in `first-boot.done`.
+Expect 8 phase markers ending in `first-boot.done`.
 
 ## 9. Summarize + record verdict (5 min)
 
@@ -312,7 +312,7 @@ Same as S1 except:
 - Step 9 verdict: budget is **120 min** (not 60); Spock initial-sync runs in background **after** the drill — separate observation
 - Update validation-state.md row to `S2` and bump the budget reference
 
-For full three-Orin S2: same pre-flight × 3 (Orins A/B/C, each with its own USB userdata.yml carrying its own `router_role` and `inventory_name` fields).
+For a full S2 site: same pre-flight for each of the two management hosts, Orins A and B, each with its own USB userdata.yml carrying its own `router_role` and `inventory_name` fields. The observability host C is in the group `<site>_obs_hosts`, so `first-boot.sh` refuses it; build it as row 6 of [goatnet-standup.md](goatnet-standup.md) describes.
 
 ---
 
