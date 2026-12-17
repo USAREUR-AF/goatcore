@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -237,7 +237,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// host and the scenario, each preceded by its length as four big-endian
 /// bytes so no two inputs share an encoding.
 pub fn tag(nonce: &[u8; 32], run_id: &str, host: &str, scenario: &str) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(nonce).expect("HMAC takes any key length");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(nonce).expect("HMAC takes any key length");
     for part in [run_id, host, scenario] {
         mac.update(&(part.len() as u32).to_be_bytes());
         mac.update(part.as_bytes());
@@ -479,7 +480,7 @@ mod tests {
     fn tag_is_stable() {
         // A change to the encoding changes every tag; this pins it.
         let t = tag(&[0u8; 32], "run", "host", "scenario");
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&[0u8; 32]).unwrap();
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[0u8; 32]).unwrap();
         mac.update(b"\0\0\0\x03run\0\0\0\x04host\0\0\0\x08scenario");
         let want = hex(&mac.finalize().into_bytes()[..16]);
         assert_eq!(t, format!("goatx-{want}"));
