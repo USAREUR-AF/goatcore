@@ -146,8 +146,8 @@ def render(member, goatnet, goatnets, components, placement=()):
     # it, and docker-engine trusts it with this host's client certificate.
     # Rendered from the goatnet row, so the certs.d directory and the pins
     # name one registry (check_image_registry refuses another value in the
-    # member's, its child groups' or its hosts' vars files or inventory lines,
-    # design section 4). A loopback registry needs no certs.d entry.
+    # vars files and inventory lines the member's hosts read, design section
+    # 4). A loopback registry needs no certs.d entry.
     registry = resolve.image_registry_of(goatnets, goatnet)
     if registry and not resolve.registry_is_loopback(registry):
         lines += [
