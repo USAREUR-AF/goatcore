@@ -388,9 +388,36 @@ EOF
   printf 'volumes:\n  data: {}\n' >"$t/ops/compose/x/compose.flow.yml"
   expect 1 "a compose file with no service passed" || return 1
   rm "$t/ops/compose/x/compose.flow.yml"
+  # A file in which no service is found fails, whatever its shape, unless the check names it.
+  none() { # file description: the file alone fails
+    expect 1 "$2" || return 1
+    rm "$1"
+  }
+  f="$t/ops/compose/x/compose.none.yml"
+  printf '\357\273\277services:\n  e:\n    image: x\n' >"$f"; none "$f" "a byte order mark before services passed" || return 1
+  printf '!!map {services: {e: {image: x}}}\n' >"$f"; none "$f" "a tagged flow mapping passed" || return 1
+  printf '&a {services: {e: {image: x}}}\n' >"$f"; none "$f" "an anchored flow mapping passed" || return 1
+  printf '? services\n: {e: {image: x}}\n' >"$f"; none "$f" "an explicit services key passed" || return 1
+  printf '%%YAML 1.2\n---\n{services: {e: {image: x}}}\n' >"$f"; none "$f" "a directive before a flow mapping passed" || return 1
+  printf '"serv\\x69ces":\n  e:\n    image: x\n' >"$f"; none "$f" "an escaped quoted services key passed" || return 1
+  printf 'include:\n  - other.yml\n' >"$f"; none "$f" "a file that only includes others passed" || return 1
+  : >"$f"; none "$f" "an empty file passed" || return 1
+  printf '# a comment only\n' >"$f"; none "$f" "a comment-only file passed" || return 1
+  j="$t/ops/ansible/roles/r/templates/docker-compose.none.yml.j2"
+  printf '{%% if x %%}services:\n  e:\n    image: x\n{%% endif %%}\n' >"$j"; none "$j" "a Jinja tag before services on its line passed" || return 1
+  printf '{%% if x %%}{services: {e: {image: x}}}{%% endif %%}\n' >"$j"; none "$j" "a Jinja tag before a flow mapping passed" || return 1
+  printf '{{ stack | to_nice_yaml }}\n' >"$j"; none "$j" "a template rendered from a variable passed" || return 1
+  printf '{%% include "services.yml.j2" %%}\n' >"$j"; none "$j" "a template that includes another passed" || return 1
+  printf '{# c #}services:\n  e:\n    image: x\n' >"$j"; none "$j" "a Jinja comment before services on its line passed" || return 1
+  printf '{{ "services" }}:\n  e:\n    image: x\n' >"$j"; none "$j" "a services key written by an expression passed" || return 1
   printf 'groups:\n  - name: g\n    rules: []\n' >"$t/ops/compose/x/compose-rules.yml"
-  expect 0 "a file named like a compose file that is not one was refused" || return 1
-  rm "$t/ops/compose/x/compose-rules.yml"
+  none "$t/ops/compose/x/compose-rules.yml" "a file not named by the check with no service passed" || return 1
+  # The two files the check names as not compose files are skipped, at their own paths only.
+  mkdir -p "$t/ops/compose/mgmt-host/monitoring/rules" "$t/ops/ansible/roles/mgmt-host-compose-watch/templates"
+  printf 'groups:\n  - name: g\n    rules: []\n' >"$t/ops/compose/mgmt-host/monitoring/rules/compose-orphans.yml"
+  printf '[Unit]\nDescription=watch\n' >"$t/ops/ansible/roles/mgmt-host-compose-watch/templates/mgmt-host-compose-watch.service.j2"
+  expect 0 "a file the check names as not a compose file was refused" || return 1
+  rm -r "$t/ops/compose/mgmt-host" "$t/ops/ansible/roles/mgmt-host-compose-watch"
   sed -i 's/^services:$/services: # one space before the comment/' "$t/ops/compose/x/docker-compose.yml"
   expect 0 "a services key followed by a comment was read as flow style" || return 1
   cp "$t/plain.bak" "$t/ops/compose/x/docker-compose.yml"
