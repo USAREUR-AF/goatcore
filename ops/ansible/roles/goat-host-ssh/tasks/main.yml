@@ -41,7 +41,7 @@
 
 - name: goat-host-ssh | install atomically and retain the original across interrupted runs
   ansible.builtin.script: >-
-    verify.py install {{ lookup('ansible.builtin.file', role_path ~ '/files/00-goat-host.conf', rstrip=false) | b64encode }}
+    verify.py install {{ lookup('ansible.builtin.file', role_path ~ '/files/00-goat-host.conf', rstrip=false) | b64encode | quote }}
   args:
     executable: /usr/bin/python3
   register: _host_ssh_install
