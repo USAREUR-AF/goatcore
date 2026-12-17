@@ -1,0 +1,8 @@
+{
+  "name": "goatcore-mermaid-renders",
+  "private": true,
+  "description": "mermaid-cli for ops/ci/check-mermaid-renders.sh, installed by npm ci from the lockfile beside it.",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "11.17.1"
+  }
+}

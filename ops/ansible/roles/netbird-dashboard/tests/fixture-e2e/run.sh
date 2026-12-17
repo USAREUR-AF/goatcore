@@ -92,7 +92,7 @@ if [[ "$mode" == "local" ]]; then
   echo "[run] seed phase 2 (runtime — Hydra client + Kratos identity) ..."
   cd "$HERE" && SEED_PHASE=runtime bash "$HERE/seed.sh"
   echo "[run] running Playwright e2e..."
-  cd "$PLAYWRIGHT_DIR" && npm install --silent && node e2e.mjs
+  cd "$PLAYWRIGHT_DIR" && npm ci --silent && node e2e.mjs
   exit $?
 fi
 
@@ -104,7 +104,7 @@ if [[ "$mode" == "live" ]]; then
   export DASHBOARD_BASE_URL="$url"
   export E2E_OPERATOR_EMAIL="$email"
   export E2E_OPERATOR_PASSWORD="$password"
-  cd "$PLAYWRIGHT_DIR" && npm install --silent && node e2e.mjs
+  cd "$PLAYWRIGHT_DIR" && npm ci --silent && node e2e.mjs
   exit $?
 fi
 
@@ -117,7 +117,7 @@ if [[ "$mode" == "perf" ]]; then
   export DASHBOARD_BASE_URL="$url"
   export E2E_OPERATOR_EMAIL="$email"
   export E2E_OPERATOR_PASSWORD="$password"
-  cd "$PLAYWRIGHT_DIR" && npm install --silent
+  cd "$PLAYWRIGHT_DIR" && npm ci --silent
   agg="/tmp/dashboard-perf-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
   echo "[perf] running $n iterations; aggregate -> $agg"
   for i in $(seq 1 "$n"); do

@@ -206,6 +206,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright
+      - /ops/ci/mermaid
       - /ops/goat-id-console/web/e2e
       - /ops/goat-zenoh-portal/web/e2e
       - /ops/grant-crypto/sdk/bindings/ts

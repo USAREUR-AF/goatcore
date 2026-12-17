@@ -20,7 +20,7 @@ BASE="${GITHUB_BASE_REF:-main}"
 mode="${1:-diff}"
 
 if ! command -v mmdc >/dev/null 2>&1; then
-  echo "check-mermaid-renders: SKIP — mmdc not installed (npm i -g @mermaid-js/mermaid-cli)"
+  echo "check-mermaid-renders: SKIP — mmdc not installed (npm ci in ops/ci/mermaid, then put its node_modules/.bin on PATH)"
   exit 0
 fi
 

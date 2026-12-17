@@ -13,6 +13,7 @@ on:
     paths:
       - '**/*.md'
       - 'ops/ci/check-mermaid-renders.sh'
+      - 'ops/ci/mermaid/**'
       - '.github/workflows/mermaid-renders.yml'
 
 concurrency:
@@ -34,8 +35,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      # mermaid-cli comes from the lockfile in ops/ci/mermaid, every package
+      # held by its integrity hash, so a run installs what was reviewed.
       - name: Install mermaid-cli
-        run: npm install -g @mermaid-js/mermaid-cli@11
+        working-directory: ops/ci/mermaid
+        run: |
+          npm ci --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Every changed mermaid block renders
         env:
           # ubuntu-24.04 ships Chrome at this path; the script falls back through

@@ -9,6 +9,5 @@
 #
 # format: <repo-relative package.json path> | <dependency name>
 
-ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright/package.json | playwright
 ops/goat-id-console/web/e2e/package.json | @playwright/test
 ops/goat-zenoh-portal/web/e2e/package.json | @playwright/test
