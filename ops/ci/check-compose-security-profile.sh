@@ -54,15 +54,25 @@ def compose_files():
             if NAME.match(f) or ('templates' in parts and 'compose' in f and f.endswith('.j2')):
                 yield os.path.join(rel, f)
 
+# The top-level keys of a compose file; a file named like one with none of them is not one.
+COMPOSE_KEYS = {'version', 'name', 'services', 'networks', 'volumes', 'configs', 'secrets', 'include', 'models'}
+
+def top_keys(lines):
+    return {m.group(2).strip().strip('"\'') for m in map(KEY.match, lines) if m and not m.group(1)}
+
 FLOW = []  # line numbers of a services key written in flow style, which this check does not read
 
 def services(lines):
     """(name, first line number, body lines) for each key under services:."""
     for n, line in enumerate(lines):
-        if not line.strip() or line.lstrip().startswith('#') or line.strip() == '---' \
-                or re.match(r'^\s*\{[{%#]', line):
+        if re.match(r'^\s*\{[{%#]', line):
+            continue  # a Jinja line
+        text = uncomment(line).strip()
+        if text.startswith('---'):
+            text = text[3:].strip()  # a document start may carry the document on its line
+        if not text:
             continue
-        if re.match(r'^\s*\{', line):
+        if text.startswith('{'):
             FLOW.append(n + 1)  # the whole document is a flow mapping
         break
     out, i = [], 0
@@ -234,7 +244,7 @@ if os.path.exists(allow_path):
         if entry:
             allow[entry] = n
 
-fails, files_bad, nsvc, nprof = [], set(), 0, 0
+fails, files_bad, nsvc, nprof, not_compose = [], set(), 0, 0, []
 files = sorted(compose_files())
 for rel in files:
     content = open(os.path.join(root, rel), encoding='utf-8', errors='replace').read()
@@ -247,6 +257,14 @@ for rel in files:
         # Refused in a listed file too: the check would read no service there.
         files_bad.add(rel)
         fails.append(f'{rel}:{n}: services is written in flow style; write it as a block mapping')
+    if not found and not FLOW:
+        tops = top_keys(lines)
+        if tops & COMPOSE_KEYS or any(k.startswith('x-') for k in tops):
+            # The check read no service: a compose file it cannot read passes nothing.
+            files_bad.add(rel)
+            fails.append(f'{rel}:1: no service found; write services as a block mapping')
+        else:
+            not_compose.append(rel)
     for svc, lineno, body in found:
         nsvc += 1
         if any(re.match(r'^\s+pids_limit\s*:', l) for l in body):
@@ -271,7 +289,9 @@ for a in converted:
     print(f'FAIL: {ALLOW}:{allow[a]}: {a} carries a profile on every service now; delete its line')
 for a in missing_allow:
     print(f'FAIL: {ALLOW}:{allow[a]}: {a} does not exist; delete its line')
-print(f'{len(files)} compose files, {nsvc} services, {nprof} with a profile, {len(allow)} files listed as not converted.')
+for rel in not_compose:
+    print(f'skipped: {rel} is named like a compose file but has no compose key at its top level')
+print(f'{len(files) - len(not_compose)} compose files, {nsvc} services, {nprof} with a profile, {len(allow)} files listed as not converted.')
 if fails or converted or missing_allow:
     print('A service carries a profile as docs/design/container-service-profiles.md describes; see the header of this script.')
     raise SystemExit(1)
@@ -400,7 +420,7 @@ EOF
   printf 'services:\n  d:\n    image: x\n    pids_limit: 100\n' >"$t/ops/compose/x/compose.pids.yml"
   echo "ops/compose/x/compose.pids.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
   expect 1 "a listed file with a service-level pids_limit passed" || return 1
-  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a nested pids entry and a stale list line fail; comments are allowed and never count)"
+  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a compose file with no service, a nested pids entry and a stale list line fail; comments are allowed and never count)"
 )
 
 if [ "${1:-}" = "--self-test" ]; then
