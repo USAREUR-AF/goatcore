@@ -14,7 +14,11 @@ ops/ci/pip-installs-unhashed.allow, keyed by workflow file and the install's
 arguments. That list only SHRINKS: a new unhashed install fails, and so does
 an allow line that matches no install any more, so a fix cannot leave its line
 behind. The check also fails when a hashed install names a set file that does
-not exist, or a set's .in has no .txt beside it.
+not exist, or a set's .in has no .txt beside it. A set path is resolved from the
+step's working-directory (the step's own, else the job's or the workflow's
+defaults.run), as the runner resolves it; a step whose working-directory is an
+expression or lies outside the checkout names its set from
+${{ github.workspace }}/ops/ci/pip/.
 
   check-pip-installs-hashed.py              check the tree
   check-pip-installs-hashed.py --self-test  prove the check red on each defect
@@ -26,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 
+import yaml
+
 WORKFLOWS = os.path.join(".github", "workflows")
 ALLOW = os.path.join("ops", "ci", "pip-installs-unhashed.allow")
 SETS = os.path.join("ops", "ci", "pip")
@@ -34,7 +40,60 @@ SETS = os.path.join("ops", "ci", "pip")
 INSTALL = re.compile(r"(?:^|[\s;&|(])(?:python3?(?:\s+-I)?\s+-m\s+)?pip3?\s+install\b")
 # The install's arguments end at the next shell separator, redirect or comment.
 ARGS_END = re.compile(r"\s(?:\|\||&&|;|\||[12]?>|#)|\)\s*;?\s*then\b|$")
-REQ_FILE = re.compile(r"(?:^|\s)-r\s+(\S+)")
+REQ_FILE = re.compile(r"(?:^|\s)-r\s+(['\"]?\$\{\{\s*[\w.]+\s*\}\}\S*|\S+)")
+WORKSPACE = re.compile(r"^(?:\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?)(?=/|$)")
+
+
+def _get(node, key):
+    """The value node of `key` in a YAML mapping node, or None."""
+    if isinstance(node, yaml.MappingNode):
+        for k, v in node.value:
+            if k.value == key:
+                return v
+    return None
+
+
+def _run_wd(node):
+    run = _get(_get(node, "defaults"), "run")
+    wd = _get(run, "working-directory")
+    return wd.value if isinstance(wd, yaml.ScalarNode) else None
+
+
+def step_dirs(path):
+    """Map each line of every `run:` step to the working-directory it runs in."""
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.compose(f)
+    dirs = {}
+    top = _run_wd(doc) or "."
+    jobs = _get(doc, "jobs")
+    for _, job in (jobs.value if isinstance(jobs, yaml.MappingNode) else []):
+        job_wd = _run_wd(job) or top
+        steps = _get(job, "steps")
+        for step in (steps.value if isinstance(steps, yaml.SequenceNode) else []):
+            run = _get(step, "run")
+            if run is None:
+                continue
+            wd = _get(step, "working-directory")
+            wd = wd.value if isinstance(wd, yaml.ScalarNode) else job_wd
+            for line in range(run.start_mark.line + 1, run.end_mark.line + 2):
+                dirs[line] = wd
+    return dirs
+
+
+def resolve_set(root, wd, req):
+    """The set file a -r path names, as a path under root, or None when unknowable."""
+    m = WORKSPACE.match(req)
+    if m:
+        return os.path.normpath(os.path.join(root, req[m.end():].lstrip("/")))
+    if os.path.isabs(req) or "${{" in req or "$" in req:
+        return None
+    m = WORKSPACE.match(wd)
+    if m:
+        wd = wd[m.end():].lstrip("/") or "."
+    if os.path.isabs(wd) or "${{" in wd or "$" in wd:
+        return None
+    full = os.path.normpath(os.path.join(root, wd, req))
+    return full if full == root or full.startswith(root + os.sep) else None
 
 
 def installs(path):
@@ -73,15 +132,21 @@ def check(root):
         if not name.endswith((".yml", ".yaml")):
             continue
         rel = os.path.join(WORKFLOWS, name)
+        dirs = step_dirs(os.path.join(root, rel))
         for n, args in installs(os.path.join(root, rel)):
             if "--require-hashes" in args.split():
+                wd = dirs.get(n, ".")
                 for req in REQ_FILE.findall(args):
                     req = req.strip("'\"")
-                    # A step with a working-directory names the set relatively
-                    # (../ci/pip/x.txt): judge it by the set's file name.
-                    if "ci/pip/" in req and not os.path.exists(
-                            os.path.join(root, SETS, req.rsplit("/", 1)[-1])):
-                        problems.append(f"{rel}:{n}: {req} names no file in {SETS}/")
+                    full = resolve_set(root, wd, req)
+                    if full is None:
+                        problems.append(
+                            f"{rel}:{n}: -r {req} from working-directory {wd} cannot be resolved; "
+                            f"name the set as ${{{{ github.workspace }}}}/{SETS}/<set>.txt")
+                    elif not os.path.isfile(full):
+                        problems.append(
+                            f"{rel}:{n}: -r {req} from working-directory {wd} is "
+                            f"{os.path.relpath(full, root)}, which does not exist")
                 continue
             key = (rel, args)
             if key in allow:
@@ -91,6 +156,7 @@ def check(root):
                 f"{rel}:{n}: pip install {args} is not held by hash; install a set "
                 f"from {SETS}/ with --require-hashes --no-deps -r (README.md there)"
             )
+    problems = list(dict.fromkeys(problems))
     for key, n in sorted(allow.items(), key=lambda kv: kv[1]):
         if key not in used:
             problems.append(f"{ALLOW}:{n}: '{key[0]} {key[1]}' matches no unhashed install; remove the line")
@@ -115,6 +181,23 @@ def self_test():
          ".github/workflows/w.yml --quiet pyyaml   # seed\n", False),
         ("comment line", "# a bare `pip install` would not be hashed\n", "", False),
         ("step name", "- name: pip install is checked\n", "", False),
+        ("set path not resolved from the job's working-directory",
+         "defaults:\n  run:\n    working-directory: crates\njobs:\n  j:\n    steps:\n"
+         "      - run: pip install --require-hashes --no-deps -r ops/ci/pip/s.txt\n", "", True),
+        ("set path resolved from the job's working-directory",
+         "jobs:\n  j:\n    defaults:\n      run:\n        working-directory: crates\n    steps:\n"
+         "      - run: pip install --require-hashes --no-deps -r ../ops/ci/pip/s.txt\n", "", False),
+        ("step working-directory overrides the default",
+         "defaults:\n  run:\n    working-directory: crates\njobs:\n  j:\n    steps:\n"
+         "      - working-directory: .\n        run: |\n          echo first\n"
+         "          pip install --require-hashes --no-deps -r ops/ci/pip/s.txt\n", "", False),
+        ("set path from the workspace",
+         "defaults:\n  run:\n    working-directory: crates\njobs:\n  j:\n    steps:\n"
+         "      - run: pip install --require-hashes --no-deps -r ${{ github.workspace }}/ops/ci/pip/s.txt\n",
+         "", False),
+        ("relative set path from an expression working-directory",
+         "jobs:\n  j:\n    steps:\n      - working-directory: ${{ matrix.dir }}\n"
+         "        run: pip install --require-hashes --no-deps -r ../ops/ci/pip/s.txt\n", "", True),
     ]
     failed = 0
     for label, workflow, allow, want_red in cases:
@@ -122,11 +205,15 @@ def self_test():
         try:
             os.makedirs(os.path.join(tmp, WORKFLOWS))
             os.makedirs(os.path.join(tmp, SETS))
-            open(os.path.join(tmp, SETS, "s.in"), "w").write("pyyaml\n")
-            open(os.path.join(tmp, SETS, "s.txt"), "w").write("pyyaml==6.0.3\n")
-            open(os.path.join(tmp, WORKFLOWS, "w.yml"), "w").write(workflow)
+            os.makedirs(os.path.join(tmp, "crates"))
+            files = {os.path.join(SETS, "s.in"): "pyyaml\n",
+                     os.path.join(SETS, "s.txt"): "pyyaml==6.0.3\n",
+                     os.path.join(WORKFLOWS, "w.yml"): workflow}
             if allow:
-                open(os.path.join(tmp, ALLOW), "w").write(allow)
+                files[ALLOW] = allow
+            for rel, text in files.items():
+                with open(os.path.join(tmp, rel), "w", encoding="utf-8") as f:
+                    f.write(text)
             red = bool(check(tmp))
         finally:
             shutil.rmtree(tmp)
