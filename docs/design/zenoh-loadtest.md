@@ -205,7 +205,7 @@ It requires `--apply` to mutate; with no flag it prints exactly what it would re
 | `run-loadtest.sh` | `ops/loadtest/` | Operating-range orchestrator: pre-flight gates, start watchdog, run loadgen, run both probes, collect JSONL evidence, call summarizer. |
 | `benchmark-ceiling.sh` | `ops/loadtest/` | **Reusable ceiling benchmark** (one command): stands up the isolated sink (dedicated `loadtest/**` subscriber → throwaway bucket + header-safe writer), pauses the production subscriber for the window, sweeps a rate ladder measuring **rocksdb and MinIO separately** (rocksdb via GET-back — bounded by store-rate, not offered; MinIO via the dedicated subscriber's per-run metric) + router CPU, restores + tears down, renders the rich HTML report. First runs: M-052/M-053. |
 | `probe-rocksdb.sh` | `ops/loadtest/` | After/within the run, GET back `loadtest/<run-id>/**` through the router; emit per-`seq` `{seq, publish_ns, rocksdb_visible_ns}` for completeness + lag. |
-| `probe-minio.sh` | `ops/loadtest/` | List + parse `loadtest-ephemeral`; emit per-`seq` `{seq, publish_ns, minio_object_ns}` for completeness + lag. |
+| `probe-minio.sh` | `ops/loadtest/` | List + parse `loadtest-ephemeral`; emit per-`seq` `{seq, observed_ns, obj_ns, lag_ns}`: completeness, and the delay from the writer seeing the sample to its object being stored. |
 | `wipe-loadtest.sh` | `ops/loadtest/` | Allowlist-only, dry-run-default teardown (contract above). |
 | `summarize.py` | `ops/loadtest/` | JSONL → self-contained HTML report + PNG charts + `M-NNN` measurement stub. Verdict line first. |
 | Deploy | `ops/ansible/zenoh-loadtest.yml` | Provisions the `loadtest` vendor (cert + ACL + storage), the loadtest audit-subscriber instance + ephemeral bucket, and narrows the real subscriber. Bootstrap-vs-refresh split per house rule; operator runs it. |
@@ -220,7 +220,7 @@ It requires `--apply` to mutate; with no flag it prints exactly what it would re
 
 1. Throughput (msgs/s, MB/s) over the run, with the saturation knee marked.
 2. Publisher put-latency percentiles (p50/p95/p99/p99.9) over the run.
-3. Persistence lag over the run: publish→rocksdb and publish→MinIO, overlaid on put latency — the non-blocking decoupling, visible at a glance.
+3. Persistence lag over the run: publish→rocksdb and observed→stored in MinIO, overlaid on put latency — the non-blocking decoupling, visible at a glance.
 4. Completeness bars: published vs rocksdb-stored vs MinIO-stored distinct `seq`.
 5. Rootfs free-space curve with the watchdog floor drawn in.
 

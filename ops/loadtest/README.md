@@ -112,7 +112,7 @@ ops/loadtest/wipe-loadtest.sh --apply    # delete the loadtest rocksdb subdir + 
 | `rca-throughput-decomposition.sh` | **self-contained throughput RCA harness** (one command, no LLM, no prod impact): throwaway routers on a private network → zenoh `z_pub_thr`/`z_sub_thr` reference + fixed pipelined loadgen route-only + durable rocksdb sweep → JSONL + HTML. The reproducible apparatus behind M-054 (proves the ~7k "ceiling" was an un-pipelined-generator artifact; real route ~1.2M/s, durable ~32k/s). |
 | `render-rca.py` | deterministic stdlib renderer for the RCA evidence → self-contained HTML (verdict + decomposition + durable curve + per-stage non-blocking scaling model + hypotheses). |
 | `probe-rocksdb.sh` | rocksdb GET-back via REST: completeness + freshest-key lag |
-| `probe-minio.sh` | MinIO bucket walk: completeness + publish→object lag |
+| `probe-minio.sh` | MinIO bucket walk: completeness + delay from the writer seeing a sample to its object being stored |
 | `summarize.py` | evidence → HTML report (inline SVG; operating-range + ceiling modes, hypotheses scored validated/rejected) |
 | `wipe-loadtest.sh` | allowlist-only, dry-run-default teardown |
 

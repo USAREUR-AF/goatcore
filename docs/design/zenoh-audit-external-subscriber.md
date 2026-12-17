@@ -157,18 +157,22 @@ take effect on a site that turns storage on.
 
 ### The load test
 
-`zenoh-loadtest.yml` runs a second writer, and today refuses a `v2` image. It changes first, in its own commit:
+`zenoh-loadtest.yml` runs a second writer. It changes first, so that it works with the default on either side of the
+move:
 
-- its compose file sets the receiving site, its own state directory, the storage CA and the store's host entry;
-- each run uses a new subscriber ID, `<host>-loadtest-<run id>`, and a state directory of that name, initialized at
-  zero, so no run continues another's sequence;
+- for an image with the cutover label, its compose file sets the receiving site, a state directory of its own and the
+  storage CA; the play first checks that the endpoint is HTTPS and the CA is there, and refuses before it changes
+  anything if not;
+- an image without the label runs as it does today;
+- the second writer keeps one subscriber ID and one state directory across runs, started at zero the first time,
+  because its bucket is its own and is wiped;
 - the bucket denylist in `ops/loadtest/lib-loadtest.sh` stays as it is, so no run writes to or wipes
   `audit-integrity`;
 - `probe-minio.sh` reads each record's `ts`, the time the writer saw the sample, in place of the publish time from
   the message body. The result is named observed-to-stored delay. The load generator's own report keeps the
   publish latency.
 
-The image check then accepts `v2` and refuses an image without the label.
+Change B adds the store's host entry to this compose file with the others.
 
 ### Going back
 

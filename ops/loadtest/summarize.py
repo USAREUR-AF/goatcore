@@ -365,7 +365,7 @@ def render_html(evidence_path, run, pts):
     # lag vs rate: rocksdb + minio median, overlaid with put p99 (the non-blocking proof)
     nb = [
         ("publish→rocksdb median", "#37c", [p["rate"] for p in pts], [ns(statistics.median(p["rocksdb_lag_ns"])) if p["rocksdb_lag_ns"] else None for p in pts]),
-        ("publish→MinIO median", "#a3a", [p["rate"] for p in pts], [ns(statistics.median(p["minio_lag_ns"])) if p["minio_lag_ns"] else None for p in pts]),
+        ("observed→stored (MinIO) median", "#a3a", [p["rate"] for p in pts], [ns(statistics.median(p["minio_lag_ns"])) if p["minio_lag_ns"] else None for p in pts]),
         ("put p99 (non-block proof)", "#e6a000", [p["rate"] for p in pts], [_pct(p, "p99") for p in pts]),
     ]
     charts.append(line_chart("Persistence lag + put-latency vs rate (flat put = non-blocking)", nb, ylab="seconds (log)", xlab="rate", logy=True))
