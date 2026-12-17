@@ -16,7 +16,8 @@
 #
 #   exit 0  none, and at least one active identity holds a passwordless passkey
 #   exit 1  one or more, listed on stdout
-#   exit 2  the database could not be read; nothing was checked (stderr says why)
+#   exit 2  the database could not be read, or its count was not a number; nothing
+#           was checked (stderr says why)
 #   exit 3  none lacks one because no active identity holds one (a site with no
 #           active identity at all): with passwords off nobody could sign in, and
 #           only the id console mints the recovery code that would let someone in
@@ -61,7 +62,13 @@ if ! n=$(docker exec -u postgres "$pg" psql -U postgres -d kratos -X -v ON_ERROR
   echo "cannot read identities from the kratos database of container $pg: $(printf '%s' "$n" | tr '\n' ' ')" >&2
   exit 2
 fi
-if [ "$n" = 0 ]; then
+case "$n" in
+  '' | *[!0-9]*)
+    echo "cannot count passwordless passkeys in the kratos database of container $pg: psql printed '$n'" >&2
+    exit 2
+    ;;
+esac
+if [ "$n" -eq 0 ]; then
   echo "no active identity in the kratos database of container $pg holds a passwordless passkey" >&2
   exit 3
 fi
