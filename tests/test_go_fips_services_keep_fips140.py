@@ -48,6 +48,7 @@ GO_FIPS = {
     "ops/snitch/Dockerfile": ("snitch",),
     "ops/signal-federation-probe/Dockerfile": ("signal-federation-probe",),
     "ops/mgmt-host-bootstrap/Dockerfile": ("mgmt-host-bootstrap",),
+    "ops/advisory-watch/Dockerfile": ("advisory-watch",),
 }
 # Images that carry fips140=only as the binary's built-in default.
 BUILT_IN = ("ops/traefik-fips/Dockerfile", "signal-server/Dockerfile")
