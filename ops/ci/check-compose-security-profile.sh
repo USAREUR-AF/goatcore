@@ -66,7 +66,25 @@ FLOW = []  # line numbers of a services key written in flow style, which this ch
 STRAY = []  # line numbers under services holding text that is neither a service key nor in one
 
 TAG = re.compile(r'\{%.*?%\}|\{#.*?#\}', re.S)
-PROFILE_CALL = re.compile(r'^\s*\{\{\s*[\'"][^\'"]+[\'"]\s*\|\s*container_service_profile(_pids)?\b.*\}\}\s*$')
+# A line under services that holds only an expression must be one of these: a profile filter
+# call and nothing else, or a call of a macro this file defines that writes only list entries
+# (LIST_MACRO), placed under ports.
+PROFILE_CALL = re.compile(r'^\s*\{\{-?\s*[\'"][^\'"{}]+[\'"]\s*\|\s*'
+                          r'(container_service_profile(\([^(){}~]*\))?'
+                          r'|container_service_profile_pids\(\s*[a-z0-9_]+_service_profile_pids_limit\s*\))'
+                          r'\s*-?\}\}\s*$')
+MACRO_CALL = re.compile(r'^\s*\{\{-?\s*([A-Za-z_]\w*)\([^(){}~]*\)\s*(\|\s*trim(\([^(){}]*\))?\s*)?-?\}\}\s*$')
+EXPRESSION_LINE = re.compile(r'^\s*\{\{')
+LOADS = re.compile(r'\{%[-+]?\s*(include|import|from|extends)\b')
+
+def list_macros(lines):
+    """Names of the macros in lines whose every definition, Jinja tags aside, is only list entries."""
+    ok, text = {}, '\n'.join(lines)
+    for m in re.finditer(r'\{%[-+]?\s*macro\s+(\w+)\s*\(.*?%\}(.*?)\{%[-+]?\s*endmacro', text, re.S):
+        body = [l for l in TAG.sub('', m.group(2)).split('\n') if l.strip()]
+        listed = bool(body) and all(re.match(r'^\s*- ', l) for l in body)
+        ok[m.group(1)] = ok.get(m.group(1), True) and listed
+    return {name for name, listed in ok.items() if listed}
 
 def without_tags(lines):
     """Each line with its Jinja statements and comments removed; a tag spanning lines blanks them."""
@@ -87,28 +105,45 @@ def services(lines):
         if text.startswith('{'):
             FLOW.append(n + 1)  # the whole document is a flow mapping
         break
+    macros = list_macros(lines)
     out, i = [], 0
     while i < len(lines):
-        m = KEY.match(lines[i])
+        m = KEY.match(bare[i])
         if m and m.group(2).strip().strip('"\'') == 'services' \
-                and uncomment(lines[i][m.end() - len(m.group(3)):]).strip():
+                and uncomment(bare[i][m.end() - len(m.group(3)):]).strip():
             FLOW.append(i + 1)
             i += 1
         elif m and m.group(2).strip().strip('"\'') == 'services' and not m.group(3).strip():
             base = len(m.group(1))
-            j, child = i + 1, None
+            j, child, parent = i + 1, None, None
             while j < len(lines):
-                k = KEY.match(lines[j])
+                # Keys are read on the line with Jinja statements and comments removed.
+                k = KEY.match(bare[j])
                 if k:
                     ind = len(k.group(1))
+                    name = k.group(2).strip()
                     if ind <= base:
+                        if '{{' in name:
+                            STRAY.append(j + 1)  # a key written by an expression ends services
                         break
                     if child is None:
                         child = ind
                     if ind == child:
-                        out.append([k.group(2).strip().strip('"\''), j + 1, []])
+                        # A service name may hold expressions, but no other text beside them.
+                        if re.search(r'\s', re.sub(r'\{\{.*?\}\}', '', name)):
+                            STRAY.append(j + 1)
+                        out.append([name.strip('"\''), j + 1, []])
+                        parent = None
                         j += 1
                         continue
+                    parent = (name, uncomment(bare[j][k.end() - len(k.group(3)):]).strip())
+                elif EXPRESSION_LINE.match(bare[j]):
+                    # A line that is only an expression can write anything into the file.
+                    text = uncomment(bare[j])
+                    call = MACRO_CALL.match(text)
+                    if not (PROFILE_CALL.match(text) or (
+                            call and call.group(1) in macros and parent == ('ports', ''))):
+                        STRAY.append(j + 1)
                 else:
                     # Text at a service's indent that is not a key (after a Jinja tag on its
                     # line, or an expression) can render a service this check never reads.
@@ -279,11 +314,18 @@ for rel in files:
     FLOW.clear()
     STRAY.clear()
     found = services(lines)
+    for m in LOADS.finditer(content):
+        # Another template's text is not read here; a compose template stands alone. The
+        # search runs over the whole file, so a tag split over lines is found too.
+        files_bad.add(rel)
+        n = content.count('\n', 0, m.start()) + 1
+        fails.append(f'{rel}:{n}: loads another template; write the compose file in this one')
     for n in STRAY:
         # Refused in a listed file too: a service the check cannot see would pass with the file.
         files_bad.add(rel)
-        fails.append(f'{rel}:{n}: text under services that is not a service key; write each '
-                     'service as a key on its own line, with any Jinja tag on a line of its own')
+        fails.append(f'{rel}:{n}: text under services the check cannot read; write each service '
+                     'as a key on its own line and each Jinja tag on a line of its own; an expression '
+                     'on its own line is a profile filter call, or a list-entry macro under ports')
     for n in FLOW:
         # Refused in a listed file too: the check would read no service there.
         files_bad.add(rel)
