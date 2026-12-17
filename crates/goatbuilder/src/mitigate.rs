@@ -1243,4 +1243,174 @@ mod tests {
         assert!(open_record(&dir, "other").unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_lift_no_goatnet_confirms_is_not_thrown() {
+        let nets = vec!["zagros".to_string(), "zagros_b".to_string()];
+        let mut rec = Record::default();
+        begin(&mut rec, false, "CVE-2026-0001", "ada", "t0");
+        for g in &nets {
+            confirm(
+                rec.goatnets.entry(g.clone()).or_default(),
+                false,
+                "t1",
+                &["core-a".to_string()],
+            );
+        }
+        begin(&mut rec, true, "early", "bea", "t2");
+        for g in &nets {
+            unconfirmed(
+                rec.goatnets.get_mut(g).unwrap(),
+                true,
+                "not confirmed".into(),
+            );
+        }
+        assert_eq!(record_state(&rec, &nets), "partial");
+    }
+
+    /// A checkout with goatnets alpha and bravo, both running zenoh-router, and stand-in
+    /// scripts: the play passes, and every host answers `verify` with `rc`.
+    fn two_goatnets(name: &str, rc: i32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gb-mitigate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pins = format!(
+            "goatnets:\n  alpha:\n    members: [alpha_hosts]\n  bravo:\n    members: [bravo_hosts]\ncomponents:\n  zenoh-router:\n    var: zenoh_image\n    fleet: \"z@sha256:1\"\n    mitigation: {}\n",
+            zenoh()["mitigation"]
+        );
+        std::fs::create_dir_all(dir.join("ops/pins")).unwrap();
+        std::fs::write(dir.join(PINS), pins).unwrap();
+        std::fs::create_dir_all(dir.join("ops/ansible")).unwrap();
+        std::fs::write(dir.join("ops/ansible/mitigate.yml"), "---\n").unwrap();
+        crate::test_support::executable(
+            &dir.join("ops/scripts/fresh-source.sh"),
+            "#!/bin/sh\necho trunk\n",
+        );
+        let status = if rc == 0 { "CHANGED" } else { "FAILED" };
+        crate::test_support::executable(
+            &dir.join("ops/scripts/with-aws"),
+            &format!(
+                "#!/bin/sh\nshift\n[ \"$1\" = -- ] && shift\ncase \"$1\" in\n  ../scripts/ansible-preflight.sh) echo 'PLAY RECAP'; echo 'core-a : ok=2 changed=1 unreachable=0 failed=0' ;;\n  ansible) echo 'core-a | {status} | rc={rc} | (stdout) ' ;;\n  *) exit 1 ;;\nesac\n"
+            ),
+        );
+        dir
+    }
+
+    /// alpha is reached and played; bravo cannot be reached.
+    fn bravo_unreachable(
+        _: &Path,
+        name: &str,
+        _: &[String],
+        _: bool,
+    ) -> Result<push::Transport> {
+        if name == "bravo" {
+            return Err(goat_errors::coded("GB-006", "door to bravo did not open").into());
+        }
+        Ok(push::Transport {
+            kind: "direct".into(),
+            detail: "direct".into(),
+            inventories: vec!["inventory/mgmt-hosts.ini".into()],
+        })
+    }
+
+    #[test]
+    fn a_throw_that_stops_between_goatnets_keeps_what_it_did() {
+        let dir = two_goatnets("throw-stops", 0);
+        let o = Options {
+            component: "zenoh-router",
+            reason: "CVE-2026-0001",
+            ack: "ada",
+            lift: false,
+            dry_run: false,
+        };
+        let r = run_with(&dir, &o, &bravo_unreachable).unwrap();
+        assert!(!r.ok);
+        // alpha's hosts are thrown: the record is there, so --lift can find it.
+        let (_, rec) = open_record(&dir, "zenoh-router")
+            .unwrap()
+            .expect("a record of the throw that reached alpha");
+        assert!(rec.goatnets["alpha"].verified_at.is_some());
+        assert!(rec.goatnets.get("bravo").is_none_or(|n| n.verified_at.is_none()));
+        assert_eq!(rec.state, "partial");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_lift_that_stops_between_goatnets_keeps_what_it_did() {
+        let dir = two_goatnets("lift-stops", 1);
+        let mut rec = Record {
+            schema: "goat-mitigation/v1".into(),
+            component: "zenoh-router".into(),
+            switch: "firewall-close".into(),
+            target: "7447/tcp 7448/udp".into(),
+            reason: "CVE-2026-0001".into(),
+            ack: "ada".into(),
+            thrown_at: "2026-12-16T10:00:00Z".into(),
+            state: "thrown".into(),
+            ..Default::default()
+        };
+        for g in ["alpha", "bravo"] {
+            confirm(
+                rec.goatnets.entry(g.into()).or_default(),
+                false,
+                "2026-12-16T10:01:00Z",
+                &["core-a".to_string()],
+            );
+        }
+        let path = dir.join(RECORDS).join("zenoh-router-20261216T100000Z.yaml");
+        write_record(&path, &rec).unwrap();
+        let o = Options {
+            component: "zenoh-router",
+            reason: "fixed in 1.2.3",
+            ack: "bea",
+            lift: true,
+            dry_run: false,
+        };
+        let r = run_with(&dir, &o, &bravo_unreachable).unwrap();
+        assert!(!r.ok);
+        let (_, back) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        // alpha is lifted: the record says so, and a later throw plays alpha again.
+        assert!(back.lift.is_some(), "the lift is recorded");
+        assert!(back.goatnets["alpha"].lifted_at.is_some());
+        assert_eq!(back.state, "partial");
+        let mut again = back.clone();
+        begin(&mut again, false, "CVE-2026-0001", "ada", "t9");
+        assert!(!net_done(&again.goatnets["alpha"], false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_open_record_of_another_switch_or_target_is_refused() {
+        // The stanza now closes 7447/tcp 7448/udp; the open record closed 9999/tcp.
+        let pins = format!(
+            "# the stanza changed after the throw\ngoatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents:\n  zenoh-router:\n    var: zenoh_image\n    opt_in: true\n    fleet: \"z@sha256:1\"\n    mitigation: {}\n",
+            zenoh()["mitigation"]
+        );
+        let dir = repo(&pins);
+        let rec = Record {
+            schema: "goat-mitigation/v1".into(),
+            component: "zenoh-router".into(),
+            switch: "firewall-close".into(),
+            target: "9999/tcp".into(),
+            reason: "CVE-2026-0001".into(),
+            ack: "ada".into(),
+            thrown_at: "2026-12-16T10:00:00Z".into(),
+            state: "thrown".into(),
+            ..Default::default()
+        };
+        let path = dir.join(RECORDS).join("zenoh-router-20261216T100000Z.yaml");
+        write_record(&path, &rec).unwrap();
+        for lift in [false, true] {
+            let o = Options {
+                component: "zenoh-router",
+                reason: "CVE-2026-0001",
+                ack: "ada",
+                lift,
+                dry_run: true,
+            };
+            let why = refused(&run(&dir, &o).unwrap());
+            assert!(why.contains("was thrown as firewall-close 9999/tcp"), "{why}");
+            assert!(why.contains("firewall-close 7447/tcp 7448/udp"), "{why}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

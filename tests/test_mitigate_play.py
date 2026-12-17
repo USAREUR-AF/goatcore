@@ -198,6 +198,7 @@ def test_a_good_stanza_throws_on_a_target_host(env):
     assert r.returncode == 0, r.stdout + r.stderr
     assert calls == ["goat-mitigate-nft throw zenoh-router 7447/tcp 7448/tcp"]
 
+@needs_ansible
 def test_a_run_from_goatbuilder_writes_one_mitigation_row_per_action(env):
     row = json.dumps({"goat_mitigate_row": {"operator": "ada", "record": "zenoh-router-20261216T100000Z"}})
     ledger = env["tmp"] / "lib"
@@ -245,3 +246,64 @@ def test_route_off_refuses_a_route_not_deployed_on_the_host(env):
     r, _ = run(env, "--tags", "mitigate-throw", component="docs")
     assert r.returncode != 0
     assert "the route is not deployed here" in r.stdout
+
+
+@needs_ansible
+def test_a_lift_keeps_a_route_a_later_deploy_wrote(env):
+    dynamic = env["tmp"] / "dynamic"
+    dynamic.mkdir()
+    (dynamic / "goat-docs.yml").write_text("old: route\n")
+    r, _ = run(env, "--tags", "mitigate-throw", component="docs")
+    assert r.returncode == 0, r.stdout + r.stderr
+    # A deploy between the throw and the lift renders the route again.
+    (dynamic / "goat-docs.yml").write_text("new: route\n")
+    r, _ = run(env, "--tags", "mitigate-lift", component="docs")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (dynamic / "goat-docs.yml").read_text() == "new: route\n"
+    assert not (env["tmp"] / "kept" / "goat-docs.yml").exists()
+
+
+GOAT_DOCS_CURL = """#!/bin/sh
+case " $* " in *" --max-time "*) ;; *) echo "curl without --max-time" >&2; exit 99;; esac
+printf '%s' "$GOAT_DOCS_TEST_CODE"
+"""
+
+
+def goat_docs_verify(tmp_path, route_present, code):
+    """Run the goat-docs stanza's verify from ops/pins/fleet-pins.yaml on this machine,
+    with a stand-in curl that answers `code`; its exit is what goatbuilder reads."""
+    pins = yaml.safe_load((REPO / "ops" / "pins" / "fleet-pins.yaml").read_text())
+    verify = pins["components"]["goat-docs"]["mitigation"]["verify"]
+    dynamic = tmp_path / "dynamic"
+    dynamic.mkdir(exist_ok=True)
+    route = dynamic / "goat-docs.yml"
+    if route_present:
+        route.write_text("http: {}\n")
+    elif route.exists():
+        route.unlink()
+    verify = verify.replace(
+        """{{ traefik_dynamic_dir | default("/etc/traefik/dynamic") }}""", str(dynamic)
+    ).replace(
+        """{{ goat_docs_hostname | default("docs." ~ site_id ~ "." ~ site_dns_zone) }}""",
+        "docs.example.test",
+    )
+    assert "{{" not in verify, verify
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    for name, body in (("curl", GOAT_DOCS_CURL), ("sleep", "#!/bin/sh\nexit 0\n")):
+        p = bindir / name
+        p.write_text(body)
+        p.chmod(0o755)
+    e = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GOAT_DOCS_TEST_CODE=code)
+    return subprocess.run(["sh", "-c", verify], capture_output=True, text=True, env=e, timeout=60)
+
+
+@pytest.mark.parametrize("route_present, code, exit", [
+    (False, "404", 0),   # thrown: the route is gone and Traefik answers 404
+    (True, "404", 1),    # lifted: the route is back
+    (False, "503", 2),   # no answer either way: neither thrown nor lifted
+    (False, "000", 2),   # curl timed out or could not connect
+])
+def test_goat_docs_verify_answers_thrown_lifted_or_no_answer(tmp_path, route_present, code, exit):
+    r = goat_docs_verify(tmp_path, route_present, code)
+    assert r.returncode == exit, r.stdout + r.stderr
