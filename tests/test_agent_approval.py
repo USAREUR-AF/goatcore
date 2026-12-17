@@ -131,7 +131,7 @@ def test_codeowners_patterns_match_what_they_name():
 
 def _clear(monkeypatch):
     for k in ("AGENT_APP_LOGIN", "AGENT_APPROVER_TEAM", "AGENT_APPROVAL_TOKEN", "PR_AUTHOR", "PR_SENDER",
-              "PR_NUMBER", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+              "PR_NUMBER", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "STATUS_SHA"):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -151,6 +151,47 @@ def test_missing_configuration_after_a_review_posts_error_on_the_head(monkeypatc
     assert aa.main() == 2
     text = out.read_text()
     assert f"head={HEAD}" in text and "state=error" in text
+
+
+def test_an_unreadable_pull_request_after_a_review_posts_error(monkeypatch, tmp_path):
+    # The workflow named the head from the review's run; an earlier success on
+    # it must not stand when the pull request cannot be read.
+    _clear(monkeypatch)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    def down(*a):
+        raise aa.ApiError("GET pulls/7: 503")
+    monkeypatch.setattr(aa, "read_pr", down)
+    assert aa.main() == 2
+    assert "state=error" in out.read_text()
+
+
+def test_in_the_merge_queue_the_verdict_is_posted_on_the_queue_commit(monkeypatch, tmp_path):
+    _clear(monkeypatch)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("STATUS_SHA", OLD)
+    monkeypatch.setattr(aa, "read_pr", lambda repo, n, tok: {"user": {"login": APP}, "head": {"sha": HEAD}})
+    assert aa.main() == 2
+    text = out.read_text()
+    assert f"head={OLD}" in text and f"head={HEAD}" not in text and "state=error" in text
+
+
+def test_a_renamed_file_counts_its_old_path():
+    files = [{"filename": "docs/x.md", "previous_filename": "CODEOWNERS"}, {"filename": "docs/y.md"}]
+    assert aa.changed_paths(files, 2) == ["docs/x.md", "CODEOWNERS", "docs/y.md"]
+    f = facts(changed=aa.changed_paths(files, 2), reviews=[review("dana", "APPROVED")])
+    assert not decide(f).passed
+
+
+def test_a_short_file_list_is_refused():
+    import pytest
+    with pytest.raises(aa.ApiError, match="2 of the pull request's 3001"):
+        aa.changed_paths([{"filename": "a"}, {"filename": "b"}], 3001)
 
 
 PR = {"number": 7, "user": {"login": "dana"}, "head": {"sha": HEAD, "ref": "topic"}}
@@ -235,7 +276,7 @@ def _load(name):
 
 def test_the_evaluator_runs_only_on_default_branch_events():
     doc = _load("agent-approval.yml")
-    assert set(doc["on"]) == {"pull_request_target", "workflow_run"}
+    assert set(doc["on"]) == {"pull_request_target", "workflow_run", "merge_group"}
     assert doc["on"]["workflow_run"]["workflows"] == ["agent-approval-review"]
 
 
@@ -246,10 +287,12 @@ def test_the_evaluator_checks_out_only_the_default_branch():
     assert refs == ["${{ github.event.repository.default_branch }}"]
 
 
-def test_the_evaluator_reads_only_the_pull_request_number_from_the_relay():
+def test_the_evaluator_reads_only_the_pull_request_number_and_head_from_the_relay():
+    # head_sha is GitHub's record of the reviewed head, used only to post an
+    # error when the pull request cannot be read.
     text = (WF / "agent-approval.yml").read_text()
     uses = set(_re.findall(r"github\.event\.workflow_run\.[A-Za-z0-9_.\[\]]+", text))
-    assert uses == {"github.event.workflow_run.pull_requests[0].number"}
+    assert uses == {"github.event.workflow_run.pull_requests[0].number", "github.event.workflow_run.head_sha"}
 
 
 def test_the_review_relay_has_no_permissions_and_posts_nothing():

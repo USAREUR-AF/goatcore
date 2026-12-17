@@ -28,6 +28,10 @@ Configuration, from the deployment of this check, never compiled in:
   AGENT_APPROVER_TEAM    the approver team's slug in this organization
   AGENT_APPROVAL_TOKEN   a token that holds read:org, to list the team
 
+In the merge queue the workflow sets STATUS_SHA to the queue's commit: the
+pull request is decided as on its own head, and the verdict is posted on that
+commit, which the queue's required checks report on.
+
 Exit 0: the rule holds, or the App took no part in the pull request. Exit 1: the
 rule does not hold; the job summary says what approval is missing. Exit 2:
 the check could not decide (missing configuration or an API failure); it
@@ -242,6 +246,20 @@ def app_pushed(repo: str, pr: dict, app: str, token: str) -> bool:
     return False
 
 
+def changed_paths(files: list[dict], expected: int) -> list[str]:
+    """Every path the pull request touches, the source of a rename included, so
+    moving a path CODEOWNERS lists counts as changing it. GitHub lists at most
+    3000 files; a shorter list than the pull request's count is refused."""
+    if len(files) != expected:
+        raise ApiError(f"the file list has {len(files)} of the pull request's {expected} files")
+    out = []
+    for f in files:
+        out.append(f["filename"])
+        if f.get("previous_filename"):
+            out.append(f["previous_filename"])
+    return out
+
+
 def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_token: str,
            pr: dict | None = None, pushed: bool = False) -> Facts:
     pr = pr or read_pr(repo, number, token)
@@ -250,10 +268,16 @@ def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_to
         head=pr["head"]["sha"],
         reviews=api(f"/repos/{repo}/pulls/{number}/reviews", token),
         commits=api(f"/repos/{repo}/pulls/{number}/commits", token),
-        changed=[f["filename"] for f in api(f"/repos/{repo}/pulls/{number}/files", token)],
+        changed=changed_paths(api(f"/repos/{repo}/pulls/{number}/files", token), pr["changed_files"]),
         team={m["login"] for m in api(f"/orgs/{org}/teams/{urllib.parse.quote(team_slug)}/members", team_token)},
         app_pushed=pushed,
     )
+
+
+def target(head: str) -> str:
+    """The commit the verdict is posted on: the merge queue's commit when the
+    workflow names one, otherwise the pull request's head."""
+    return os.environ.get("STATUS_SHA") or head
 
 
 def output(**values: str) -> None:
@@ -285,10 +309,13 @@ def main() -> int:
         try:
             pr = read_pr(repo, env["PR_NUMBER"], env["GITHUB_TOKEN"])
         except ApiError as e:
+            # The workflow has already named the head from its event, so an
+            # earlier success on it is replaced by this error.
             summary(f"agent-approval: could not read the pull request: {e}. The check fails closed; re-run it.")
+            output(state="error", description="API unreadable; re-run")
             return 2
         author = pr["user"]["login"]
-        output(head=pr["head"]["sha"])
+        output(head=target(pr["head"]["sha"]))
     if not env.get("AGENT_APP_LOGIN"):
         summary("agent-approval: not configured; supply the repository variable AGENT_APP_LOGIN. "
                 "The check fails closed.")
@@ -340,7 +367,7 @@ def main() -> int:
         return 2
     v = decide(facts, app, env["AGENT_APPROVER_TEAM"], patterns)
     summary(("agent-approval: pass: " if v.passed else "agent-approval: refused: ") + v.detail)
-    output(head=facts.head, state="success" if v.passed else "failure", description=v.detail)
+    output(head=target(facts.head), state="success" if v.passed else "failure", description=v.detail)
     return 0 if v.passed else 1
 
 

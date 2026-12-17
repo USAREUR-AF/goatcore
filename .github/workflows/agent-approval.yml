@@ -22,6 +22,12 @@ name: agent-approval
 # changes nothing until it has merged. tests/test_agent_approval.py checks
 # these properties of both files.
 #
+# merge_group: the merge queue builds a commit per queued pull request, and a
+# required status must report on it. The run reads the pull request number from
+# the queue's branch name, decides that pull request again with the check from
+# the default branch, and posts the verdict on the queue's commit
+# (docs/design/ci-discipline.md, "Merge queue").
+#
 # Configuration: repository variables AGENT_APP_LOGIN and AGENT_APPROVER_TEAM,
 # and the secret AGENT_APPROVAL_TOKEN, a token that holds read:org. Without
 # them the check fails closed and names what to supply. A pull request the App
@@ -33,12 +39,13 @@ on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] runs this file from the default branch; reads only the pull request number from the triggering run's event (W4)
     workflows: [agent-approval-review]
     types: [completed]
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: agent-approval-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  group: agent-approval-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.merge_group.head_ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -69,11 +76,26 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_SENDER: ${{ github.event_name == 'pull_request_target' && github.event.sender.login || '' }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          # The head the review was made on, used only until the check has read
+          # the pull request, so an unreadable pull request posts an error.
+          REVIEW_HEAD: ${{ github.event.workflow_run.head_sha }}
+          STATUS_SHA: ${{ github.event.merge_group.head_sha }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
           AGENT_APP_LOGIN: ${{ vars.AGENT_APP_LOGIN }}
           AGENT_APPROVER_TEAM: ${{ vars.AGENT_APPROVER_TEAM }}
           AGENT_APPROVAL_TOKEN: ${{ secrets.AGENT_APPROVAL_TOKEN }}
         run: |
           set -uo pipefail
+          if [ -n "${STATUS_SHA}" ]; then
+            echo "head=${STATUS_SHA}" >> "$GITHUB_OUTPUT"
+            PR_NUMBER=$(printf '%s\n' "${MERGE_GROUP_HEAD_REF}" | sed -nE 's#^refs/heads/gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$#\1#p')
+            if [ -z "${PR_NUMBER}" ]; then
+              echo "agent-approval: no pull request number in the merge group ref; the check fails closed"
+              { echo "state=error"; echo "description=no pull request in the merge group ref"; echo "rc=2"; } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            export PR_NUMBER
+          fi
           if [ -z "${PR_NUMBER}" ]; then
             # A review on a pull request from a fork: GitHub lists no pull
             # request for the run. Such a pull request is never the App's.
@@ -81,6 +103,7 @@ jobs:
             exit 0
           fi
           [ -n "${PR_HEAD}" ] && echo "head=${PR_HEAD}" >> "$GITHUB_OUTPUT"
+          [ -n "${REVIEW_HEAD}" ] && echo "head=${REVIEW_HEAD}" >> "$GITHUB_OUTPUT"
           rc=0
           python3 .github/agent-approval/check.py || rc=$?
           echo "rc=${rc}" >> "$GITHUB_OUTPUT"
