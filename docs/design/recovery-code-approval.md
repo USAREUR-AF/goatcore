@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part**: the classification and the facts it reads (§5 steps 1a, 1b), the store and its decision check (2a), the administrator's request, approval and release routes (2b) the approver list's configuration and its rendering by the role (3a, 3b), and the queue page (4). It uses the record of every mint, `recovery_code_mints` (`ops/goat-id-console/internal/onboardstore/recovery_mints.go`, inventory C48) |
+| Status | **Built in part**: the classification and the facts it reads (§5 steps 1a, 1b), the store and its decision check (2a), the administrator's request, approval and release routes (2b), the approver list's configuration and its rendering by the role (3a, 3b), the lifespan every mint sends to Kratos (3c), the queue page (4), the notice of every mint to the current address (4a), the console's passkey hook route and the session rule (4b1), and the sweeper (4b3). It uses the record of every mint, `recovery_code_mints` (`ops/goat-id-console/internal/onboardstore/recovery_mints.go`, inventory C48) |
 | Decides | how goat-id-console applies ADR 1319 decision 11's second approval |
 | Companions | [`phoenix-import.md`](phoenix-import.md) (§4 tiers, §7 approvals), [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (§4.3a) |
 
