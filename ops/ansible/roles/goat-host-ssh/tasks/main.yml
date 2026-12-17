@@ -1,0 +1,108 @@
+---
+# A standalone fragment can parse even if sshd ignores it. Check the full
+# configuration, including Match rules for the operator, before any reload.
+- name: goat-host-ssh | check the current configuration and ownership before writing
+  ansible.builtin.script: verify.py preflight
+  args:
+    executable: /usr/bin/python3
+  register: _host_ssh_before
+  failed_when: _host_ssh_before.rc != 0 or _host_ssh_before.stdout | trim not in ['absent', '0600', '0644']
+  changed_when: false
+  check_mode: false
+
+# sudo can discard SSH_CONNECTION. Get it from the login session first.
+- name: goat-host-ssh | identify the SSH connection for Match rules
+  ansible.builtin.command: /usr/bin/printenv SSH_CONNECTION
+  become: false
+  register: _host_ssh_connection
+  failed_when: _host_ssh_connection.rc != 0 or _host_ssh_connection.stdout.split() | length != 4
+  when: (ansible_connection | default('ssh')).split('.')[-1] in ['ssh', 'paramiko', 'paramiko_ssh', 'smart']
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: goat-host-ssh | install the host restrictions
+  ansible.builtin.copy:
+    src: 00-goat-host.conf
+    dest: /etc/ssh/sshd_config.d/00-goat-host.conf
+    owner: root
+    group: root
+    mode: "{{ '0600' if _host_ssh_before.stdout | trim == '0600' else '0644' }}"
+    backup: true
+  register: _host_ssh_install
+
+- name: goat-host-ssh | verify even when only another file changed
+  when: not ansible_check_mode
+  block:
+    - name: goat-host-ssh | check syntax and host keys
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: goat-host-ssh | check global and operator settings
+      ansible.builtin.script: verify.py effective
+      args:
+        executable: /usr/bin/python3
+      environment:
+        GOAT_SSH_CONNECTION: "{{ _host_ssh_connection.stdout | default('') }}"
+        GOAT_SSH_OPERATOR: "{{ ansible_user | default(ansible_facts.env.SUDO_USER | default(ansible_facts.user_id)) }}"
+      register: _host_ssh_effective
+      changed_when: false
+
+    - name: goat-host-ssh | reload if this version has no successful reload on record
+      ansible.builtin.command: systemctl reload ssh.service
+      when: _host_ssh_install.changed or _host_ssh_effective.stdout | trim != 'current'
+      register: _host_ssh_reload
+      changed_when: true
+
+  rescue:
+    - name: goat-host-ssh | restore the previous drop-in
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -fT
+          - "{{ _host_ssh_install.backup_file }}"
+          - /etc/ssh/sshd_config.d/00-goat-host.conf
+      when: _host_ssh_install.changed and _host_ssh_before.stdout | trim != 'absent'
+      changed_when: true
+
+    - name: goat-host-ssh | undo a first installation
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-goat-host.conf
+        state: absent
+      when: _host_ssh_install.changed and _host_ssh_before.stdout | trim == 'absent'
+
+    - name: goat-host-ssh | reload the restored configuration if reload failed
+      ansible.builtin.command: systemctl reload ssh.service
+      when: _host_ssh_install.changed and _host_ssh_reload is defined and _host_ssh_reload is failed
+      changed_when: true
+
+    - name: goat-host-ssh | report the rejected change
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_task.name }} failed.
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}
+
+- name: goat-host-ssh | remove the temporary backup after success
+  ansible.builtin.file:
+    path: "{{ _host_ssh_install.backup_file }}"
+    state: absent
+  when: _host_ssh_install.backup_file is defined
+
+# Removing a temporary backup changes the directory's version too.
+- name: goat-host-ssh | record the configuration after a successful reload
+  when: not ansible_check_mode and _host_ssh_reload is changed
+  block:
+    - name: goat-host-ssh | get the configuration version after cleanup
+      ansible.builtin.script: verify.py version
+      args:
+        executable: /usr/bin/python3
+      register: _host_ssh_version
+      changed_when: false
+
+    - name: goat-host-ssh | save the version for this boot
+      ansible.builtin.copy:
+        content: "{{ _host_ssh_version.stdout | trim }}"
+        dest: /run/goat-host-ssh.reloaded
+        owner: root
+        group: root
+        mode: '0600'
