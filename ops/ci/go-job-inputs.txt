@@ -10,7 +10,6 @@
 docs/operations/zenoh-trial-onboarding.md
 docs/operators
 ops/ansible/roles/goat-zenoh/tests/slot-fragment/golden.json5
-ops/ansible/roles/ory/templates/ory/kratos.yaml.j2
 ops/ansible/tests/hub-record
 ops/federation/vectors
 ops/identity
