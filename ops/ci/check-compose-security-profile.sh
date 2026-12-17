@@ -332,9 +332,20 @@ EOF
   printf 'services: {e: {image: x}}\n' >"$t/ops/compose/x/compose.flow.yml"
   expect 1 "a services key in flow style passed" || return 1
   rm "$t/ops/compose/x/compose.flow.yml"
+  printf '{"services": {"e": {"image": "x"}}}\n' >"$t/ops/compose/x/compose.flow.yml"
+  expect 1 "a compose file written as a flow mapping passed" || return 1
+  rm "$t/ops/compose/x/compose.flow.yml"
+  sed -i 's/^services:$/services: # one space before the comment/' "$t/ops/compose/x/docker-compose.yml"
+  expect 0 "a services key followed by a comment was read as flow style" || return 1
+  cp "$t/plain.bak" "$t/ops/compose/x/docker-compose.yml"
   cp "$t/ops/ansible/roles/r/defaults/main.yml" "$t/def.bak"
   sed -i 's/^  a: 128/  group:\n    a: 128/' "$t/ops/ansible/roles/r/defaults/main.yml"
   expect 1 "a pids map entry that is not a direct key passed" || return 1
+  cp "$t/def.bak" "$t/ops/ansible/roles/r/defaults/main.yml"
+  printf 'r_service_profile: false\nr_service_profile_pids_limit: {group: {a: 128}}\n' >"$t/ops/ansible/roles/r/defaults/main.yml"
+  expect 1 "a flow-style pids map entry that is not a direct key passed" || return 1
+  printf 'r_service_profile: false\nr_service_profile_pids_limit: {"a": 128, b: 256}\n' >"$t/ops/ansible/roles/r/defaults/main.yml"
+  expect 0 "a flow-style pids map with a direct key was refused" || return 1
   cp "$t/def.bak" "$t/ops/ansible/roles/r/defaults/main.yml"
   sed -i.bak '/read_only/d' "$t/ops/compose/x/docker-compose.yml"
   expect 1 "a plain file without read_only passed" || return 1
