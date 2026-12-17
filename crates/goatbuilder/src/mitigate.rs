@@ -272,9 +272,10 @@ pub fn switch(name: &str, comp: &Value, lift: bool) -> std::result::Result<Switc
 pub enum Seen {
     /// The command exited 0: the switch is thrown on that host.
     Holds,
-    /// The command ran and exited non-zero: the switch is not thrown there.
+    /// The command exited 1: the switch is not thrown there.
     Fails,
-    /// No answer from the command: the host was unreachable, or the module failed.
+    /// No answer from the command: the host was unreachable, the module failed, or the
+    /// command exited with anything but 0 or 1 (127 not found, a shell or curl error).
     NoAnswer(String),
 }
 
@@ -294,7 +295,8 @@ pub fn verify_line(line: &str) -> Option<(String, Seen)> {
         .and_then(|n| n.parse::<i32>().ok());
     let seen = match (status, rc) {
         ("CHANGED" | "SUCCESS", Some(0)) => Seen::Holds,
-        ("FAILED", Some(n)) if n != 0 => Seen::Fails,
+        ("FAILED", Some(1)) => Seen::Fails,
+        ("FAILED", Some(n)) => Seen::NoAnswer(format!("verify exited {n}")),
         _ => Seen::NoAnswer(status.to_string()),
     };
     Some((host.to_string(), seen))
@@ -758,9 +760,30 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
     }
 }
 
-/// The hosts of `group` a play run leaves unconfirmed, whatever `verify` answers there.
-fn play_unconfirmed(_ok: bool, _text: &str, _group: &str) -> Vec<String> {
-    Vec::new()
+/// The hosts of `group` a play run leaves unconfirmed, whatever `verify` answers there:
+/// each host its PLAY RECAP shows failed or unreachable, else, when the play failed and
+/// names no such host, the whole group. A host the play did not finish on has no ledger
+/// row, so its goatnet stays unconfirmed and the next run plays it again.
+fn play_unconfirmed(ok: bool, text: &str, group: &str) -> Vec<String> {
+    if ok {
+        return Vec::new();
+    }
+    let mut hosts: Vec<String> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("PLAY RECAP"))
+        .filter_map(|l| {
+            let (host, counts) = l.split_once(" : ")?;
+            let host = host.trim();
+            let bad = counts.split_whitespace().any(
+                |kv| matches!(kv.split_once('='), Some(("failed" | "unreachable", n)) if n != "0"),
+            );
+            (bad && host != "localhost").then(|| host.to_string())
+        })
+        .collect();
+    if hosts.is_empty() {
+        hosts.push(group.to_string());
+    }
+    hosts
 }
 
 /// Start a run on the record: a lift records who lifts and why. A throw ends a
