@@ -9,7 +9,14 @@ use grant_keyd::directory::AudienceClient;
 
 #[test]
 fn a_proxy_in_the_environment_is_ignored() {
-    for k in ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+    for k in [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ] {
         // A closed port: a client that used it could not reach the portal.
         std::env::set_var(k, "http://127.0.0.1:1");
     }
