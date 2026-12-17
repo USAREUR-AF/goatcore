@@ -1446,8 +1446,30 @@ mod tests {
         let status = if rc == 0 { "CHANGED" } else { "FAILED" };
         crate::test_support::executable(
             &dir.join("ops/scripts/with-aws"),
+            // The play logs its words to plays.log and copies the record as it stands
+            // while the play runs to during-play.yaml. verify answers for the hosts in
+            // verify-hosts (core-a without it); ansible-inventory prints inventory.json,
+            // or alpha_hosts and bravo_hosts of core-a, and fails while no-inventory is there.
             &format!(
-                "#!/bin/sh\nshift\n[ \"$1\" = -- ] && shift\ncase \"$1\" in\n  ../scripts/ansible-preflight.sh) echo 'PLAY RECAP'; echo 'core-a : ok=2 changed=1 unreachable=0 failed=0' ;;\n  ansible) echo 'core-a | {status} | rc={rc} | (stdout) ' ;;\n  *) exit 1 ;;\nesac\n"
+                r#"#!/bin/sh
+shift
+[ "$1" = -- ] && shift
+case "$1" in
+  ../scripts/ansible-preflight.sh)
+    echo "$*" >> ../../plays.log
+    cp ../../ops/release/mitigations/*.yaml ../../during-play.yaml 2>/dev/null
+    echo 'PLAY RECAP'; echo 'core-a : ok=2 changed=1 unreachable=0 failed=0' ;;
+  ansible)
+    for h in $(cat ../../verify-hosts 2>/dev/null || echo core-a); do
+      echo "$h | {status} | rc={rc} | (stdout) "
+    done ;;
+  ansible-inventory)
+    [ -e ../../no-inventory ] && exit 1
+    if [ -e ../../inventory.json ]; then cat ../../inventory.json
+    else echo '{{"alpha_hosts": {{"hosts": ["core-a"]}}, "bravo_hosts": {{"hosts": ["core-a"]}}}}'; fi ;;
+  *) exit 1 ;;
+esac
+"#
             ),
         );
         dir
@@ -1533,6 +1555,110 @@ mod tests {
         let mut again = back.clone();
         begin(&mut again, false, "CVE-2026-0001", "ada", "t9");
         assert!(!net_done(&again.goatnets["alpha"], false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A record thrown and verified on alpha and bravo, each on core-a.
+    fn thrown_on_alpha_and_bravo(dir: &Path, stem: &str) -> PathBuf {
+        let mut rec = Record {
+            schema: "goat-mitigation/v1".into(),
+            component: "zenoh-router".into(),
+            switch: "firewall-close".into(),
+            target: "7447/tcp 7448/udp".into(),
+            reason: "CVE-2026-0001".into(),
+            ack: "ada".into(),
+            thrown_at: "2026-12-16T10:00:00Z".into(),
+            state: "thrown".into(),
+            ..Default::default()
+        };
+        for g in ["alpha", "bravo"] {
+            confirm(
+                rec.goatnets.entry(g.into()).or_default(),
+                false,
+                "2026-12-16T10:01:00Z",
+                &["core-a".to_string()],
+            );
+        }
+        let path = dir.join(RECORDS).join(format!("{stem}.yaml"));
+        write_record(&path, &rec).unwrap();
+        path
+    }
+
+    fn all_reachable(_: &Path, _: &str, _: &[String], _: bool) -> Result<push::Transport> {
+        Ok(push::Transport {
+            kind: "direct".into(),
+            detail: "direct".into(),
+            inventories: vec!["inventory/mgmt-hosts.ini".into()],
+        })
+    }
+
+    fn opts(lift: bool, record: Option<&str>) -> Options<'_> {
+        Options {
+            component: "zenoh-router",
+            reason: if lift {
+                "fixed in 1.2.3"
+            } else {
+                "CVE-2026-0001"
+            },
+            ack: if lift { "bea" } else { "ada" },
+            lift,
+            dry_run: false,
+            record,
+        }
+    }
+
+    const FIRST: &str = "zenoh-router-20261216T100000Z";
+    const SECOND: &str = "zenoh-router-20261216T100500Z";
+
+    #[test]
+    fn a_host_the_record_does_not_hold_is_thrown_on_a_repeat_throw() {
+        let dir = two_goatnets("new-host", 0);
+        thrown_on_alpha_and_bravo(&dir, FIRST);
+        // core-b joined alpha after the throw: the switch was never thrown there.
+        std::fs::write(
+            dir.join("inventory.json"),
+            r#"{"alpha_hosts": {"hosts": ["core-a", "core-b"]}, "bravo_hosts": {"hosts": ["core-a"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("verify-hosts"), "core-a core-b\n").unwrap();
+        let r = run_with(&dir, &opts(false, None), &all_reachable).unwrap();
+        let plays = std::fs::read_to_string(dir.join("plays.log")).unwrap_or_default();
+        assert!(
+            plays.contains("alpha_hosts,localhost"),
+            "alpha is played: {plays:?}"
+        );
+        assert!(
+            !plays.contains("bravo_hosts,localhost"),
+            "bravo is not: {plays:?}"
+        );
+        let (_, rec) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        assert_eq!(rec.goatnets["alpha"].hosts, ["core-a", "core-b"]);
+        assert!(rec.goatnets["alpha"].verified_at.is_some());
+        assert_eq!(rec.goatnets["bravo"].hosts, ["core-a"]);
+        assert_eq!(rec.state, "thrown");
+        assert!(r.ok, "{:?}", r.checks);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_lift_that_would_leave_a_recorded_goatnet_unplayed_is_refused() {
+        // verify exits 1 where the switch is open again: lifted.
+        let dir = two_goatnets("lift-dropped", 1);
+        let path = thrown_on_alpha_and_bravo(&dir, FIRST);
+        let before = std::fs::read_to_string(&path).unwrap();
+        // pins no longer list bravo; its hosts are still thrown.
+        let pins = std::fs::read_to_string(dir.join(PINS)).unwrap();
+        let fewer = pins.replace("  bravo:\n    members: [bravo_hosts]\n", "");
+        assert_ne!(pins, fewer);
+        std::fs::write(dir.join(PINS), fewer).unwrap();
+        let why = refused(&run_with(&dir, &opts(true, None), &all_reachable).unwrap());
+        assert!(why.contains("bravo") && why.contains(PINS), "{why}");
+        assert!(!dir.join("plays.log").exists(), "no goatnet is lifted");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // Read over every goatnet it holds, the record is not lifted while bravo is not.
+        let mut rec: Record = serde_yaml::from_str(&before).unwrap();
+        confirm(rec.goatnets.get_mut("alpha").unwrap(), true, "t9", &[]);
+        assert_eq!(record_state(&rec, &["alpha".to_string()]), "partial");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
