@@ -225,6 +225,6 @@ SLEEP_STUB
   printf '%s\n' 'compose_watch_last_run_timestamp_seconds{site="testsite"} 1000' > "$metrics_file"
   run timeout 10 bash "$SUBJECT"
   [ "$status" -eq 0 ]
-  ! grep -qx 'compose_watch_last_run_timestamp_seconds{site="testsite"} 1000' "$metrics_file"
-  grep -q '^compose_watch_last_run_timestamp_seconds{site="testsite"} [0-9]' "$metrics_file"
+  ts=$(sed -n 's/^compose_watch_last_run_timestamp_seconds{site="testsite"} //p' "$metrics_file")
+  [ "$ts" -gt 1000 ]
 }
