@@ -589,25 +589,13 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
         if refused {
             return Ok(EXIT_REFUSED);
         }
-        if o.lift && rec.lift.is_none() {
-            rec.lift = Some(Lift {
-                reason: o.reason.into(),
-                ack: o.ack.into(),
-                started_at: now(),
-            });
-        }
+        begin(&mut rec, o.lift, o.reason, o.ack, &now());
     }
     let row = serde_json::json!({"operator": o.ack, "record": id});
     let mut unfinished = Vec::new();
     for (g, d) in &nets {
         let name = g.replace('_', "-");
-        let done = rec.goatnets.get(g).is_some_and(|n| {
-            if o.lift {
-                n.lifted_at.is_some()
-            } else {
-                n.verified_at.is_some()
-            }
-        });
+        let done = rec.goatnets.get(g).is_some_and(|n| net_done(n, o.lift));
         if done {
             checks.push(ok_row(
                 g,
@@ -710,14 +698,7 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
         hosts.dedup();
         if missing.is_empty() {
             let at = now();
-            if o.lift {
-                net.lifted_at = Some(at.clone());
-                net.not_lifted = None;
-            } else {
-                net.verified_at = Some(at.clone());
-                net.not_mitigated = None;
-                net.hosts = hosts.clone();
-            }
+            confirm(net, o.lift, &at, &hosts);
             checks.push(ok_row(
                 g,
                 format!(
@@ -731,12 +712,11 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
                 ),
             ));
         } else {
-            let why = format!("not confirmed on {}", missing.join(" "));
-            if o.lift {
-                net.not_lifted = Some(why);
-            } else {
-                net.not_mitigated = Some(why);
-            }
+            unconfirmed(
+                net,
+                o.lift,
+                format!("not confirmed on {}", missing.join(" ")),
+            );
             unfinished.push(g.clone());
         }
     }
@@ -747,16 +727,8 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
         ));
         return Ok(EXIT_OK);
     }
-    let all =
-        |f: &dyn Fn(&Net) -> bool| nets.iter().all(|(g, _)| rec.goatnets.get(g).is_some_and(f));
-    rec.state = if all(&|n| n.lifted_at.is_some()) {
-        "lifted"
-    } else if all(&|n| n.verified_at.is_some()) {
-        "thrown"
-    } else {
-        "partial"
-    }
-    .into();
+    let names: Vec<String> = nets.iter().map(|(g, _)| g.clone()).collect();
+    rec.state = record_state(&rec, &names).into();
     write_record(&path, &rec)?;
     let rel = path
         .strip_prefix(repo)
@@ -776,6 +748,59 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
             ),
         ));
         Ok(EXIT_NOT_CONVERGED)
+    }
+}
+
+/// Start a run on the record: a lift records who lifts and why.
+fn begin(rec: &mut Record, lift: bool, reason: &str, ack: &str, at: &str) {
+    if lift && rec.lift.is_none() {
+        rec.lift = Some(Lift {
+            reason: reason.into(),
+            ack: ack.into(),
+            started_at: at.into(),
+        });
+    }
+}
+
+/// Whether this run has nothing left to do on a goatnet.
+fn net_done(n: &Net, lift: bool) -> bool {
+    if lift {
+        n.lifted_at.is_some()
+    } else {
+        n.verified_at.is_some()
+    }
+}
+
+/// Every host of a goatnet confirmed the run.
+fn confirm(net: &mut Net, lift: bool, at: &str, hosts: &[String]) {
+    if lift {
+        net.lifted_at = Some(at.into());
+        net.not_lifted = None;
+    } else {
+        net.verified_at = Some(at.into());
+        net.not_mitigated = None;
+        net.hosts = hosts.to_vec();
+    }
+}
+
+/// Some host of a goatnet did not confirm the run.
+fn unconfirmed(net: &mut Net, lift: bool, why: String) {
+    if lift {
+        net.not_lifted = Some(why);
+    } else {
+        net.not_mitigated = Some(why);
+    }
+}
+
+/// The record's state over the goatnets the component runs on.
+fn record_state(rec: &Record, nets: &[String]) -> &'static str {
+    let all = |f: &dyn Fn(&Net) -> bool| nets.iter().all(|g| rec.goatnets.get(g).is_some_and(f));
+    if all(&|n| n.lifted_at.is_some()) {
+        "lifted"
+    } else if all(&|n| n.verified_at.is_some()) {
+        "thrown"
+    } else {
+        "partial"
     }
 }
 
@@ -1014,6 +1039,76 @@ mod tests {
         assert!(refused(&r(o("zenoh-router", "CVE", "ada", true))).contains("no open record"));
         assert!(!dir.join(RECORDS).exists(), "a refusal writes no record");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Thrown on zagros and zagros_b, then lifted on zagros only: zagros_b did not answer.
+    fn partly_lifted(nets: &[String], hosts: &[String]) -> Record {
+        let mut rec = Record::default();
+        begin(&mut rec, false, "CVE-2026-0001", "ada", "t0");
+        for g in nets {
+            confirm(
+                rec.goatnets.entry(g.clone()).or_default(),
+                false,
+                "t1",
+                hosts,
+            );
+        }
+        assert_eq!(record_state(&rec, nets), "thrown");
+        begin(&mut rec, true, "early", "bea", "t2");
+        confirm(rec.goatnets.get_mut("zagros").unwrap(), true, "t3", &[]);
+        unconfirmed(
+            rec.goatnets.get_mut("zagros_b").unwrap(),
+            true,
+            "not confirmed".into(),
+        );
+        rec
+    }
+
+    #[test]
+    fn a_partly_lifted_record_is_not_thrown() {
+        let nets = vec!["zagros".to_string(), "zagros_b".to_string()];
+        let rec = partly_lifted(&nets, &["core-a".to_string()]);
+        assert_eq!(record_state(&rec, &nets), "partial");
+    }
+
+    #[test]
+    fn a_throw_after_a_partial_lift_throws_again_where_it_was_lifted() {
+        let nets = vec!["zagros".to_string(), "zagros_b".to_string()];
+        let hosts = vec!["core-a".to_string()];
+        let mut rec = partly_lifted(&nets, &hosts);
+
+        // Thrown again: both goatnets run the throw, zagros_b because its lift may have run.
+        begin(&mut rec, false, "CVE-2026-0001", "ada", "t4");
+        assert!(rec.lift.is_none(), "a throw ends the lift it follows");
+        for g in &nets {
+            assert!(
+                !net_done(&rec.goatnets[g], false),
+                "{g} must be thrown again"
+            );
+        }
+        assert_eq!(record_state(&rec, &nets), "partial");
+
+        // zagros confirms, zagros_b still does not answer: not thrown.
+        confirm(rec.goatnets.get_mut("zagros").unwrap(), false, "t5", &hosts);
+        unconfirmed(
+            rec.goatnets.get_mut("zagros_b").unwrap(),
+            false,
+            "not confirmed".into(),
+        );
+        assert_eq!(record_state(&rec, &nets), "partial");
+        assert!(rec.goatnets["zagros"].lifted_at.is_none());
+
+        // zagros_b confirms: thrown, and a later lift starts over on both.
+        confirm(
+            rec.goatnets.get_mut("zagros_b").unwrap(),
+            false,
+            "t6",
+            &hosts,
+        );
+        assert_eq!(record_state(&rec, &nets), "thrown");
+        for g in &nets {
+            assert!(!net_done(&rec.goatnets[g], true), "{g}: nothing is lifted");
+        }
     }
 
     #[test]
