@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Built, not deployed: the roles and play below. No host runs them yet; each host is applied only with the host-hardening reviewer's go for that host. |
-| Canon | [ADR 0800](../adr/0800-open-source-edr.md) (goat-auditd is the only source of audit rules) · [ADR 0900](../adr/0900-ubuntu-lts-luks-x86.md) (x86 host baseline) · [ADR 1181](../adr/1181-bringup-guarantees-operator-access.md) (operator access) |
+| Canon | [ADR 0800](../adr/0800-open-source-edr.md) (goat-auditd is the only source of audit rules) · [ADR 0900](../adr/0900-ubuntu-lts-luks-x86.md) (Host hardening goes through goat's own roles. Never run the stock `usg-stig` playbook or `usg fix` on goat hosts.) · [ADR 1181](../adr/1181-bringup-guarantees-operator-access.md) (operator access) |
 | Code | `ops/ansible/host-security-services.yml` · `ops/ansible/roles/goat-host-journal/` · `ops/ansible/roles/goat-host-tmp/` · `ops/ansible/roles/goat-auditd/` (container engine watches) · `ops/ansible/roles/goat-host-ssh/` · `ops/ansible/roles/goat-aide/` |
 | Controls | SI-7 (AIDE), AU-2 and AU-12 (audit rules), AU-11 (journal retention) |
 | Related | [host-audit-and-runtime-detection.md](host-audit-and-runtime-detection.md) · [os-baseline-and-luks.md](os-baseline-and-luks.md) |
@@ -44,9 +44,13 @@ A storage root is a path rule on the directory itself, not a `-w` watch: a `-w` 
 
 The play uses GOAT roles and keeps the existing authentication methods, keys and crypto settings. It leaves the initramfs unlock service alone. Check mode previews the drop-in. On apply, the role runs `sshd -t` and checks that the daemon reads the file and reports all three settings as `no` with `sshd -T`. For `sshd -T -C`, the role reads the SSH connection addresses before sudo. With other transports it checks the operator name alone. These checks cover the default Ubuntu service configuration, the global settings and the operator context. Other accounts, source addresses, host names or custom daemon options require separate verification.
 
-After validation the role reloads `ssh.service` unless `/run/goat-host-ssh.reloaded` records a successful reload for the current configuration. The role checks the device, inode and change time of `sshd_config`, the `sshd_config.d` directory and its `*.conf` files. This catches an interrupted install or a removed override. The first apply after reboot also reloads the service. Custom include paths require separate verification.
+After validation the role reloads `ssh.service` when it installs the fragment or the reload record is missing or stale. On SSH connections, Ansible must open a fresh operator login after the reload before it records success. With native OpenSSH multiplexing, the probe bypasses the existing control socket and leaves it available for recovery. Without multiplexing or with Paramiko, a refused login can also prevent rollback. Set `ansible_ssh_extra_args` in inventory or the Ansible configuration. The role rejects an extra variable that overrides its socket options. Other transports cannot verify SSH access. Test a new operator login separately in that case.
 
-If validation fails after a write, the role restores the prior file or removes a first install. If reload fails after a write, it also tries to reload the restored configuration and reports failure. Keep the current session open until a fresh operator login succeeds. Verify each affected access path before recording host compliance.
+The record in `/run/goat-host-ssh.reloaded` tracks the device, inode and change time of `sshd_config`, the `sshd_config.d` directory and its `*.conf` files. The first apply after reboot reloads the service. Custom include paths require separate verification. Keep other writers idle during the play. A change between reload and the snapshot after backup cleanup can leave the record ahead of the running daemon. The next run can then skip a needed reload.
+
+If validation, reload or the fresh login fails after a write, the role tries to restore the prior file or remove a first install. If it attempted a reload, it also tries to reload the restored configuration. A separate file can still block access. Keep the current session open, inspect the other SSH files and verify a fresh login before disconnecting. If the connection is lost, recovery may require console access.
+
+Rollback covers only a file written during the current run. If a run stops after installation, a retry can find the desired bytes and leave them in place even if verification fails. Inspect the fragment before restarting or reloading SSH. Verify each affected access path before recording host compliance.
 
 ## AIDE
 

@@ -24,8 +24,11 @@
 # Roll back, per piece: journal: delete /etc/systemd/journald.conf.d/10-persistent.conf
 # and restart systemd-journald. /tmp: systemctl disable --now tmp.mount var-tmp.mount
 # and delete them (or the *.mount.d/50-goat-options.conf drop-ins, then remount).
-# Audit: goat-auditd-deploy.yml roll back. AIDE: systemctl disable --now
-# goat-aide-check.timer.
+# Audit: goat-auditd-deploy.yml roll back.
+# For OpenSSH, keep the current session open. Restore the previous
+# /etc/ssh/sshd_config.d/00-goat-host.conf or remove it on a first install.
+# Run sshd -t, then systemctl reload ssh.service and test a fresh login.
+# AIDE: systemctl disable --now goat-aide-check.timer.
 
 - name: host security services, one host
   hosts: "{{ target | mandatory }}"

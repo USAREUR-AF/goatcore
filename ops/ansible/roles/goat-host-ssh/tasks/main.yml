@@ -21,6 +21,24 @@
   check_mode: false
   no_log: true
 
+# Keep inventory, environment and ansible.cfg routing options for the probe.
+- name: goat-host-ssh | remember the SSH arguments before overriding them
+  ansible.builtin.set_fact:
+    _host_ssh_probe_args: >-
+      {{ lookup('ansible.builtin.config', 'ssh_extra_args', plugin_type='connection', plugin_name='ssh') }} -S none
+  when: _host_ssh_connection is not skipped
+  no_log: true
+
+# Extra vars take precedence over task vars. Refuse a probe that could
+# silently reuse the original socket or close it during connection reset.
+- name: goat-host-ssh | require control of the probe connection
+  ansible.builtin.assert:
+    that: ansible_ssh_extra_args == _host_ssh_probe_args
+    fail_msg: Set ansible_ssh_extra_args in inventory instead of passing it as an extra variable.
+  vars:
+    ansible_ssh_extra_args: "{{ _host_ssh_probe_args }}"
+  when: _host_ssh_connection is not skipped
+
 - name: goat-host-ssh | install the host restrictions
   ansible.builtin.copy:
     src: 00-goat-host.conf
@@ -54,6 +72,17 @@
       register: _host_ssh_reload
       changed_when: true
 
+    # The last -S wins even over an explicit socket in the earlier SSH
+    # arguments. Leave the existing master available for rescue.
+    - name: goat-host-ssh | verify a fresh operator login
+      ansible.builtin.wait_for_connection:
+        timeout: 20
+      vars:
+        ansible_ssh_extra_args: "{{ _host_ssh_probe_args }}"
+      when: _host_ssh_reload is changed and _host_ssh_connection is not skipped
+      register: _host_ssh_login
+      no_log: true
+
   rescue:
     - name: goat-host-ssh | restore the previous drop-in
       ansible.builtin.command:
@@ -71,16 +100,30 @@
         state: absent
       when: _host_ssh_install.changed and _host_ssh_before.stdout | trim == 'absent'
 
-    - name: goat-host-ssh | reload the restored configuration if reload failed
+    - name: goat-host-ssh | reload the restored configuration after a reload or login failure
       ansible.builtin.command: systemctl reload ssh.service
-      when: _host_ssh_install.changed and _host_ssh_reload is defined and _host_ssh_reload is failed
+      when: _host_ssh_install.changed and _host_ssh_reload is defined and _host_ssh_reload is not skipped
+      register: _host_ssh_rollback
+      # Report both errors in the failure below.
+      failed_when: false
       changed_when: true
 
     - name: goat-host-ssh | report the rejected change
       ansible.builtin.fail:
         msg: >-
+          {% if _host_ssh_login is defined and _host_ssh_login is failed %}
+          Fresh SSH login failed after reload.
+          {% else %}
           {{ ansible_failed_task.name }} failed.
-          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}
+          {{ ansible_failed_result.stdout | default('') }}
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default(''), true) }}
+          {% endif %}
+          {% if _host_ssh_rollback is not skipped and _host_ssh_rollback.rc | default(1) != 0 %}
+          Reload of the restored configuration also failed.
+          {{ _host_ssh_rollback.stderr | default(_host_ssh_rollback.msg | default(''), true) }}
+          {% endif %}
+          Keep the current SSH session open. Check ssh.service and other sshd files
+          before retrying a fresh operator login.
 
 - name: goat-host-ssh | remove the temporary backup after success
   ansible.builtin.file:
