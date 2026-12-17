@@ -101,5 +101,7 @@ ops/goat-zenoh-portal/web/e2e/package-lock.json | @USAREUR-AF/goat-owners | npm 
 # --- npm: other
 ops/grant-crypto/sdk/bindings/ts/package.json | @USAREUR-AF/goat-owners | npm: TypeScript binding of the grant-crypto SDK for partner use (ADR 1106)
 ops/grant-crypto/sdk/bindings/ts/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the grant-crypto TypeScript binding
+docs/goat-cli-book/tests/package.json | @USAREUR-AF/goat-owners | npm: Playwright for the docs language picker test
+docs/goat-cli-book/tests/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the docs language picker test
 ops/ci/mermaid/package.json | @USAREUR-AF/goat-owners | npm: mermaid-cli for the mermaid-renders check, installed by npm ci instead of an unpinned global install
 ops/ci/mermaid/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the mermaid-renders check

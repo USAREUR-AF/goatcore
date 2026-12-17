@@ -205,6 +205,7 @@ updates:
   # through ops/upstream/upstream.py (ADR 1262, ops/upstream/deps/zenoh.yaml).
   - package-ecosystem: npm
     directories:
+      - /docs/goat-cli-book/tests
       - /ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright
       - /ops/ci/mermaid
       - /ops/goat-id-console/web/e2e

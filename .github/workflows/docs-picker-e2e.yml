@@ -62,9 +62,12 @@ jobs:
           mdbook build -d book
           MDBOOK_BOOK__LANGUAGE=fr mdbook build -d book/fr
 
+      - name: Install Playwright from the lockfile, and chromium
+        working-directory: docs/goat-cli-book/tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
       - name: Run the picker e2e (Playwright)
         working-directory: docs/goat-cli-book
-        run: |
-          npm i playwright@1
-          npx playwright install --with-deps chromium
-          node tests/picker-e2e.mjs book
+        run: node tests/picker-e2e.mjs book

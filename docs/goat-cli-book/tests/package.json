@@ -1,0 +1,9 @@
+{
+  "name": "goat-cli-book-picker-e2e",
+  "private": true,
+  "description": "Playwright for picker-e2e.mjs, installed by npm ci from the lockfile beside it.",
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.65.2"
+  }
+}

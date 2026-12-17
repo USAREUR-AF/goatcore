@@ -37,10 +37,12 @@ jobs:
           node-version: '22'
       # mermaid-cli comes from the lockfile in ops/ci/mermaid, every package
       # held by its integrity hash, so a run installs what was reviewed.
+      # --ignore-scripts keeps puppeteer from downloading its own browsers,
+      # which no lockfile hash covers; the render step uses the runner's Chrome.
       - name: Install mermaid-cli
         working-directory: ops/ci/mermaid
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Every changed mermaid block renders
         env:
