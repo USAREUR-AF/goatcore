@@ -8,8 +8,8 @@ the pre-registered predictions this scores against:
 ## What it measures (three axes, not one number)
 
 - **Locking** → expect ≈ 0. Put-latency stays flat while storage lag grows.
-- **Latency** → higher than zenoh but bounded (rocksdb low-ms; MinIO ~2.5 s = the
-  5 s batch window, by design). Unbounded growth = a lane saturating.
+- **Latency** → higher than zenoh but bounded (rocksdb low-ms; MinIO ~30 s = half
+  the 60 s batch window, by design). Unbounded growth = a lane saturating.
 - **Throughput** → scalable per lane. The current single-lane drain rate is the
   *unit of scaling*; aggregate = per-lane × lanes, capped by the shared NVMe.
 
@@ -69,7 +69,7 @@ runaway run can fill the disk and wedge the host. Guards:
 # single rate point
 ops/loadtest/run-loadtest.sh --rate 100 --payload-bytes 100 --duration 60 --sessions 4
 
-# rate sweep that brackets the 51 msg/s MinIO batch-timer crossover and climbs
+# rate sweep that brackets the 167 msg/s MinIO batch-timer crossover and climbs
 # toward the drop knee (the durable-throughput capacity number)
 ops/loadtest/run-loadtest.sh --rate-sweep 10,50,100,500,2000,10000 --duration 60 --sessions 4
 

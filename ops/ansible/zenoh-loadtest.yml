@@ -260,6 +260,10 @@
               image: {{ loadtest_audit_image }}
               container_name: audit-subscriber-loadtest
               restart: unless-stopped
+          {% if _lt_metadata_writer | bool %}
+              # Allow the binary's 60-second drain deadline before Docker kills it.
+              stop_grace_period: 70s
+          {% endif %}
               networks: [zenoh, mgmt]
               ports: ["{{ loadtest_audit_metrics_port }}:9303"]
               env_file: [.env]

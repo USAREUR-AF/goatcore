@@ -29,19 +29,21 @@ command -v mc >/dev/null 2>&1 || loadtest::die "mc (MinIO client) not found"
 command -v jq >/dev/null 2>&1 || loadtest::die "jq not found"
 
 # ISO 8601, with or without a fraction and a zone offset -> epoch milliseconds.
-# The fraction is kept: dropping it moves a delay by up to a second.
+# The fraction is kept: dropping it moves a delay by up to a second. A time in
+# another form gives null: the sample counts as stored, and has no delay.
 # shellcheck disable=SC2016
 JQ_MS='
-  def ms:
+  def parsed:
     capture("^(?<t>[0-9-]+T[0-9:]+)(\\.(?<f>[0-9]+))?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
     | ((.t + "Z") | fromdateiso8601) as $s
     | (((.f // "") + "000")[0:3] | tonumber) as $f
     | (if .z == "Z" then 0
        else (.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60 end) as $o
     | ($s - (if .z[0:1] == "-" then -$o else $o end)) * 1000 + $f;
+  def ms: try ([parsed] | first) catch null;
 '
 
-tmp_seqs="$(mktemp)"; trap 'rm -f "$tmp_seqs"' EXIT
+tmp_seqs="$(mktemp)"; tmp_bad="$(mktemp)"; trap 'rm -f "$tmp_seqs" "$tmp_bad"' EXIT
 
 # List objects (JSON) so we get each object's LastModified.
 mc ls --recursive --json "$bucket_ref" 2>/dev/null | jq -rc "$JQ_MS"'select(.type=="file") | [.key, (.lastModified | ms)] | @tsv' \
@@ -54,6 +56,10 @@ mc ls --recursive --json "$bucket_ref" 2>/dev/null | jq -rc "$JQ_MS"'select(.typ
       | [$seq, (.ts | ms)] | @tsv
     ' 2>/dev/null | while IFS=$'\t' read -r seq seen_ms; do
         echo "$seq" >> "$tmp_seqs"
+        if ! [[ "$seen_ms" =~ ^[0-9]+$ && "$obj_ms" =~ ^[0-9]+$ ]]; then
+          echo "$seq" >> "$tmp_bad"
+          continue
+        fi
         printf '{"probe":"minio","kind":"lag","seq":%s,"observed_ns":%s,"obj_ns":%s,"lag_ns":%s}\n' \
           "$seq" "$(( seen_ms * 1000000 ))" "$(( obj_ms * 1000000 ))" "$(( (obj_ms - seen_ms) * 1000000 ))"
       done
@@ -63,6 +69,8 @@ mc ls --recursive --json "$bucket_ref" 2>/dev/null | jq -rc "$JQ_MS"'select(.typ
 distinct=$(sort -un "$tmp_seqs" | wc -l | tr -d ' ')
 min_seq=$(sort -un "$tmp_seqs" | head -1)
 max_seq=$(sort -un "$tmp_seqs" | tail -1)
+unreadable=$(sort -un "$tmp_bad" | wc -l | tr -d ' ')
+[[ "$unreadable" == 0 ]] || loadtest::log "$unreadable stored sample(s) carry a time this probe cannot read; they have no delay"
 completeness=$(awk -v d="$distinct" -v s="$sent" 'BEGIN{ if (s>0) printf "%.6f", d/s; else print "null" }')
-printf '{"probe":"minio","kind":"completeness","ts_ns":%s,"run_id":"%s","stored_distinct":%s,"sent":%s,"min_seq":%s,"max_seq":%s,"completeness":%s}\n' \
-  "$(date +%s%N)" "$run_id" "${distinct:-0}" "$sent" "${min_seq:-0}" "${max_seq:-0}" "$completeness"
+printf '{"probe":"minio","kind":"completeness","ts_ns":%s,"run_id":"%s","stored_distinct":%s,"sent":%s,"min_seq":%s,"max_seq":%s,"completeness":%s,"unreadable_times":%s}\n' \
+  "$(date +%s%N)" "$run_id" "${distinct:-0}" "$sent" "${min_seq:-0}" "${max_seq:-0}" "$completeness" "$unreadable"

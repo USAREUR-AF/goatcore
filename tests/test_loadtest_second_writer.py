@@ -115,6 +115,7 @@ esac
         self.assertEqual(env["AUDIT_SUBSCRIBER_S3_ENDPOINT"], "https://storage.zagros.lan:9000")
         self.assertIn(f"{self.dir}/state/core-loadtest:/state", svc["volumes"])
         self.assertIn(f"{self.ca}:/storage-ca/ca.crt:ro", svc["volumes"])
+        self.assertEqual(svc["stop_grace_period"], "70s")
 
     def test_the_key_sequence_starts_once_and_before_the_writer(self):
         self.assertEqual(self.run_play(V2), 0, getattr(self, "out", ""))
@@ -128,6 +129,7 @@ esac
         svc = self.service()
         self.assertFalse([k for k in svc["environment"] if k.endswith(("_RECEIVING_SITE", "_STATE_DIR", "_CA_BUNDLE"))])
         self.assertEqual(len(svc["volumes"]), 2)
+        self.assertNotIn("stop_grace_period", svc)
         self.assertFalse((self.dir / "state").exists())
         self.assertNotIn("--initialize-state-after", self.calls)
 
@@ -184,6 +186,16 @@ class Probe(unittest.TestCase):
                 *lags, total = self.probe(records, stored)
                 self.assertEqual([(r["seq"], r["lag_ns"]) for r in lags], [(1, 2_250_000_000), (2, 750_000_000)])
                 self.assertEqual((total["stored_distinct"], total["completeness"]), (2, 1.0))
+
+    def test_a_time_it_cannot_read_gives_no_delay(self):
+        good = {"key_expr": "loadtest/run1/1", "ts": "2026-06-03T10:00:00.250Z"}
+        for bad in ({"ts": "03/06/2026 10:00"}, {"ts": 1780480800}, {}):
+            with self.subTest(bad=bad):
+                *lags, total = self.probe([good, {"key_expr": "loadtest/run1/2", **bad}], "2026-06-03T10:00:02.5Z")
+                self.assertEqual([r["seq"] for r in lags], [1])
+                self.assertEqual((total["stored_distinct"], total["unreadable_times"]), (2, 1))
+        (total,) = self.probe([good], "yesterday")
+        self.assertEqual((total["stored_distinct"], total["unreadable_times"]), (1, 1))
 
 
 if __name__ == "__main__":
