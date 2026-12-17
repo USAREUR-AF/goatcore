@@ -80,19 +80,20 @@
 - name: postgres-spock-plan | the pin's PostgreSQL major
   ansible.builtin.shell: |
     set -euo pipefail
-    docker pull -q {{ postgres_spock_image | quote }} >/dev/null
+    # A pin that cannot be pulled is refused by name in the next steps.
+    if ! docker pull -q {{ postgres_spock_image | quote }} >/dev/null; then echo not-pulled; exit 0; fi
     docker image inspect -f '{{ '{{' }}range .Config.Env{{ '}}' }}{{ '{{' }}println .{{ '}}' }}{{ '{{' }}end{{ '}}' }}' {{ postgres_spock_image | quote }} \
       | sed -n 's/^PG_MAJOR=//p'
   args:
     executable: /bin/bash
   register: _pgp_pin_major
   changed_when: false
-  # A pin that cannot be pulled is refused by name in the next steps.
-  failed_when: false
+  # A pulled pin whose environment cannot be read fails here: the guard below
+  # never skips for it.
   become: "{{ postgres_spock_become }}"
 
 - name: postgres-spock-plan | refuse a pin on another PostgreSQL major
-  when: _pgp_pin_major.rc == 0
+  when: (_pgp_pin_major.stdout | trim) != 'not-pulled'
   ansible.builtin.assert:
     that:
       - _pgp_pin_major.stdout | trim | length > 0
