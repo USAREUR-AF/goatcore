@@ -345,6 +345,11 @@ pub struct Record {
     pub goatnets: BTreeMap<String, Net>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lift: Option<Lift>,
+    /// The process group of the play running now: written before the run waits for the
+    /// play, cleared once it ends. A run killed mid-play leaves it, and no run acts on the
+    /// record while that group is alive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_pgid: Option<u32>,
 }
 
 /// The record of `component` that is not lifted, with its path; more than one is refused.
@@ -455,6 +460,19 @@ fn lock_result(
             p.strip_prefix(repo).unwrap_or(p).display()
         ))),
         Err(std::fs::TryLockError::Error(e)) => Err(refuse(format!("{}: {e}", p.display()))),
+    }
+}
+
+/// Whether process group `pgid` has a process left. A group that cannot be signalled for
+/// want of permission is alive.
+fn group_alive(pgid: u32) -> bool {
+    let out = crate::runner::Cmd::new("sh")
+        .args(["-c", r#"kill -0 "-$1""#, "sh", &pgid.to_string()])
+        .output();
+    match out {
+        Ok(o) => o.status.success() || String::from_utf8_lossy(&o.stderr).contains("ermitted"),
+        // Not known to have ended.
+        Err(_) => true,
     }
 }
 
@@ -671,6 +689,12 @@ fn switch_everywhere(
         )));
     }
     if let Some((p, r)) = &open {
+        if let Some(pg) = r.play_pgid.filter(|pg| group_alive(*pg)) {
+            return Err(refuse(format!(
+                "{}: the play a run started on it still runs as process group {pg}. Wait for it to end, or stop it (kill -TERM -- -{pg}), then run this command again; if that group is not the play (the record was written on another machine), delete the record's play_pgid line",
+                p.strip_prefix(repo).unwrap_or(p).display()
+            )));
+        }
         if r.switch != sw.kind || r.target != sw.target {
             return Err(refuse(format!(
                 "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch: lift it from a checkout of the stanza it was thrown with, then throw the new one",
@@ -711,10 +735,13 @@ fn switch_everywhere(
                     state: "partial".into(),
                     goatnets: BTreeMap::new(),
                     lift: None,
+                    play_pgid: None,
                 },
             )
         }
     };
+    // A group the record names has ended (checked above).
+    rec.play_pgid = None;
     let id = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -854,8 +881,13 @@ fn switch_everywhere(
             if !trunk.is_empty() {
                 cmd.env(crate::fresh::TRUNK_ENV, &trunk);
             }
-            let out = match cmd.output() {
-                Ok(out) => out,
+            // Its own process group: everything the play starts is one group, which the
+            // record names while it runs.
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .process_group(0);
+            let child = match cmd.spawn() {
+                Ok(c) => c,
                 Err(e) => {
                     let e = goat_errors::coded(
                         "GB-320",
@@ -864,11 +896,29 @@ fn switch_everywhere(
                     return Err(keep(o, &path, &mut rec, &names, e.into()));
                 }
             };
+            rec.play_pgid = Some(child.id());
+            let saved = save(&path, &mut rec, &names);
+            let waited = child.wait_with_output();
+            rec.play_pgid = None;
+            if let Err(e) = saved {
+                return Err(keep(o, &path, &mut rec, &names, e));
+            }
+            let out = match waited {
+                Ok(out) => out,
+                Err(e) => {
+                    let e = goat_errors::coded("GB-320", format!("ansible-preflight.sh: {e}"));
+                    return Err(keep(o, &path, &mut rec, &names, e.into()));
+                }
+            };
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
+            // The runner logs no stream the caller takes: the run's log gets the play here.
+            for l in crate::redact::text(&text).lines() {
+                crate::progress::log(&format!("[mitigate:{g}:{group}] {l}"));
+            }
             let play_missing = play_unconfirmed(out.status.success(), &text, group);
             if !out.status.success() {
                 let fatal: Vec<String> = text
