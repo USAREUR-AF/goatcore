@@ -373,15 +373,24 @@ fn now() -> String {
 }
 
 fn write_record(path: &Path, r: &Record) -> Result<()> {
+    write_record_with(path, r, std::io::Write::write_all)
+}
+
+/// Writes the record through `put`, which puts the bytes into an open file.
+fn write_record_with(
+    path: &Path,
+    r: &Record,
+    put: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<()> {
     let text = serde_yaml::to_string(r).map_err(|e| refuse(format!("record: {e}")))?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| refuse(format!("{}: {e}", d.display())))?;
     }
-    std::fs::write(
-        path,
-        format!("# ADR 1340 decision 2: written by goatbuilder mitigate. Commit it.\n{text}"),
-    )
-    .map_err(|e| refuse(format!("{}: {e}", path.display())))
+    let text =
+        format!("# ADR 1340 decision 2: written by goatbuilder mitigate. Commit it.\n{text}");
+    let mut f =
+        std::fs::File::create(path).map_err(|e| refuse(format!("{}: {e}", path.display())))?;
+    put(&mut f, text.as_bytes()).map_err(|e| refuse(format!("{}: {e}", path.display())))
 }
 
 /// The goatnets the component runs on, each with its member groups and its ledger; a
