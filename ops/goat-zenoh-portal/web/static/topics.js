@@ -1,4 +1,4 @@
-import { readResponse, request, showRequestError } from "/app.js";
+import { clearPortalFieldErrors, portalErrorLines, readResponse, request, showPortalFormError, showRequestError } from "/app.js";
 // goat-zenoh-portal — vendor topics screen.
 import { api, escapeHTML, hasAuth, lexicon } from "/app.js";
 
@@ -42,6 +42,8 @@ async function initTopics() {
     const isXMLBound = formatSel.value === "xml:";
     document.getElementById("t-format-msg-row").classList.toggle("hidden", !isProto);
     document.getElementById("t-format-el-row").classList.toggle("hidden", !isXMLBound);
+    // A field error for the format no longer applies once the format changes.
+    clearPortalFieldErrors(formatSel.form, FORMAT_CONTROLS);
   });
 
   // Bulk export/import wiring.
@@ -119,7 +121,7 @@ async function refreshTopics() {
           await api(`/api/orgs/${encodeURIComponent(v)}/topics/${id}`, { method: "DELETE" });
           await refreshTopics();
         } catch (err) {
-          alert("retire failed: " + err.message);
+          alert("Retire failed: " + portalErrorLines(err).join("\n"));
         }
       });
     }
@@ -132,7 +134,7 @@ async function refreshTopics() {
           await api(`/api/orgs/${encodeURIComponent(v)}/topics/${id}?purge=true`, { method: "DELETE" });
           await refreshTopics();
         } catch (err) {
-          alert("delete failed: " + err.message);
+          alert("Delete failed: " + portalErrorLines(err).join("\n"));
         }
       });
     }
@@ -161,9 +163,62 @@ async function refreshTopics() {
   }
 }
 
+// The controls a "format" field error can be shown on.
+const FORMAT_CONTROLS = ["t-format", "t-format-msgname", "t-format-elname"];
+
+// The controls whose submitted values a field error can refer to.
+const TOPIC_FIELD_CONTROLS = ["t-key", "t-format", "t-format-msgname", "t-format-elname", "t-schema-ref", "t-desc"];
+
+// The value of each of TOPIC_FIELD_CONTROLS, read when the form is submitted.
+function topicFieldValues() {
+  return new Map(TOPIC_FIELD_CONTROLS.map((id) => [id, document.getElementById(id)?.value]));
+}
+
+// `submitted` holds the field values sent (topicFieldValues at submit). An
+// error for a field whose control, or for "format" the selected format, has
+// changed since then is not shown: it refers to a value no longer entered.
+function showTopicCreateError(form, out, error, key, format, submitted) {
+  const changed = (id) => document.getElementById(id)?.value !== submitted.get(id);
+  const fields = new Map([
+    ["key_pattern", "t-key"],
+    ["format", format.startsWith("protobuf:") ? "t-format-msgname"
+      : format.startsWith("xml:") ? "t-format-elname" : "t-format"],
+    ["schema_ref", "t-schema-ref"],
+    ["description", "t-desc"],
+  ]);
+  const legacyScope = error.status === 403 && error.message === "vendor scope mismatch";
+  const legacyScopeMessage = "Your current API key cannot register topics for the selected org.";
+  const summary = legacyScope ? legacyScopeMessage
+    : error.fieldErrors?.length ? "Topic registration failed." : error.message;
+  let fallbackRecovery;
+  if (legacyScope) {
+    fallbackRecovery = "Select the org your key belongs to, or ask the org's owner or custodian for help.";
+  } else if (error.status === 409) {
+    fallbackRecovery = error.code === "exists"
+      ? "An active or retired topic can reserve this key. Choose a different key."
+      : "Check whether the topic key already exists before retrying.";
+  } else if (error.status === 400 && error.code === "validate") {
+    fallbackRecovery = "Correct the topic fields and submit again.";
+  }
+  const skip = new Set([...fields].filter(([, id]) => changed(id)).map(([field]) => field));
+  if (changed("t-format")) skip.add("format");
+  showPortalFormError(form, out, error, fields, fallbackRecovery, summary, skip);
+  if (error.status === 409 && error.code === "exists" && error.recovery?.action === "inspect_existing_topic") {
+    const link = document.createElement("a");
+    link.href = `/inspector.html?key=${encodeURIComponent(key)}`;
+    link.textContent = "Open topic in Inspector";
+    out.append("\n", link);
+  }
+}
+
 async function createTopic(e) {
   e.preventDefault();
+  const form = e.currentTarget;
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  clearPortalFieldErrors(form);
   const v = document.getElementById("vendor-select").value;
+  const key = document.getElementById("t-key").value.trim();
   const out = document.getElementById("topic-create-result");
   out.classList.remove("hidden");
 
@@ -173,6 +228,7 @@ async function createTopic(e) {
   // gate, but it isn't deployed everywhere yet, and a bad message name
   // here lands the topic in the F-162 state where panoscope/the viewer
   // can't decode anything.
+  const submitted = topicFieldValues();
   let format = document.getElementById("t-format").value;
   if (format.startsWith("protobuf:")) {
     const msg = document.getElementById("t-format-msgname").value.trim();
@@ -198,11 +254,12 @@ async function createTopic(e) {
   }
   out.classList.remove("error");
   out.textContent = "Registering...";
+  submit.disabled = true;
   try {
     const resp = await api(`/api/orgs/${encodeURIComponent(v)}/topics`, {
       method: "POST",
       body: JSON.stringify({
-        key_pattern: document.getElementById("t-key").value.trim(),
+        key_pattern: key,
         format: format,
         schema_ref: document.getElementById("t-schema-ref").value.trim(),
         description: document.getElementById("t-desc").value.trim(),
@@ -212,7 +269,9 @@ async function createTopic(e) {
     out.textContent = JSON.stringify(resp, null, 2);
     await refreshTopics();
   } catch (err) {
-    out.textContent = "Error: " + err.message;
+    showTopicCreateError(form, out, err, key, format, submitted);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -251,6 +310,7 @@ function openSchemaUploadDialog(topicID, keyPattern) {
   document.getElementById("schema-upload-key").textContent = keyPattern;
   dlg.dataset.topicId = topicID;
   dlg.dataset.keyPattern = keyPattern;
+  clearPortalFieldErrors(dlg.querySelector("form"));
   document.getElementById("schema-version").value = "";
   document.getElementById("schema-compatibility").value = "none";
   document.getElementById("schema-file").value = "";
@@ -262,6 +322,10 @@ function openSchemaUploadDialog(topicID, keyPattern) {
 
 async function uploadSchema(e) {
   e.preventDefault();
+  const form = e.currentTarget;
+  const submit = document.getElementById("schema-upload-submit");
+  if (submit.disabled) return;
+  clearPortalFieldErrors(form);
   const dlg = document.getElementById("schema-upload-dialog");
   const topicID = dlg.dataset.topicId;
   const vendor = document.getElementById("vendor-select").value;
@@ -269,7 +333,7 @@ async function uploadSchema(e) {
   const compatibility = document.getElementById("schema-compatibility").value;
   const fileInput = document.getElementById("schema-file");
   const out = document.getElementById("schema-upload-result");
-  out.classList.remove("hidden");
+  out.classList.remove("hidden", "error");
 
   if (!fileInput.files || fileInput.files.length === 0) {
     out.textContent = "Pick a .proto, .fds, or .xsd file first.";
@@ -297,6 +361,7 @@ async function uploadSchema(e) {
   fd.append("format", format);
 
   out.textContent = "Uploading…";
+  submit.disabled = true;
   try {
     const res = await request(
       `/api/orgs/${encodeURIComponent(vendor)}/topics/${encodeURIComponent(topicID)}/schemas`,
@@ -306,17 +371,28 @@ async function uploadSchema(e) {
         body: fd,
       });
     const body = await readResponse(res);
-    if (!res.ok) {
-      out.textContent = "Error: " + (body?.error?.message || `HTTP ${res.status}`);
-      return;
-    }
     out.textContent = JSON.stringify(body, null, 2);
     // Refresh the table so the new schema_ref + download link render.
     await refreshTopics();
     // Auto-close after a short pause so the operator sees the success.
     setTimeout(() => dlg.close(), 800);
   } catch (err) {
-    out.textContent = "Error: " + err.message;
+    const fields = new Map([
+      ["version", "schema-version"],
+      ["compatibility", "schema-compatibility"],
+      ["format", "schema-file"],
+      ["file", "schema-file"],
+    ]);
+    const fallback = {
+      format_mismatch: "Upload a schema that defines the expected name. If the topic format is wrong, update it before retrying.",
+      compile: "Fix the reported error, then upload the corrected file.",
+      fds_decode: "Fix the reported error, then upload the corrected file.",
+      xsd_decode: "Fix the reported error, then upload the corrected file.",
+      exists: "View the existing version, or choose a new version number for this file.",
+    };
+    showPortalFormError(form, out, err, fields, Object.hasOwn(fallback, err.code) ? fallback[err.code] : undefined);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -342,7 +418,7 @@ function downloadSchema(keyPattern, version) {
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
     })
-    .catch((err) => alert("download failed: " + err.message));
+    .catch((err) => alert("Download failed: " + portalErrorLines(err).join("\n")));
 }
 
 // --- bulk export -----------------------------------------------------
@@ -369,7 +445,7 @@ function exportTopics(format) {
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
     })
-    .catch((e) => alert("export failed: " + e.message));
+    .catch((e) => alert("Export failed: " + portalErrorLines(e).join("\n")));
 }
 
 // --- bulk import -----------------------------------------------------
@@ -379,7 +455,7 @@ async function bulkImport(dryRun) {
   const fileInput = document.getElementById("bulk-file");
   const mode = document.getElementById("bulk-mode").value;
   const out = document.getElementById("bulk-result");
-  out.classList.remove("hidden");
+  out.classList.remove("hidden", "error");
 
   if (!fileInput.files || fileInput.files.length === 0) {
     out.textContent = "Pick a YAML or JSON file first.";
@@ -404,14 +480,11 @@ async function bulkImport(dryRun) {
         body: text,
       });
     const data = await readResponse(res);
-    if (!res.ok) {
-      out.textContent = "Error: " + (data?.error?.message || `HTTP ${res.status}`);
-      return;
-    }
     out.textContent = renderDiff(data);
     if (!dryRun) await refreshTopics();
   } catch (e) {
-    out.textContent = "Error: " + e.message;
+    out.classList.add("error");
+    out.textContent = "Error: " + portalErrorLines(e, { includeFieldPaths: false }).join("\n");
   }
 }
 

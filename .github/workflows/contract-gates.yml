@@ -84,6 +84,7 @@ jobs:
             ops/bootstrap/hardware-classes.yaml
             ops/bootstrap/machine-names.yaml
             ops/federation/vectors/**
+            ops/ansible/ansible-core-min.txt
             ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2
             ops/release/ladder_gate.py
             ops/scripts/pr-land.sh
@@ -159,7 +160,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: PyYAML and jsonschema
-        run: pip install pyyaml==6.0.2 jsonschema==4.26.0
+        run: pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       - name: Gate self-test
         run: python3 ops/ci/check-schema-compat.py --self-test
       - name: Every JSON Schema contract against its last release

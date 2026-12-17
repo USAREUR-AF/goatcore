@@ -102,7 +102,7 @@ func (s *Server) handleRecoveryRequest(w http.ResponseWriter, r *http.Request) {
 		Title:             "Recovery code request",
 		RecoveryRequest:   req,
 		RecoveryApproveBy: approveBy,
-		ExpiresAt:         time.Unix(req.ExpiresAt, 0).UTC().Format(time.RFC3339),
+		ExpiresAt:         recoveryRequestExpiry(req),
 		CanApprove:        live && req.Approver == "" && onboardstore.RecoveryApprovalCheck(req, s.recoveryApproverFor(actor)) == nil,
 		CanRelease:        live && req.Approver != "" && !req.UsedHere && onboardstore.IsRecoveryRequester(req, recoveryRequesterOf(actor)),
 	})
@@ -215,7 +215,7 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 		s.renderError(w, r, http.StatusForbidden, err.Error())
 		return
 	}
-	rl, err := s.mintRecoveryApproved(r.Context(), cli, req.Subject, actor.Email, req.Reason, req.Approver)
+	rl, err := s.mintRecoveryApproved(r, cli, req.Subject, actor.Email, req.Reason, req.Approver)
 	if err != nil {
 		s.emitAudit(r, actor, "release_recovery_code", target, idp.Key, nil, map[string]interface{}{"request": id}, false, "error", err.Error())
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos recovery-link failed: %v", err))
@@ -256,4 +256,41 @@ func (s *Server) recoveryReleaseTierRefusal(r *http.Request, cli *kratos.Client,
 		return recoveryPromotedRefusal
 	}
 	return ""
+}
+
+// recoveryRequestExpiry is when a request stops being usable, as the pages
+// show it.
+func recoveryRequestExpiry(req *onboardstore.RecoveryRequest) string {
+	return time.Unix(req.ExpiresAt, 0).UTC().Format(time.RFC3339)
+}
+
+// recoveryRequestRow is one line of the queue page.
+type recoveryRequestRow struct {
+	Request    onboardstore.RecoveryRequest
+	ExpiresAt  string
+	CanApprove bool
+}
+
+// handleRecoveryRequests lists the requests not yet expired, newest first,
+// marking those this session may approve (RecoveryApprovalCheck).
+func (s *Server) handleRecoveryRequests(w http.ResponseWriter, r *http.Request) {
+	if s.Onboard == nil {
+		s.renderError(w, r, 503, errNoMintRecord.Error())
+		return
+	}
+	reqs, err := s.Onboard.PendingRecoveryRequests(r.Context(), time.Now().Unix())
+	if err != nil {
+		s.renderError(w, r, 500, err.Error())
+		return
+	}
+	approver := s.recoveryApproverFor(actorFromCtx(r.Context()))
+	rows := make([]recoveryRequestRow, 0, len(reqs))
+	for i := range reqs {
+		rows = append(rows, recoveryRequestRow{
+			Request:    reqs[i],
+			ExpiresAt:  recoveryRequestExpiry(&reqs[i]),
+			CanApprove: reqs[i].Approver == "" && onboardstore.RecoveryApprovalCheck(&reqs[i], approver) == nil,
+		})
+	}
+	s.render(w, r, "recovery_requests", &pageVars{Title: "Recovery code requests", RecoveryRequestRows: rows})
 }

@@ -1,6 +1,6 @@
 # Onboard / rotate / revoke — fast & seamless
 
-Status: built in part: Phase 1 and the Phase 2 native onboard and revoke (`goat admin onboard --native`, `--revoke`, `--repair`, `crates/goat-cli/src/cmd/admin.rs`); Phase 3 declarative reconcilers designed, not built (see "Built-vs-designed"). Anchors a multi-phase track to make operator credential
+Status: built in part: Phase 1 and the Phase 2 native onboard and revoke (`goat admin onboard --native`, `--revoke`, `crates/goat-cli/src/cmd/admin.rs`; `--repair` refuses, see P1.5); Phase 3 declarative reconcilers designed, not built (see "Built-vs-designed"). Anchors a multi-phase track to make operator credential
 lifecycle operations fast (seconds, not minutes) and seamless (no silent partials,
 no manual server-side cleanup, idempotent and repairable).
 
@@ -85,7 +85,14 @@ Goal: the existing pipeline never silent-partials, never hangs, never orphans st
 - **P1.4 Timeouts on delegated tasks. [BUILT]** `ansible_ssh_common_args`
   (ConnectTimeout=15 + ServerAlive keepalives + BatchMode) on both the enroll and revoke
   Kratos-delegate `add_host`, so a flapping Thor fails fast instead of hanging (#4).
-- **P1.5 `--repair`. [BUILT]** `goat admin onboard <handle> --repair` re-mints a partial
+- **P1.5 `--repair`. [BUILT; refuses]** `goat admin onboard <handle> --repair` refuses
+  before its first step and changes nothing; with `--dry-run` it prints the two steps. Its
+  second step is the enroll leg of `operator-onboard.yml`, which is retired (ADR 1062) and
+  refuses unless both of its overrides are set, and `--repair` passes neither. A real run
+  would have revoked the person and then stopped, so the person lost access and got none
+  back. A lost or used-up mesh key is `--reissue-device-key` or `--reissue-handset-key`;
+  anything else goes through `--revoke` and the three-stage flow. The design as built
+  before the refusal: `goat admin onboard <handle> --repair` re-mints a partial
   bundle by sequencing the two already-hardened legs: a **revoke leg** that frees every
   surface (clears the orphaned org row via P1.3b, cuts the peer, deletes the identity) but
   is passed `-e onboard_repair=true` so it leaves the manifest `status: active` (gates off
@@ -223,7 +230,14 @@ JSON body **piped via stdin**, so the email/password never touch an argv or proc
 mirrors the playbook's Phase 2: idempotent `GET /admin/identities?credentials_identifier=<email>`
 (skip-create if present), `POST /admin/identities` (built with `serde_json`, which emits non-ASCII
 as literal UTF-8 — the SQLSTATE-22P05 gotcha the Ansible path hand-serialized around is handled
-for free), and an optional passkey `POST /admin/recovery/link` (one-shot 15-min). The password is
+for free). It mints no recovery code or link: only goat-id-console mints one, where every mint is
+recorded and approved (ADR 1319 decision 11). A passkey asked for without a password is refused
+before anything is created (`E_PASSKEY_NEEDS_PASSWORD`) unless the goatnet signs in with passkeys
+alone: its `goatnet.toml` says `ory_kratos_passwordless = "true"`, from the ory role's variable of the
+same name. A context that does not carry the key refuses as if it were false. A person who asked for
+a passkey with a password adds it on the settings page after signing in with the password; on a
+passwordless goatnet the identity is created with no password and the bundle says the one-time
+sign-in code comes from the id console. The password is
 cleartext-in-the-body (Kratos hashes it; acceptable over SSH+localhost, avoids a bcrypt dep) and
 renders into the bundle for OOB sharing. `aff` is **never** set (default-off; the ZAGROS schema
 rejects it). Per-goatnet config (Thor SSH endpoint / Kratos admin URL / public `auth_url`) mirrors
@@ -322,7 +336,7 @@ toward the roster:
 
 - **Built (Phase 1 — complete):** P1.1 completeness gate, P1.2 Thor preflight, P1.3a/b
   revoke-by-anchor + post-revoke verify, P1.4 delegated-task timeouts, P1.5 `--repair`
-  (sequenced revoke→enroll), P1.6 env auto-load, P1.7 affiliation schema-guard. Playbook
+  (sequenced revoke→enroll; now refuses before the revoke, see P1.5), P1.6 env auto-load, P1.7 affiliation schema-guard. Playbook
   syntax-check + portal `go build`/`vet`/tests + goat-cli `check`/`clippy`/admin tests +
   `--repair` dry-run all green; **live-fire on ZAGROS is operator-gated** (the next onboard
   exercises them end-to-end).

@@ -51,6 +51,7 @@ docs/design/federation-acceptance.md
 docs/design/fleet-management.md
 docs/design/ghcr-private-pull.md
 docs/design/goat-cli-error-codes.md
+docs/design/goat-image-registry.md
 docs/design/goatbuilder-hardware-measurement.md
 docs/design/goatbuilder-legibility.md
 docs/design/goatbuilder-v1-gate.md
@@ -141,6 +142,7 @@ ops/**/env.*
 ops/README.md
 ops/__init__.py
 ops/admit-audit/**
+ops/advisory-watch/**
 ops/ansible/**
 ops/backup.sh
 ops/base-images/**
@@ -215,8 +217,11 @@ ops/grant-crypto/keyd/src/svid.rs
 ops/grant-crypto/keyd/tests/data_path.rs
 ops/grant-crypto/keyd/tests/e2e.rs
 ops/grant-crypto/keyd/tests/fips.rs
+ops/grant-crypto/keyd/tests/fips_http.rs
+ops/grant-crypto/keyd/tests/fips_http_refusals.rs
 ops/grant-crypto/keyd/tests/fips_tls.rs
 ops/grant-crypto/keyd/tests/fips_tls_refusals.rs
+ops/grant-crypto/keyd/tests/portal_http_proxy.rs
 ops/grant-crypto/keyd/tests/transport.rs
 ops/grant-crypto/sdk/**
 ops/grant-crypto/transport-proof/harness.py
@@ -230,6 +235,8 @@ ops/lifecycle/schema/hold-record.v1.schema.json
 ops/lifecycle/validate-hold-records.py
 ops/loadtest/README.md
 ops/loadtest/benchmark-ceiling.sh
+ops/loadtest/lib-loadtest.sh
+ops/loadtest/probe-minio.sh
 ops/loadtest/rca-throughput-decomposition.sh
 ops/mesh-info.sh
 ops/mgmt-host-bootstrap/**
@@ -369,6 +376,7 @@ tests/agent-references-commits.bats
 tests/agent-references.bats
 tests/ansible-collections.bats
 tests/ansible-galaxy-install.bats
+tests/ansible-preflight-ansible-core.bats
 tests/ansible-preflight-assembled-overlay.bats
 tests/ansible-preflight-ghcr-parity.bats
 tests/ansible-preflight-ladder-gate.bats
@@ -382,6 +390,7 @@ tests/check-active-work-parses.bats
 tests/check-bandwidth-categories.bats
 tests/check-bash-portability.bats
 tests/check-compose-memory-is-variable.bats
+tests/check-compose-security-profile.bats
 tests/check-ghcr-namespace-parity.bats
 tests/check-grafana-dashboard-promql.bats
 tests/check-killed-subshells-clear-exit-trap.bats
@@ -449,6 +458,7 @@ tests/rustcrypto_wire_interop.sh
 tests/shell-warning-runtime.bats
 tests/warm-geolite.bats
 tests/work-cli.bats
+tests/worktree-reap-unknown-main.bats
 tests/zenoh-core-storage-restart.sh
 tests/zenoh-health-prom-comments.bats
 tox.ini

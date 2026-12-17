@@ -75,18 +75,30 @@ type Credential struct {
 	// for credential types whose config carries no credentials array (totp,
 	// lookup_secret — for those, presence in the map is what matters).
 	EnrolledKeys int `json:"enrolled_keys"`
+	// PasswordlessAddedAt is when each enrolled WebAuthn key that signs in
+	// alone (is_passwordless) was added, from config.credentials[].added_at.
+	// Neither field is secret.
+	PasswordlessAddedAt []time.Time `json:"passwordless_added_at,omitempty"`
 }
 
 func (c *Credential) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Config struct {
-			Credentials []json.RawMessage `json:"credentials"`
+			Credentials []struct {
+				IsPasswordless bool      `json:"is_passwordless"`
+				AddedAt        time.Time `json:"added_at"`
+			} `json:"credentials"`
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	c.EnrolledKeys = len(raw.Config.Credentials)
+	for _, k := range raw.Config.Credentials {
+		if k.IsPasswordless {
+			c.PasswordlessAddedAt = append(c.PasswordlessAddedAt, k.AddedAt)
+		}
+	}
 	return nil
 }
 
@@ -585,8 +597,7 @@ func (c *Client) DeleteIdentityCredential(ctx context.Context, id, credType stri
 }
 
 // ListIdentitySessions returns the identity's ACTIVE sessions, paginating
-// until exhausted (same pattern and page numbering as LastSessionByIdentity,
-// which is proven live against the sibling /admin/sessions endpoint).
+// until exhausted.
 //
 // Both properties are load-bearing for the step-up gate (goat#247 defect 4):
 // the old single unpaginated call, with Kratos ordering unspecified, could
@@ -604,7 +615,7 @@ func (c *Client) DeleteIdentityCredential(ctx context.Context, id, credType stri
 // request page as pop.NewPaginator(page+1, perPage)), so ListIdentities'
 // page=0 start is also correct. Do not harmonize the start values —
 // starting ListIdentities at 1 would silently skip the first 250
-// identities. Starting at 1 here matches LastSessionByIdentity.
+// identities. GET /admin/sessions has no page numbers at all; see ListActiveSessions.
 func (c *Client) ListIdentitySessions(ctx context.Context, id string) ([]Session, error) {
 	const safetyCap = 2000
 	const pageSize = 250
@@ -626,46 +637,30 @@ func (c *Client) ListIdentitySessions(ctx context.Context, id string) ([]Session
 	return out, nil
 }
 
-// SessionWithIdentity is the shape Kratos returns from /admin/sessions —
-// each session carries an embedded identity. We use this to bucket-by-id
-// in a single fleet-wide call for the list-page last-session column.
+// SessionWithIdentity is a session with the identity it belongs to, which
+// Kratos fills in only when asked to expand it.
 type SessionWithIdentity struct {
 	Session
 	Identity Identity `json:"identity"`
 }
 
-// LastSessionByIdentity returns a map[identity_id] -> most-recent active
-// session issued_at, across the entire IdP, in a single Kratos call.
-// Solves the N+1 problem the list-page would otherwise hit if it ran
-// ListIdentitySessions per row. Paginates until exhausted or hits the
-// safety cap.
-//
-// Negative results: identities with no active session are NOT in the
-// returned map. Callers render "—" for the missing keys.
+// LastSessionByIdentity returns identity id -> the newest active session's
+// issued_at across the whole IdP, read as one list rather than one call per
+// identity. An identity with no active session is not in the map: when it last
+// signed in is not known from this list.
 func (c *Client) LastSessionByIdentity(ctx context.Context) (map[string]time.Time, error) {
-	const safetyCap = 5000
-	const pageSize = 250
+	rows, err := c.listActiveSessions(ctx, true)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]time.Time{}
-	page := 1
-	for {
-		u := fmt.Sprintf("%s/admin/sessions?active=true&page=%d&per_page=%d", c.AdminURL, page, pageSize)
-		var batch []SessionWithIdentity
-		if err := c.doJSON(ctx, http.MethodGet, u, nil, &batch); err != nil {
-			return nil, err
+	for _, s := range rows {
+		if s.Identity.ID == "" {
+			return nil, fmt.Errorf("kratos returned session %s without its identity", s.ID)
 		}
-		for _, s := range batch {
-			id := s.Identity.ID
-			if id == "" {
-				continue
-			}
-			if prev, ok := out[id]; !ok || s.IssuedAt.After(prev) {
-				out[id] = s.IssuedAt
-			}
+		if s.IssuedAt.After(out[s.Identity.ID]) {
+			out[s.Identity.ID] = s.IssuedAt
 		}
-		if len(batch) < pageSize || len(out) >= safetyCap {
-			break
-		}
-		page++
 	}
 	return out, nil
 }
@@ -689,6 +684,116 @@ func (c *Client) LastActiveSession(ctx context.Context, id string) (*Session, er
 	return best, nil
 }
 
+// sessionListPageSize is the most rows Kratos v1.3.1 returns for one page of
+// GET /admin/sessions (paginationMaxItemsSize).
+const sessionListPageSize = 1000
+
+// sessionListMaxPages stops a session list that does not end: a million active
+// sessions is past any goatnet, so more pages than this is a fault.
+const sessionListMaxPages = 1000
+
+// ListActiveSessions returns every active session in this Kratos. The rows
+// carry their authentication methods but no identity: Kratos leaves it null
+// unless asked to expand it, and GetSessionIdentityID reads it for one session.
+//
+// This endpoint pages by token, not by number: it ignores page and per_page,
+// and the Link header's rel="next" holds the token of the next page. When a
+// page cannot be read, the sessions read before it come back with the error,
+// so a caller can act on them and must report the list as incomplete.
+//
+// The token keeps created_at to 10 microseconds. A session created within the
+// same 10 microseconds as the last one of a page can be left out; a later call
+// returns it once a newer session has started or ended, which moves the page
+// boundary. This needs more than one page of active sessions.
+func (c *Client) ListActiveSessions(ctx context.Context) ([]Session, error) {
+	rows, err := c.listActiveSessions(ctx, false)
+	out := make([]Session, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Session)
+	}
+	return out, err
+}
+
+// listActiveSessions is ListActiveSessions, with each session's identity filled
+// in when withIdentity is set. That costs Kratos about ten times as long.
+func (c *Client) listActiveSessions(ctx context.Context, withIdentity bool) ([]SessionWithIdentity, error) {
+	var out []SessionWithIdentity
+	token := ""
+	for range sessionListMaxPages {
+		q := url.Values{"active": {"true"}, "page_size": {strconv.Itoa(sessionListPageSize)}}
+		if withIdentity {
+			q.Set("expand", "identity")
+		}
+		if token != "" {
+			q.Set("page_token", token)
+		}
+		var batch []SessionWithIdentity
+		header, err := c.doJSONHeader(ctx, http.MethodGet, c.AdminURL+"/admin/sessions?"+q.Encode(), nil, &batch)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, batch...)
+		next, err := nextPageToken(header)
+		if err != nil {
+			return out, err
+		}
+		if next == "" {
+			return out, nil
+		}
+		if next == token {
+			return out, errors.New("kratos session list: the next page is the page just read")
+		}
+		token = next
+	}
+	return out, fmt.Errorf("kratos session list: no last page after %d pages", sessionListMaxPages)
+}
+
+// nextPageToken reads the page token of the rel="next" entry of a Link header,
+// "" when there is none, which is how Kratos marks the last page.
+func nextPageToken(h http.Header) (string, error) {
+	for _, entry := range strings.Split(strings.Join(h.Values("Link"), ","), ",") {
+		target, params, ok := strings.Cut(entry, ";")
+		if !ok || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		u, err := url.Parse(strings.Trim(strings.TrimSpace(target), "<>"))
+		if err != nil {
+			return "", fmt.Errorf("kratos session list: next page link: %w", err)
+		}
+		token := u.Query().Get("page_token")
+		if token == "" {
+			return "", errors.New("kratos session list: next page link without a page_token")
+		}
+		return token, nil
+	}
+	return "", nil
+}
+
+// GetSessionIdentityID returns the id of the identity a session belongs to.
+func (c *Client) GetSessionIdentityID(ctx context.Context, sessionID string) (string, error) {
+	u := fmt.Sprintf("%s/admin/sessions/%s?expand=identity", c.AdminURL, url.PathEscape(sessionID))
+	var s SessionWithIdentity
+	if err := c.doJSON(ctx, http.MethodGet, u, nil, &s); err != nil {
+		return "", err
+	}
+	if s.Identity.ID == "" {
+		return "", fmt.Errorf("kratos returned session %s without its identity", sessionID)
+	}
+	return s.Identity.ID, nil
+}
+
+// IsNotFound says whether Kratos answered a call with 404.
+func IsNotFound(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
+}
+
+// DisableSession ends one session (DELETE /admin/sessions/{id}).
+func (c *Client) DisableSession(ctx context.Context, sessionID string) error {
+	u := fmt.Sprintf("%s/admin/sessions/%s", c.AdminURL, url.PathEscape(sessionID))
+	return c.doJSON(ctx, http.MethodDelete, u, nil, nil)
+}
+
 func (c *Client) RevokeIdentitySessions(ctx context.Context, id string) error {
 	u := fmt.Sprintf("%s/admin/identities/%s/sessions", c.AdminURL, url.PathEscape(id))
 	return c.doJSON(ctx, http.MethodDelete, u, nil, nil)
@@ -708,41 +813,28 @@ func (i *Identity) OwnerSite() string {
 }
 
 // MintRecoveryLink returns the one-time URL (and code) the user opens to set
-// their credentials.
+// their credentials, through POST /admin/recovery/code, which returns both
+// recovery_link and recovery_code. The ory role turns on the code method only
+// (kratos.yaml.j2); Kratos v1.3.1 answers the link method's
+// /admin/recovery/link with 404 while that method is off, so there is no
+// other endpoint to try. Recovery must be enabled in kratos.yaml
+// (ory_recovery_enabled, or ory_kratos_passwordless) or the call 400s with
+// "Recovery is not allowed because it was disabled".
 //
-// Kratos has routed this admin endpoint under several paths across versions,
-// and the path depends on the recovery strategy. On v1.3.x with the `code`
-// strategy (our default when ory_recovery_enabled is on) the live endpoint is
-// POST /admin/recovery/code, which returns both recovery_link and
-// recovery_code. The older `/admin/recovery/link` (link strategy) and the
-// `/admin/recovery/link/code/admin` alias 404 on v1.3.x ("endpoint disabled" /
-// "not found"). We try the code endpoint first and fall back to the legacy
-// aliases so the console keeps working against older Kratos builds. Recovery
-// must be enabled in kratos.yaml (ory_recovery_enabled) or every path 400s
-// with "Recovery is not allowed because it was disabled".
-func (c *Client) MintRecoveryLink(ctx context.Context, identityID string) (*RecoveryLink, error) {
+// expiresIn is sent as expires_in (ADR 1319 decision 11: ory_recovery_lifespan,
+// 24 hours). Without it Kratos v1.3.1 gives the code the code method's own
+// lifespan (strategy_recovery_admin.go, SelfServiceCodeMethodLifespan), not
+// the recovery lifespan; zero sends none.
+func (c *Client) MintRecoveryLink(ctx context.Context, identityID string, expiresIn time.Duration) (*RecoveryLink, error) {
 	body := map[string]interface{}{"identity_id": identityID}
-	candidates := []string{
-		"/admin/recovery/code",            // v1.3.x code strategy (current)
-		"/admin/recovery/link/code/admin", // alias on some builds
-		"/admin/recovery/link",            // legacy link strategy
+	if expiresIn > 0 {
+		body["expires_in"] = expiresIn.String()
 	}
-	var lastErr error
-	for _, p := range candidates {
-		u := c.AdminURL + p
-		var out RecoveryLink
-		err := c.doJSON(ctx, http.MethodPost, u, body, &out)
-		if err == nil {
-			return &out, nil
-		}
-		var httpErr *HTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			lastErr = err
-			continue
-		}
+	var out RecoveryLink
+	if err := c.doJSON(ctx, http.MethodPost, c.AdminURL+"/admin/recovery/code", body, &out); err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("no Kratos recovery-link endpoint matched: %w", lastErr)
+	return &out, nil
 }
 
 // HTTPError carries the status code so callers can distinguish 4xx vs 5xx.
@@ -768,17 +860,24 @@ func truncate(s string, n int) string {
 // JSON response into `out`. Either can be nil. Non-2xx responses are
 // returned as *HTTPError.
 func (c *Client) doJSON(ctx context.Context, method, u string, in, out interface{}) error {
+	_, err := c.doJSONHeader(ctx, method, u, in, out)
+	return err
+}
+
+// doJSONHeader is doJSON that also returns the response header, where Kratos
+// puts the link to a list's next page.
+func (c *Client) doJSONHeader(ctx context.Context, method, u string, in, out interface{}) (http.Header, error) {
 	var body io.Reader
 	if in != nil {
 		buf, err := json.Marshal(in)
 		if err != nil {
-			return fmt.Errorf("marshal request: %w", err)
+			return nil, fmt.Errorf("marshal request: %w", err)
 		}
 		body = bytes.NewReader(buf)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -791,7 +890,7 @@ func (c *Client) doJSON(ctx context.Context, method, u string, in, out interface
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(resp.Body)
@@ -804,7 +903,7 @@ func (c *Client) doJSON(ctx context.Context, method, u string, in, out interface
 				body = fmt.Sprintf("body read error: %v", readErr)
 			}
 		}
-		return &HTTPError{
+		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			Body:       body,
 			URL:        u,
@@ -812,18 +911,18 @@ func (c *Client) doJSON(ctx context.Context, method, u string, in, out interface
 		}
 	}
 	if out == nil {
-		return nil
+		return resp.Header, nil
 	}
 	if readErr != nil {
-		return fmt.Errorf("read response body: %w", readErr)
+		return nil, fmt.Errorf("read response body: %w", readErr)
 	}
 	if len(raw) == 0 {
-		return nil
+		return resp.Header, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("decode response (%d bytes): %w", len(raw), err)
+		return nil, fmt.Errorf("decode response (%d bytes): %w", len(raw), err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // FormatExpiresIn renders a human-readable "in 23m" / "12d ago" string for

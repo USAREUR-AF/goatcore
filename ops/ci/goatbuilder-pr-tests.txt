@@ -5,6 +5,7 @@ path .cargo/config
 path .cargo/config.toml
 path .claude/**
 path .github/actions/apt-failover/**
+path .github/actions/free-runner-disk/**
 path .github/dependabot.yml
 path .github/workflows/_release-binary.yml
 path .github/workflows/goat-id-console-image.yml
@@ -62,6 +63,8 @@ path ops/ci/goatbuilder-pr-scope.sh
 path ops/ci/island-g3-record.py
 path ops/ci/manifest-allowlist.txt
 path ops/ci/manifest-version-exceptions.txt
+path ops/ci/pip/requirements-ci-ansible-2.20.11.txt
+path ops/ci/pip/requirements-ci-python.txt
 path ops/ci/presence-flag-allowlist.txt
 path ops/ci/test-source-of-record.sh
 path ops/compose/mgmt-host/**
@@ -75,6 +78,9 @@ path ops/enrollment/**
 path ops/errors/**
 path ops/federation/**
 path ops/goat-id-console/web/e2e/**
+path ops/goat-zenoh-portal/web/e2e/fixtures/access-carriage-errors.json
+path ops/goat-zenoh-portal/web/e2e/fixtures/catalog-schema-errors.json
+path ops/goat-zenoh-portal/web/e2e/fixtures/topic-create-errors.json
 path ops/goatbuilder/**
 path ops/goatnets/cross-env-apply.sh
 path ops/goatnets/cross-env.yaml
@@ -107,6 +113,7 @@ path ops/time-hygiene/**
 path ops/tutorials/**
 path ops/validation/**
 path ops/warrant/**
+path proto/events/golden/event-wire.tsv
 path rust-toolchain
 path rust-toolchain.toml
 path terraform/modules/goat-relay/**

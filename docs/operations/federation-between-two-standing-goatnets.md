@@ -72,8 +72,14 @@ A goatlite has one machine. The runbook keeps the edge router off the core's mac
 peering needs a second machine on the goatnet's mesh for the edge (the `federation-boundary`
 target type). For a rehearsal with synthetic data only, the peering can name the one box as both
 edge and core (`edge_class: core`, and `hosts:` with the box for `edge` and `core`), as
-[tutorial 4](../tutorials/04-two-sovereigns.md)'s two-host run does. Phase 10 (admission) between
-two goatlites has not yet run to the end: treat it as a first run. In the acceptance session
+[tutorial 4](../tutorials/04-two-sovereigns.md)'s two-host run does.
+
+In the [fallback run recorded in row C4](../design/goatbuilder-v1-gate.md#c-it-is-proven-on-real-machines-by-people-who-did-not-build-it),
+both goatlites completed phases 1 through 13 of `goatbuilder federate` with
+`goatbuilder/v0.18.8`. An agent followed the published instructions in place of
+an independent outside reader.
+
+In the acceptance session
 (step 6) your own probes run on the edge host, here the box: give it in `hosts:` by its IPv4
 address, or set `goat_federation_probe_rest_ip` to that address.
 
@@ -117,6 +123,8 @@ address, or set `goat_federation_probe_rest_ip` to that address.
    the checkout; a build from the checkout runs the peering but is not this row's measurement.
 
    The machine that runs `goatbuilder` needs, besides the binary:
+   - **ansible-core 2.19 or later**, which runs every later phase's plays; without it, `plan`
+     refuses (GB-694).
    - **A docker client.** Phases 1 and 3 read the core router with `docker` over SSH
      (`DOCKER_HOST=ssh://<user>@<core>`); without the `docker` command, `plan` refuses
      (GB-138). The SSH user must also be in the core host's `docker` group.

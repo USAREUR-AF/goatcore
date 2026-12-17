@@ -13,7 +13,69 @@
 // documented exit codes via `exit_code()`.
 
 use crate::exit_codes;
+use panoscope_core::portal::PortalError;
 use std::fmt;
+use std::fmt::Write as _;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub(crate) struct PortalRefusal {
+    pub(crate) error: anyhow::Error,
+    pub(crate) diagnostics: String,
+}
+
+impl PortalRefusal {
+    pub(crate) fn with_code(error: GoatError, code: Option<&str>) -> anyhow::Error {
+        match code {
+            Some(code) => Self {
+                error: error.into(),
+                diagnostics: format!("  api-code: {code}\n"),
+            }
+            .into(),
+            None => error.into(),
+        }
+    }
+
+    pub(crate) fn map(
+        response: PortalError,
+        show_recovery: bool,
+        mapper: impl FnOnce(PortalError) -> anyhow::Error,
+    ) -> anyhow::Error {
+        let mut diagnostics = String::new();
+        if let Some(code) = response.error_code() {
+            let _ = writeln!(diagnostics, "  api-code: {code}");
+        }
+        if let Some(details) = response.details() {
+            if let Some(recovery) = &details.recovery {
+                let _ = writeln!(diagnostics, "  recovery-action: {}", recovery.action);
+                if show_recovery {
+                    let _ = writeln!(diagnostics, "  recovery: {}", recovery.message);
+                }
+            }
+            for field in &details.field_errors {
+                let _ = writeln!(
+                    diagnostics,
+                    "  field: {} ({}): {}",
+                    field.field, field.code, field.message
+                );
+            }
+        }
+        if response
+            .http_status()
+            .is_some_and(|status| status.is_server_error())
+        {
+            if let Some(request_id) = response.request_id() {
+                let _ = writeln!(diagnostics, "  request-id: {request_id}");
+            }
+        }
+        let error = mapper(response);
+        if diagnostics.is_empty() {
+            error
+        } else {
+            Self { error, diagnostics }.into()
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)] // Variants land as each subcommand wires them; Phase B-E sweep.
@@ -93,6 +155,7 @@ pub enum GoatError {
     PortalRefused {
         status: u16,
         path: String,
+        detail: Option<String>,
         hint: String,
     },
 
@@ -160,7 +223,11 @@ pub enum GoatError {
     /// A carriage rule change was refused because the rule has expired and
     /// been archived (ADR 1251): it can be reactivated, not extended.
     #[error("E_CARRIAGE_EXPIRED")]
-    CarriageExpired { rule: String, hint: String },
+    CarriageExpired {
+        rule: String,
+        detail: Option<String>,
+        hint: String,
+    },
 
     /// A reactivation was refused because the rule expired longer ago than
     /// the goatnet's reactivation window (six months by default).
@@ -202,6 +269,12 @@ pub enum GoatError {
     /// goatnet's secret store for one command and is never an argument.
     #[error("E_DECOY_SEED_MISSING")]
     DecoySeedMissing { hint: String },
+
+    /// `goat admin onboard` was asked for a passkey without a password. The
+    /// command mints no recovery code (only the id console does, ADR 1319
+    /// decision 11), so the person would have no first sign-in.
+    #[error("E_PASSKEY_NEEDS_PASSWORD")]
+    PasskeyNeedsPassword { hint: String },
 
     /// The pod's API could not be reached, or its certificate was refused
     /// (not chaining to the context's CA, or naming another slot).
@@ -269,6 +342,7 @@ impl GoatError {
             Self::CarriageUnknown { .. } => "E_CARRIAGE_UNKNOWN",
             Self::PodNotNamed { .. } => "E_POD_NOT_NAMED",
             Self::DecoySeedMissing { .. } => "E_DECOY_SEED_MISSING",
+            Self::PasskeyNeedsPassword { .. } => "E_PASSKEY_NEEDS_PASSWORD",
             Self::PodUnreachable { .. } => "E_POD_UNREACHABLE",
             Self::PodNotSignedIn { .. } => "E_POD_NOT_SIGNED_IN",
             Self::PodRefused { .. } => "E_POD_REFUSED",
@@ -310,6 +384,7 @@ impl GoatError {
             | Self::CarriageUnknown { .. } => exit_codes::EXIT_GENERIC,
             Self::PodNotNamed { .. } => exit_codes::EXIT_USAGE,
             Self::DecoySeedMissing { .. } => exit_codes::EXIT_USAGE,
+            Self::PasskeyNeedsPassword { .. } => exit_codes::EXIT_USAGE,
             Self::PodUnreachable { .. } | Self::PodNotSignedIn { .. } | Self::PodRefused { .. } => {
                 exit_codes::EXIT_GENERIC
             }
@@ -395,6 +470,10 @@ impl GoatError {
                     path = shown_path(path)
                 )
             }
+            Self::PortalRefused {
+                detail: Some(detail),
+                ..
+            } => detail.clone(),
             Self::PortalRefused { status, path, .. } => {
                 fl!(
                     LANGUAGE_LOADER,
@@ -433,6 +512,10 @@ impl GoatError {
             Self::AclDeclarationMissing { .. } => {
                 fl!(LANGUAGE_LOADER, "error-acl-declaration-missing-summary")
             }
+            Self::CarriageExpired {
+                detail: Some(detail),
+                ..
+            } => detail.clone(),
             Self::CarriageExpired { rule, .. } => {
                 fl!(
                     LANGUAGE_LOADER,
@@ -465,6 +548,9 @@ impl GoatError {
             Self::PodNotNamed { .. } => fl!(LANGUAGE_LOADER, "error-pod-not-named-summary"),
             Self::DecoySeedMissing { .. } => {
                 fl!(LANGUAGE_LOADER, "error-decoy-seed-missing-summary")
+            }
+            Self::PasskeyNeedsPassword { .. } => {
+                fl!(LANGUAGE_LOADER, "error-passkey-needs-password-summary")
             }
             Self::PodUnreachable { pod, .. } => {
                 fl!(
@@ -517,6 +603,7 @@ impl GoatError {
             | Self::CarriageUnknown { hint }
             | Self::PodNotNamed { hint }
             | Self::DecoySeedMissing { hint }
+            | Self::PasskeyNeedsPassword { hint }
             | Self::PodUnreachable { hint, .. }
             | Self::PodNotSignedIn { hint }
             | Self::PodRefused { hint, .. } => hint,
@@ -530,6 +617,17 @@ impl GoatError {
         if extra.is_empty() {
             return;
         }
+        let hint = self.hint_mut();
+        hint.push('\n');
+        hint.push_str("  hint: ");
+        hint.push_str(extra);
+    }
+
+    pub(crate) fn set_hint(&mut self, message: String) {
+        *self.hint_mut() = message;
+    }
+
+    fn hint_mut(&mut self) -> &mut String {
         match self {
             Self::ProfileMissing { hint, .. }
             | Self::ProfileDenied { hint, .. }
@@ -563,13 +661,10 @@ impl GoatError {
             | Self::CarriageUnknown { hint }
             | Self::PodNotNamed { hint }
             | Self::DecoySeedMissing { hint }
+            | Self::PasskeyNeedsPassword { hint }
             | Self::PodUnreachable { hint, .. }
             | Self::PodNotSignedIn { hint }
-            | Self::PodRefused { hint, .. } => {
-                hint.push('\n');
-                hint.push_str("  hint: ");
-                hint.push_str(extra);
-            }
+            | Self::PodRefused { hint, .. } => hint,
         }
     }
 }
@@ -636,6 +731,7 @@ pub fn portal_answer(
         _ => GoatError::PortalRefused {
             status,
             path,
+            detail: None,
             hint: format!(
                 "the portal is up and refused this request (HTTP {status}). A request this goat \
                  build sends that the portal does not accept is usually a version skew — `goat \

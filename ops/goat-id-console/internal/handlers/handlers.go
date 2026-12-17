@@ -366,6 +366,7 @@ func (s *Server) Routes() http.Handler {
 	// and fires stage emails directly, but kept for an external notify source;
 	// 404s when NOTIFY_TOKEN is unset.
 	mux.HandleFunc("POST /api/notify", s.handleNotify)
+	mux.HandleFunc("POST /internal/recovery/passkey-registered", s.handlePasskeyRegistered)
 
 	// --- MACHINE onboarding realm ---
 	// Per-handle keys (ONBOARD_OPERATOR_API_KEYS) + participant-key portal
@@ -542,6 +543,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /users/{id}/rotate-credential", admin(s.handleUserRotateCredential))
 	mux.HandleFunc("POST /users/{id}/delete", admin(s.adminTargetGate("delete_identity", false, s.handleUserDelete)))
 	mux.HandleFunc("POST /users/{id}/recovery-link", admin(s.adminTargetGate("mint_recovery_link", true, s.handleUserMintRecovery)))
+	mux.HandleFunc("GET /recovery-requests", admin(s.handleRecoveryRequests))
 	mux.HandleFunc("GET /recovery-requests/{id}", admin(s.handleRecoveryRequest))
 	mux.HandleFunc("POST /recovery-requests/{id}/approve", admin(s.handleRecoveryRequestApprove))
 	mux.HandleFunc("POST /recovery-requests/{id}/mint", admin(s.handleRecoveryRequestMint))
@@ -934,6 +936,10 @@ type pageVars struct {
 	Actor       Actor
 	Flashes     []flash
 	RequestPath string
+
+	ErrorCode     string
+	ErrorRecovery string
+
 	// RunnerQueue is the onboarding queue's runner band: rows the
 	// onboard-runner has left waiting, with what the runner has and has not
 	// done since. Admin sessions only; nil when nothing is late.
@@ -1080,6 +1086,8 @@ type pageVars struct {
 	RecoveryApproveBy string
 	CanApprove        bool
 	CanRelease        bool
+	// recovery request queue (recovery_routes.go)
+	RecoveryRequestRows []recoveryRequestRow
 	// new-user form
 	SuggestedGroups string
 	// GroupOptions is the valid login-group vocabulary (group-permissions.yml)
@@ -2246,7 +2254,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos create failed: %v", err))
 		return
 	}
-	rl, err := s.mintRecoveryRecorded(r.Context(), cli, identity.ID, actor.Email, mintReasonCreated)
+	rl, err := s.mintRecoveryRecorded(r, cli, identity.ID, actor.Email, mintReasonCreated)
 	if err != nil {
 		s.emitAudit(r, actor, "mint_recovery_link", identity, idp.Key, nil, nil, false, "error", err.Error())
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos recovery-link failed: %v", err))
@@ -2326,7 +2334,7 @@ func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) 
 	if s.requestRecoveryIfNeeded(w, r, cli, target, actor, idp.Key, mintReasonAdmin) {
 		return
 	}
-	rl, err := s.mintRecoveryRecorded(r.Context(), cli, id, actor.Email, mintReasonAdmin)
+	rl, err := s.mintRecoveryRecorded(r, cli, id, actor.Email, mintReasonAdmin)
 	if err != nil {
 		s.emitAudit(r, actorFromCtx(r.Context()), "mint_recovery_link", target, idp.Key, nil, nil, false, "error", err.Error())
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos recovery-link failed: %v", err))

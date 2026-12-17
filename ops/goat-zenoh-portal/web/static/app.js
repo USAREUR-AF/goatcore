@@ -24,14 +24,30 @@ export async function clearKey() {
 }
 
 export class ApiError extends Error {
-  constructor(message, status = 0, category = "network", retryAfter = null) {
+  constructor(message, status = 0, category = "network", retryAfter = null, problem = {}) {
     super(message);
     this.name = "ApiError";
-    Object.assign(this, { status, category, retryAfter });
+    Object.assign(this, { status, category, retryAfter }, problem);
   }
 }
 
 export function isAuthError(error) { return error?.status === 401; }
+
+function problemIdentifier(value) {
+  return typeof value === "string" && /^[a-z0-9_]{1,64}$/.test(value) ? value : null;
+}
+
+function problemField(value) {
+  return typeof value === "string" && value.length <= 64 && /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(value);
+}
+
+function problemText(value) {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function requestIdentifier(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : null;
+}
 
 export async function request(path, opts = {}) {
   try { return await fetch(path, opts); }
@@ -52,14 +68,29 @@ export async function readResponse(res) {
     if (text) body = ct.includes("json") ? JSON.parse(text) : text;
   } catch (_) { malformed = true; }
   const status = res.status;
-  if (status === 401) throw new ApiError("Authentication failed. Check your API key.", status, "auth");
-  if (status === 403) {
-    const detail = [body?.error?.message, body?.detail].find(value => typeof value === "string" && value.trim());
-    throw new ApiError(detail || "Permission denied.", status, "permission");
+  if (!res.ok) {
+    const recovery = body?.recovery;
+    const problem = {
+      code: problemIdentifier(body?.code) || problemIdentifier(body?.error?.code),
+      requestId: requestIdentifier(res.headers.get("X-Request-Id")) || requestIdentifier(body?.instance),
+      recovery: problemIdentifier(recovery?.action) && problemText(recovery?.message)
+        ? { action: recovery.action, message: recovery.message } : null,
+      fieldErrors: Array.isArray(body?.field_errors)
+        ? body.field_errors.filter(error =>
+          problemField(error?.field) && problemIdentifier(error?.code) && problemText(error?.message))
+        : [],
+    };
+    const detail = problemText(body?.error?.message) || problemText(body?.detail);
+    const retryAfter = res.headers.get("Retry-After");
+    const refuse = (message, category) => new ApiError(message, status, category, retryAfter, problem);
+    if (status === 401) throw refuse("Authentication failed. Check your API key.", "auth");
+    if (status === 403) throw refuse(detail || "Permission denied.", "permission");
+    if (status === 429) throw refuse("Too many requests. Wait and retry.", "rate-limit");
+    // A server fault never shows the body's text; the recovery and the
+    // request id travel with the error for the page to show.
+    if (status >= 500) throw refuse("The portal is having trouble. Please retry.", "server");
+    throw refuse(detail || `Request failed (HTTP ${status}).`, "request");
   }
-  if (status === 429) throw new ApiError("Too many requests. Wait and retry.", status, "rate-limit", res.headers.get("Retry-After"));
-  if (status >= 500) throw new ApiError("The portal is having trouble. Please retry.", status, "server");
-  if (!res.ok) throw new ApiError(body?.error?.message || body?.detail || `Request failed (HTTP ${status}).`, status, "request");
   if (malformed) throw new ApiError("The portal returned an invalid response. Please retry.", status, "response");
   return body;
 }
@@ -71,7 +102,79 @@ export async function api(path, opts = {}) {
   return readResponse(await request(path, { ...opts, headers }));
 }
 
-export function showRequestError(error, target = null, retry = () => location.reload()) {
+export function portalErrorLines(error, { includeFields = true, includeFieldPaths = true, fallbackRecovery } = {}) {
+  const lines = [error.message];
+  const recovery = error.recovery?.message || fallbackRecovery;
+  if (recovery) lines.push(recovery);
+  if (error.retryAfter) {
+    const retryAfter = error.retryAfter.trim();
+    if (/^\d+$/.test(retryAfter)) lines.push(`Retry after ${retryAfter} seconds.`);
+    else if (Number.isFinite(Date.parse(retryAfter))) lines.push(`Retry after ${retryAfter}.`);
+  }
+  if (includeFields) {
+    for (const field of error.fieldErrors || []) {
+      lines.push(includeFieldPaths ? `${field.field}: ${field.message}` : field.message);
+    }
+  }
+  if (error.code) lines.push(`API code: ${error.code}`);
+  if (error.status >= 500 && error.requestId) {
+    lines.push(`Request ID: ${error.requestId}`);
+    lines.push("If the problem persists, share this request ID with a platform admin.");
+  }
+  return lines;
+}
+
+// Remove the field errors shown on the form, or only those on `controls`.
+export function clearPortalFieldErrors(form, controls) {
+  for (const message of form.querySelectorAll(".portal-field-error")) {
+    if (controls && !controls.includes(message.dataset.control)) continue;
+    const input = document.getElementById(message.dataset.control);
+    if (input) {
+      input.removeAttribute("aria-invalid");
+      const descriptions = (input.getAttribute("aria-describedby") || "").split(/\s+/)
+        .filter(id => id && id !== message.id);
+      if (descriptions.length) input.setAttribute("aria-describedby", descriptions.join(" "));
+      else input.removeAttribute("aria-describedby");
+    }
+    message.remove();
+  }
+}
+
+// `skip` names fields whose errors no longer apply and are not shown.
+export function showPortalFormError(form, out, error, fields, fallbackRecovery, summary = error.message, skip) {
+  const lines = portalErrorLines(error, { includeFields: false, fallbackRecovery });
+  lines[0] = "Error: " + summary;
+  let firstInvalid;
+  for (const violation of error.fieldErrors || []) {
+    if (skip?.has(violation.field)) continue;
+    const controlId = fields.get(violation.field);
+    const input = controlId && document.getElementById(controlId);
+    if (!input || input.form !== form) {
+      lines.push(`${violation.field}: ${violation.message}`);
+      continue;
+    }
+    const existing = document.getElementById(`${input.id}-error`);
+    if (existing) {
+      existing.textContent += ` ${violation.message}`;
+      continue;
+    }
+    const message = document.createElement("span");
+    message.id = `${input.id}-error`;
+    message.dataset.control = input.id;
+    message.className = "error portal-field-error";
+    message.textContent = violation.message;
+    input.closest("label").after(message);
+    input.setAttribute("aria-invalid", "true");
+    const description = [input.getAttribute("aria-describedby"), message.id].filter(Boolean).join(" ");
+    input.setAttribute("aria-describedby", description);
+    firstInvalid ||= input;
+  }
+  out.classList.add("error");
+  out.textContent = lines.join("\n");
+  firstInvalid?.focus();
+}
+
+export function showRequestError(error, target = null, retry = () => location.reload(), retryLabel = "Retry") {
   if (isAuthError(error)) document.getElementById("auth-banner")?.classList.remove("hidden");
   let notice = target || document.getElementById("request-error");
   if (!notice) {
@@ -81,10 +184,15 @@ export function showRequestError(error, target = null, retry = () => location.re
   }
   notice.classList.remove("hidden");
   notice.setAttribute("role", "alert");
-  notice.replaceChildren(document.createTextNode(error.message + " "));
+  const message = document.createElement("span");
+  message.className = "portal-error-lines";
+  message.textContent = portalErrorLines(error).join("\n");
+  notice.replaceChildren(message);
+  if (!retry) return;
+  notice.append(" ");
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Retry";
+  button.textContent = retryLabel;
   button.className = "request-retry";
   button.addEventListener("click", retry);
   notice.append(button);

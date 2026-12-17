@@ -41,9 +41,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
+toml = "1.1"
 anyhow = "1"
-thiserror = "1"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Bundle verifier (ADR 1019 / Phase B Step 2D) — ECDSA P-256 over
@@ -69,8 +69,8 @@ zenoh = { version = "=1.10.2", default-features = false, features = ["transport_
 # Dynamic protobuf decode for `goat sub --decode` (Phase D.B). Same
 # crate pair panoscope uses for its Decoded stream view; reuses the
 # select-by-declared-format pattern that closed the first-message-fallback class.
-prost-reflect = { version = "0.14", features = ["serde"] }
-prost = "0.13"
+prost-reflect = { version = "0.16", features = ["serde"] }
+prost = "0.14"
 # Phase F.2 — `goat services` reads ops/serve/services.yaml (the SoT
 # per CLAUDE.md §Hosted services) and probes each service's
 # `https://<name>.<domain_suffix><health_path or />`. Reqwest config
@@ -85,7 +85,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Phase F.3 — `goat client bundle import` base64-encodes the CBOR
 # bundle bytes into the JSON-RPC params field so the daemon can
 # decode back to bytes server-side (JSON has no native byte type).
-base64 = "0.22"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 # Phase F.3 — `goat client` needs unix-socket support out of tokio.
 # The "net" feature pulls in UnixStream + UnixListener; the existing
 # top-level tokio dep already enables io-util / io-std / process.
@@ -94,8 +94,8 @@ base64 = "0.22"
 # ADR 1019 §14. Crossterm is the input/output backend (ratatui's
 # POSIX default). TTY-gated by construction; piped/CI invocations
 # refuse to launch.
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+crossterm = "0.29"
 
 # Internationalization (ADR 1024 / docs/design/goat-cli-i18n.md) — the
 # standard Rust localization stack. Catalogs are Fluent (.ftl), embedded

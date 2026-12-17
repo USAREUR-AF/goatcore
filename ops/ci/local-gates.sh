@@ -14,7 +14,8 @@
 #   ops/ci/local-gates.sh --list          print each gate, its job and why; run nothing
 #   ops/ci/local-gates.sh --only <gate>   run one gate (a name from --list, or a
 #                                         workflow or job prefix: docs-guards.yml,
-#                                         ci.yml/ops-ci-guards, rust-clippy)
+#                                         ci.yml/ops-ci-guards, rust-clippy); exit 2
+#                                         when no gate of this change matches it
 #   ops/ci/local-gates.sh --fast          skip the slow suites (cargo test, pytest,
 #                                         bats, go test) and name each one skipped
 #   ops/ci/local-gates.sh --base <ref>    the change is since the merge base with
@@ -23,7 +24,8 @@
 #                                         pull request's (ci.yml by the entry's inputs)
 #   ops/ci/local-gates.sh --keep          keep the plan and logs directory
 #
-# Exit: 0 every gate run passed · 1 a gate failed · 2 usage or planning error.
+# Exit: 0 every gate run passed · 1 a gate failed · 2 usage or planning error,
+# --only with a name that selects nothing among them.
 # Logs: one file per gate step under the run directory it prints.
 set -uo pipefail
 
@@ -44,7 +46,7 @@ while [ $# -gt 0 ]; do
     --keep) keep=yes ;;
     --only) [ $# -ge 2 ] || { echo "local-gates: --only needs a gate name" >&2; exit 2; }; only="$2"; shift ;;
     --base) [ $# -ge 2 ] || { echo "local-gates: --base needs a ref" >&2; exit 2; }; base="$2"; shift ;;
-    -h|--help) sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "local-gates: unknown argument $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -62,30 +64,24 @@ trap cleanup EXIT
 
 plan_args=(--out "$run_dir" --base "$base")
 [ "$queue" = yes ] && plan_args+=(--queue)
+[ -n "$only" ] && plan_args+=(--only "$only")
 python3 -c 'import yaml' 2>/dev/null || { echo "local-gates: python3 needs PyYAML (python3 -m pip install pyyaml)" >&2; exit 2; }
 # PYTHONSAFEPATH: Python 3.11 and later put no script or working directory on the module path.
-if ! PYTHONSAFEPATH=1 python3 ops/ci/local-gates-plan.py "${plan_args[@]}"; then
-  echo "local-gates: planning failed (its error is above)" >&2
+rc=0
+PYTHONSAFEPATH=1 python3 ops/ci/local-gates-plan.py "${plan_args[@]}" || rc=$?
+if [ "$rc" -ne 0 ]; then
+  # 3: --only selects nothing; the planner has said why.
+  [ "$rc" -eq 3 ] || echo "local-gates: planning failed (its error is above)" >&2
   exit 2
 fi
 step_bash="$(cat "$run_dir/bash")"
 nchanged=$(wc -l < "$run_dir/changed.txt" | tr -d ' ')
 
-# A gate matches --only when its name or job is the argument, or starts with it
-# followed by "/" or " (".
-matches_only() {
-  [ -z "$only" ] && return 0
-  case "$1" in "$only"|"$only/"*|"$only ("*) return 0 ;; esac
-  case "$2" in "$only"|"$only/"*) return 0 ;; esac
-  return 1
-}
-
 if [ "$list" = yes ]; then
   echo "change since $(git merge-base "$base" HEAD | cut -c1-12) ($base): $nchanged file(s)"
   echo "Each gate, then its steps: local = runs here, ci-only = runs in CI alone (and why), slow = skipped by --fast."
   last=""
-  while IFS="$(printf '\t')" read -r id gate job status speed name why sel; do
-    matches_only "$gate" "$job" || continue
+  while IFS="$(printf '\t')" read -r id gate _job status speed name why sel; do
     [ "$status" = duplicate ] && continue
     [ "$why" = - ] && why=""
     [ "$sel" = - ] && sel=""
@@ -133,9 +129,8 @@ echo "local-gates: $nchanged changed file(s) since $base; run directory $run_dir
 results="$run_dir/results.tsv"
 : > "$results"
 failed=0
-while IFS="$(printf '\t')" read -r id gate job status speed name why sel; do
+while IFS="$(printf '\t')" read -r id gate _job status speed name why sel; do
   [ "$why" = - ] && why=""
-  matches_only "$gate" "$job" || continue
   case "$status" in
     duplicate) continue ;;
     ci-only) printf '%s\t%s\tci-only\t-\t%s\n' "$gate" "$name" "$why" >> "$results"; continue ;;

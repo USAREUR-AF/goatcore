@@ -21,10 +21,13 @@
 # a projection choose what it can see without letting it choose what a
 # difference means.
 
+import ast
 import collections
 import glob
 import os
 import re
+import shlex
+import string
 
 import yaml
 
@@ -125,6 +128,84 @@ def group_components(placement, member):
     best = max(n for n, _ in fits)
     comps = set().union(*(c for n, c in fits if n == best))
     return comps or None
+
+
+# A goatnet whose row names `image_registry: <host>:<port>/<namespace>` pulls
+# every image pin from its own registry (ADR 1350,
+# docs/design/goat-image-registry.md section 4): the pin keeps its upstream name
+# and digest under the namespace, `ghcr.io/o/x@sha256:d` becoming
+# `<registry>/ghcr.io/o/x@sha256:d`, so one namespace holds images from any
+# upstream without two of them colliding. load_tables records the registry on
+# each image component under REGISTRY_KEY, which no table may write itself;
+# resolve() rewrites the value it returns. Unset, nothing moves. The port is
+# required unless the host is loopback: Docker reads a first path part with no
+# dot or port as a Docker Hub namespace, and the docker-engine role's certs.d
+# directory is named <host>:<port>.
+REGISTRY_KEY = "_image_registry"
+IMAGE_REGISTRY_RE = re.compile(r"[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+")
+LOOPBACK_V4_RE = re.compile(r"127(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}")
+
+
+def registry_host(registry):
+    """The <host>:<port> of an image_registry value: the certs.d directory name."""
+    return registry.split("/", 1)[0]
+
+
+def registry_is_loopback(registry):
+    """Docker reaches a loopback registry over plain HTTP with no certs.d entry:
+    localhost, or an IPv4 address in 127.0.0.0/8."""
+    host = registry_host(registry).split(":", 1)[0]
+    return host == "localhost" or LOOPBACK_V4_RE.fullmatch(host) is not None
+
+
+def image_registry_problem(reg):
+    """Why `reg` is not a usable image_registry value, or None."""
+    if not isinstance(reg, str) or not IMAGE_REGISTRY_RE.fullmatch(reg):
+        return "must be <host>:<port>/<namespace>"
+    host = registry_host(reg)
+    if ":" in host:
+        port = int(host.split(":", 1)[1])
+        if not 1 <= port <= 65535:
+            return "names port %d, outside 1-65535" % port
+    elif not registry_is_loopback(reg):
+        return "names no port; a registry that is not loopback must be <host>:<port>/<namespace>"
+    return None
+
+
+def served_from(ref, registry):
+    """`ref` as `registry` serves it: the fully qualified upstream name and the
+    digest under the registry's namespace. A Docker Hub short name is qualified
+    first (`postgres@...` is `docker.io/library/postgres@...`)."""
+    first = ref.split("/", 1)[0]
+    if "/" not in ref or not ("." in first or ":" in first or first == "localhost"):
+        ref = "docker.io/" + (ref if "/" in ref else "library/" + ref)
+    return "%s/%s" % (registry, ref)
+
+
+def apply_image_registry(goatnets, components):
+    """Record on each image component the goatnets whose row names an
+    `image_registry`, and refuse a malformed one. Idempotent."""
+    regs = {}
+    for gn, gspec in goatnets.items():
+        if "image_registry" not in (gspec or {}):
+            continue
+        reg = gspec["image_registry"]
+        why = image_registry_problem(reg)
+        if why:
+            die("goatnet '%s': `image_registry:` '%s' %s, such as "
+                "registry.example.internal:5443/goat (docs/design/goat-image-registry.md)"
+                % (gn, reg, why))
+        regs[gn] = reg
+    for spec in components.values():
+        if isinstance(spec, dict):
+            spec.pop(REGISTRY_KEY, None)
+            if regs and (spec.get("artifact_type") or DEFAULT_ARTIFACT_TYPE) == "image":
+                spec[REGISTRY_KEY] = dict(regs)
+
+
+def image_registry_of(goatnets, goatnet):
+    """The goatnet's image_registry, or "" when its row names none."""
+    return str(((goatnets.get(goatnet) or {}).get("image_registry")) or "")
 
 
 def carries(placement, cname, spec, member):
@@ -465,10 +546,12 @@ def load_tables(path=None, lite_path=None):
     if not isinstance(components, dict) or not components:
         die("fleet-pins.yaml: `components:` must be a non-empty mapping")
     for cname, spec in components.items():
-        if isinstance(spec, dict) and OPTED_KEY in spec:
-            die("component '%s': `%s:` is not a key a table may set" % (cname, OPTED_KEY))
+        for private in (OPTED_KEY, REGISTRY_KEY):
+            if isinstance(spec, dict) and private in spec:
+                die("component '%s': `%s:` is not a key a table may set" % (cname, private))
     lite = load_lite(lite_path, goatnets, components)
     apply_opt_in(goatnets, components)
+    apply_image_registry(goatnets, components)
     # A checkout whose only goatnet is a goatlite (an open-source export) declares
     # none in fleet-pins.yaml and one in the sidecar; the merged table must not be empty.
     if not goatnets:
@@ -486,6 +569,7 @@ def load_table(path=None):
 def validate(goatnets, components):
     """Schema + policy validation. Returns member -> goatnet."""
     apply_opt_in(goatnets, components)
+    apply_image_registry(goatnets, components)
     member_of = {}
     for gn, spec in goatnets.items():
         members = (spec or {}).get("members") or []
@@ -598,7 +682,295 @@ def validate(goatnets, components):
         die(null_pins_refusal(missing))
     check_placement(components)
     check_member_over(goatnets, components, member_of)
+    check_image_registry(goatnets, components)
     return member_of
+
+
+# What a member host needs to reach a non-loopback image_registry: the
+# docker-engine role's certs.d files (ADR 1350 decision 5). A goatnet that names
+# a registry its hosts cannot authenticate to would fail every pull at deploy.
+REGISTRY_TRUST_VARS = ("docker_engine_image_registry_ca_src",
+                       "docker_engine_image_registry_client_cert_src",
+                       "docker_engine_image_registry_client_key_src")
+
+
+def _nonempty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_image_registry(goatnets, components):
+    """A goatnet's image_registry holds digests only, and a non-loopback one
+    needs every member's client-certificate settings."""
+    all_scope = None
+    for gn, gspec in goatnets.items():
+        registry = image_registry_of(goatnets, gn)
+        if not registry:
+            continue
+        members = (gspec or {}).get("members") or []
+        for cname, spec in components.items():
+            if REGISTRY_KEY not in (spec or {}):
+                continue
+            for m in members:
+                value, _dev = resolve(spec, m, gn)
+                if value is None:
+                    continue
+                if not DIGEST_RE.search(str(value)):
+                    die("component '%s' resolves to '%s' for '%s', a tag: goatnet '%s' names "
+                        "`image_registry:`, which is filled by digest only. Pin the deviation "
+                        "by digest (@sha256:...)" % (cname, value, m, gn))
+                upstream = str(value)[len(registry) + 1:]
+                first = upstream.split("/", 1)[0]
+                if first == registry_host(registry):
+                    die("component '%s' names '%s' for '%s', already under goatnet '%s''s "
+                        "`image_registry: %s`: the table names the upstream reference, and "
+                        "the render puts it under the registry" % (cname, upstream, m, gn, registry))
+                if ":" in first:
+                    die("component '%s' names '%s' for '%s', an upstream registry with a "
+                        "port: under goatnet '%s''s `image_registry:` it would not be a valid "
+                        "image reference" % (cname, upstream, m, gn))
+        rendered = "" if registry_is_loopback(registry) else registry_host(registry)
+        shown = ("'%s'" % rendered) if rendered else "none"
+        for m in members:
+            for where, value in registry_settings(m, members):
+                if isinstance(value, Vaulted):
+                    die("%s sets docker_engine_image_registry to a vault-encrypted value: goatnet "
+                        "'%s' names `image_registry: %s`, which renders %s in %s, and a vaulted "
+                        "value cannot be compared with it. Remove the line from %s, or write the "
+                        "value in plain text" % (where, gn, registry, shown, GENERATED_BASENAME, where))
+                if not isinstance(value, str):
+                    die("%s sets docker_engine_image_registry: %s, which is not text: the "
+                        "docker-engine role reads the registry as <host>:<port>, or empty for "
+                        "none. Remove the line from %s" % (where, value, where))
+                if value != rendered:
+                    die("%s sets docker_engine_image_registry: '%s', but goatnet '%s' names "
+                        "`image_registry: %s`, which renders %s in %s: the hosts would trust "
+                        "one registry and pull from another. Remove the line from %s"
+                        % (where, value, gn, registry, shown, GENERATED_BASENAME, where))
+        if registry_is_loopback(registry):
+            continue
+        if all_scope is None:
+            all_scope = all_scope_vars()
+        for m in members:
+            scope = scope_vars(os.path.join(GROUP_VARS, m))
+            unset = [v for v in REGISTRY_TRUST_VARS
+                     if not _nonempty_str((scope.get(v) or all_scope.get(v) or (None,))[0])]
+            if unset:
+                die("goatnet '%s' names `image_registry: %s`, and member '%s' sets no %s in "
+                    "%s/%s/ or group_vars/all.yml: its hosts could not present a client "
+                    "certificate to the registry (docs/design/goat-image-registry.md section 5)"
+                    % (gn, registry, m, ", ".join(unset), rel(GROUP_VARS), m))
+
+
+ANSIBLE_DIR = os.path.dirname(GROUP_VARS)
+INVENTORY_DIR = os.path.join(ANSIBLE_DIR, "inventory")
+# The host_vars directory beside the plays; each INI inventory has its own beside it.
+HOST_VARS_DIR = os.path.join(ANSIBLE_DIR, "host_vars")
+
+
+def ansible_vars_paths(base, name):
+    """The vars files Ansible's host_group_vars plugin loads for group or host
+    `name` from `base`: the first of `<name>`, `<name>.yml`, `<name>.yaml` and
+    `<name>.json` that exists. A directory is read whole: every file with no
+    extension or a .yml, .yaml or .json one, and every subdirectory with no
+    extension, at any depth, in sorted order; hidden names and names ending ~
+    are skipped."""
+    def walk(d, out):
+        for entry in sorted(os.listdir(d)):
+            if entry.startswith(".") or entry.endswith("~"):
+                continue
+            path = os.path.join(d, entry)
+            ext = os.path.splitext(entry)[1]
+            if os.path.isdir(path):
+                if not ext:
+                    walk(path, out)
+            elif ext in ("", ".yml", ".yaml", ".json"):
+                out.append(path)
+    for ext in ("", ".yml", ".yaml", ".json"):
+        f = os.path.join(base, name + ext)
+        if os.path.isdir(f):
+            out = []
+            walk(f, out)
+            return out
+        if os.path.exists(f):
+            return [f]
+    return []
+
+
+class Vaulted:
+    """An inline `!vault` value of a vars file: present, and not readable here."""
+
+    def __str__(self):
+        return "!vault"
+
+
+class AnsibleVarsLoader(yaml.SafeLoader):
+    """Safe YAML that reads Ansible's tags as Ansible does: `!unsafe` is its
+    string, `!vault` is a Vaulted value, and any other tag is its scalar."""
+
+
+AnsibleVarsLoader.add_multi_constructor("!", lambda loader, suffix, node: (
+    Vaulted() if suffix == "vault" else
+    loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None))
+
+
+def read_vars_file(path):
+    """A vars file's variables as Ansible reads them; a file that is not a
+    mapping (a whole-file vault) has none."""
+    with open(path) as f:
+        data = yaml.load(f, Loader=AnsibleVarsLoader)
+    return data if isinstance(data, dict) else {}
+
+
+INI_SECTION_RE = re.compile(r"\[([^:\]\s]+)(?::(\w+))?\]\s*(?:#.*)?")
+INI_GROUP_RE = re.compile(r"([^:\]\s]+)\s*(?:#.*)?")
+
+
+def expand_host_range(pattern):
+    """The host names an INI host pattern stands for, as Ansible's
+    expand_hostname_range expands it: `[beg:end]` or `[beg:end:step]`, numbers
+    (a leading zero fixes the width) or letters, every range in the name. A
+    pattern Ansible would refuse is taken as one name."""
+    if "[" not in pattern:
+        return [pattern]
+    try:
+        head, nrange, tail = pattern.replace("[", "|", 1).replace("]", "|", 1).split("|")
+        bounds = nrange.split(":")
+        if len(bounds) not in (2, 3) or not bounds[1]:
+            return [pattern]
+        beg, end = bounds[0] or "0", bounds[1]
+        step = int(bounds[2]) if len(bounds) == 3 else 1
+        width = len(beg) if beg[0] == "0" and len(beg) > 1 else 0
+        if width and len(end) != width:
+            return [pattern]
+        if beg in string.ascii_letters and end in string.ascii_letters:
+            i, j = string.ascii_letters.index(beg), string.ascii_letters.index(end)
+            if i > j:
+                return [pattern]
+            seq = list(string.ascii_letters[i:j + 1:step])
+        else:
+            seq = range(int(beg), int(end) + 1, step)
+    except ValueError:
+        return [pattern]
+    out = []
+    for x in seq:
+        out.extend(expand_host_range(head + str(x).zfill(width) + tail))
+    return out
+
+
+def ini_value(v):
+    """An inline INI host variable as Ansible reads it: a Python literal when
+    it is one, else the text."""
+    try:
+        return ast.literal_eval(v)
+    except (ValueError, SyntaxError, MemoryError, TypeError):
+        return v
+
+
+def read_inventories():
+    """The INI inventories under ops/ansible/inventory/, read as Ansible's ini
+    plugin reads them: (group -> its hosts, group -> its :children groups,
+    host -> its inline variables, one dict per line naming it, host -> the
+    directories of the files naming it)."""
+    hosts = collections.defaultdict(list)
+    children = collections.defaultdict(list)
+    inline = collections.defaultdict(list)
+    dirs = collections.defaultdict(list)
+    for path in sorted(glob.glob(os.path.join(INVENTORY_DIR, "**", "*.ini"), recursive=True)):
+        group, state = "ungrouped", "hosts"
+        with open(path, errors="replace") as f:
+            for line in f:
+                t = line.strip()
+                if not t or t[0] in "#;":
+                    continue
+                m = INI_SECTION_RE.fullmatch(t)
+                if m:
+                    group, state = m.group(1), m.group(2) or "hosts"
+                    continue
+                if state == "children":
+                    m = INI_GROUP_RE.fullmatch(t)
+                    if m:
+                        children[group].append(m.group(1))
+                    continue
+                if state != "hosts":
+                    continue
+                try:
+                    tokens = shlex.split(t, comments=True)
+                except ValueError:
+                    continue
+                if not tokens:
+                    continue
+                pattern = tokens[0]
+                m = re.fullmatch(r"(.+):([0-9]+)", pattern)
+                if m and ":" not in re.sub(r"\[[^\]]*\]", "", m.group(1)):
+                    pattern = m.group(1)
+                variables = dict((k, ini_value(v)) for k, _, v in
+                                 (tok.partition("=") for tok in tokens[1:] if "=" in tok))
+                for host in expand_host_range(pattern):
+                    hosts[group].append(host)
+                    inline[host].append(variables)
+                    if os.path.dirname(path) not in dirs[host]:
+                        dirs[host].append(os.path.dirname(path))
+    return hosts, children, inline, dirs
+
+
+def registry_settings(member, goatnet_members=()):
+    """(where, value) for each setting of docker_engine_image_registry in these
+    places, where the member's hosts are those the INI inventories place in the
+    member or its :children groups, at any depth: the plain-text vars files of group_vars/<group>/ for the member, its
+    :children groups, and every group holding one of those hosts together with
+    that group's ancestors, except the member's own ancestors and the pins.yml
+    of each member of the same goatnet; then for each host every inventory line
+    naming it, and its plain-text vars files in host_vars/ beside the plays and
+    beside each inventory file naming it."""
+    hosts, children, inline, dirs = read_inventories()
+    parents = collections.defaultdict(list)
+    for g, kids in children.items():
+        for k in kids:
+            parents[k].append(g)
+
+    def walk(start, edges):
+        out, todo = [], list(edges.get(start, []))
+        while todo:
+            g = todo.pop(0)
+            if g not in out and g != start:
+                out.append(g)
+                todo.extend(edges.get(g, []))
+        return out
+
+    below = walk(member, children)
+    member_hosts = []
+    for g in [member] + below:
+        for h in hosts.get(g, []):
+            if h not in member_hosts:
+                member_hosts.append(h)
+    groups = set(below)
+    for h in member_hosts:
+        for g in [g for g, hs in hosts.items() if h in hs]:
+            groups.add(g)
+            groups.update(walk(g, parents))
+    groups -= set(walk(member, parents)) | {"all", member}
+    settings = []
+    for g in [member] + sorted(groups):
+        for p in ansible_vars_paths(GROUP_VARS, g):
+            if g in goatnet_members and p == os.path.join(GROUP_VARS, g, GENERATED_BASENAME):
+                continue
+            settings.extend(_registry_value(p))
+    for h in member_hosts:
+        for variables in inline[h]:
+            if "docker_engine_image_registry" in variables:
+                settings.append(("the inventory line of host '%s'" % h,
+                                 variables["docker_engine_image_registry"]))
+        for d in [HOST_VARS_DIR] + sorted(os.path.join(d, "host_vars") for d in dirs[h]):
+            for p in ansible_vars_paths(d, h):
+                settings.extend(_registry_value(p))
+    return settings
+
+
+def _registry_value(path):
+    data = read_vars_file(path)
+    if "docker_engine_image_registry" in data:
+        return [(rel(path), data["docker_engine_image_registry"])]
+    return []
 
 
 # The one-core-host example site's absent list, the block a new goatnet copies.
@@ -803,13 +1175,16 @@ def resolve(spec, member, goatnet):
     if opted_out(spec, goatnet):
         return None, None
     devs = spec.get("deviations") or {}
+    registry = (spec.get(REGISTRY_KEY) or {}).get(goatnet)
     for scope in (member, goatnet):
         if scope in devs:
             dev = devs[scope] or {}
             if dev.get("absent"):
                 return None, dev
-            return dev["value"], dev
-    return spec.get("fleet"), None
+            value = dev["value"]
+            return (served_from(value, registry) if registry and isinstance(value, str) else value), dev
+    fleet = spec.get("fleet")
+    return (served_from(fleet, registry) if registry and isinstance(fleet, str) else fleet), None
 
 
 def deviation_scope(spec, member, goatnet):
@@ -856,9 +1231,27 @@ class Resolution(object):
         self.detail = detail
 
 
+class AnsibleTextLoader(yaml.SafeLoader):
+    """Safe YAML that reads a value Ansible tags (`!vault`, `!unsafe`, any other)
+    as the value under the tag, as goatbuilder's pins_table.rs reads it."""
+
+
+def _tagged_value(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_mapping(node, deep=True)
+
+
+AnsibleTextLoader.add_multi_constructor("!", _tagged_value)
+
+
 def read_yaml(path):
+    """An Ansible vars file's variables: a tagged value is the value under its
+    tag, and a file that is not a mapping (a whole-file vault) has none."""
     with open(path) as f:
-        data = yaml.safe_load(f) or {}
+        data = yaml.load(f, Loader=AnsibleTextLoader) or {}
     return data if isinstance(data, dict) else {}
 
 

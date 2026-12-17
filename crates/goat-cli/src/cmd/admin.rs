@@ -15,7 +15,9 @@ mod affiliation;
 
 use clap::Subcommand;
 use panoscope_core::peername;
-use panoscope_core::portal::{NewInvite, NewVendor, OnboardedOrg, PortalError, Proposal};
+use panoscope_core::portal::{
+    NewInvite, NewVendor, OnboardedOrg, PortalClient, PortalError, Proposal,
+};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -149,10 +151,12 @@ pub enum AdminCmd {
     /// puts a key in an operator's hands. Bring people on with
     /// `goat admin invite --env <goatnet>` and the three-stage candidate flow,
     /// then reconcile the roster with ops/scripts/sync-onboarded-manifests.py.
-    /// The refusal names the override if you genuinely need it. Under that
-    /// override, a person whose identity already exists and records an owner
-    /// site gets no recovery link from this command, at the owner site too:
-    /// mint it from the owner site's id console (ADR 1286).
+    /// The refusal names the override if you genuinely need it. This command
+    /// mints no recovery code: only the id console does (ADR 1319 decision 11).
+    /// A passkey is asked for with a password, and the person adds it on the
+    /// settings page after the first sign-in. An identity that already exists is
+    /// pointed at the id console for its sign-in code, at its owner site when
+    /// it records one (ADR 1286).
     ///
     /// Two implementations underneath, both fenced for enroll and both live for
     /// revoke: a native fast path (portal + NetBird API + Ory over SSH, seconds)
@@ -212,15 +216,13 @@ pub enum AdminCmd {
         /// tool). Mutually exclusive with a positional handle and `--org`.
         #[arg(long, requires = "revoke", conflicts_with_all = ["handle", "org"])]
         from: Option<PathBuf>,
-        /// Re-mint a partial bundle in place: run the (hardened) revoke leg then
-        /// the enroll leg as one operation, so every surface is freshly minted
-        /// and rendered into one complete bundle. The all-or-nothing render means
-        /// a half-provisioned bundle can't be completed by a plain re-run — this
-        /// is the supported repair. The revoke leg frees the surfaces but leaves
-        /// the manifest `status: active` (via `-e onboard_repair=true`) so the
-        /// enroll leg re-mints onto it. See P1.5 in
-        /// docs/design/onboard-rotate-revoke-streamlining.md. Mutually exclusive
-        /// with --revoke.
+        /// Refused: it would run the revoke leg and then the enroll leg, which
+        /// is retired and refuses (ADR 1062), so the person would lose access
+        /// and get none back. It refuses before the revoke leg and changes
+        /// nothing; with --dry-run it prints the two steps. A lost or used-up
+        /// mesh key is --reissue-device-key or --reissue-handset-key. See P1.5
+        /// in docs/design/onboard-rotate-revoke-streamlining.md. Mutually
+        /// exclusive with --revoke.
         #[arg(long, conflicts_with = "revoke")]
         repair: bool,
         /// Revoke every live HANDSET key this person holds on the goatnet and
@@ -1186,6 +1188,17 @@ pub async fn run(ctx: &super::Ctx, op: AdminCmd) -> anyhow::Result<()> {
         // together). Sequenced via the playbook so a partial bundle is rebuilt
         // without the all-or-nothing render leaving a gap. Bail if the revoke leg
         // fails so we never re-mint onto un-freed state. (repair stays Ansible.)
+        //
+        // Step 2's enroll leg is retired: the playbook refuses it unless both
+        // of its overrides are set, and --repair passes neither. Step 1 would
+        // then remove the person's access with nothing to give it back, so a
+        // real run refuses before step 1. --dry-run still prints the plan.
+        if *repair && !*dry_run {
+            anyhow::bail!(
+                "{}",
+                repair_refusal(env.as_deref().unwrap_or("<env>"), handle)
+            );
+        }
         if *repair {
             eprintln!("goat admin onboard --repair: step 1/2 — freeing surfaces (revoke leg)");
             onboard(
@@ -1312,30 +1325,9 @@ pub async fn run(ctx: &super::Ctx, op: AdminCmd) -> anyhow::Result<()> {
         // console path cannot serve, and you should expect to be asked.
         if !*dry_run && !enroll_leg_override() && !driven_by_onboard_runner() {
             let env_label = env.as_deref().unwrap_or("<env>");
+            let retired = enroll_leg_retired_text(env_label, handle);
             anyhow::bail!(
-                "REFUSED: the ENROLL leg is retired (July 2026, ADR 1062 cutover).\n\
-                 \n\
-                 This mints every surface from a hand-authored manifest and writes an\n\
-                 out-of-band bundle carrying a PRIVATE KEY for an operator to carry to\n\
-                 the person. The live path never puts a person's key in an operator's\n\
-                 hands. It applies to the native fast path as much as to the playbook:\n\
-                 both do the same thing, and only the playbook used to say so.\n\
-                 \n\
-                 Use the three-stage candidate flow\n\
-                 (docs/design/three-stage-candidate-onboarding.md):\n\
-                 \n\
-                 \x20 goat admin invite --env {env_label} …\n\
-                 \n\
-                 then the candidate accepts in goat-id-console and onboard-runner\n\
-                 mints. Afterwards reconcile the declared roster with:\n\
-                 \n\
-                 \x20 ops/scripts/sync-onboarded-manifests.py --env {env_label} …\n\
-                 \n\
-                 The manifest at ops/operators/{env_label}/{handle}.yml is an OUTPUT of\n\
-                 that flow, not an input to this one.\n\
-                 \n\
-                 REVOKE still runs here and is unaffected:  --revoke\n\
-                 --dry-run also still runs, and mints nothing.\n\
+                "{retired}\n\
                  \n\
                  If you genuinely must enroll this way (bootstrapping a goatnet with no\n\
                  console yet is the only case anyone has produced), re-run with:\n\
@@ -2268,16 +2260,10 @@ async fn run_queue(
             Ok(())
         }
         QueueAction::Approve { id, json } => {
-            let res = match portal.decide_proposal(&id, "approve", "").await {
-                Ok(r) => r,
-                Err(PortalError::Http { status, .. }) if status.as_u16() == 409 => {
-                    anyhow::bail!(
-                        "cannot approve {id}: it is not sponsor-approved yet — a sponsor must vouch \
-                         for it first (stage 2). See `goat admin queue ls --status proposed`."
-                    );
-                }
-                Err(e) => return Err(super::vendor::append_onboard_hint(portal, e.into())),
-            };
+            let res = portal
+                .decide_proposal(&id, "approve", "")
+                .await
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             if json {
                 println!(
                     "{}",
@@ -2298,22 +2284,15 @@ async fn run_queue(
             portal
                 .decide_proposal(&id, "reject", note.as_deref().unwrap_or(""))
                 .await
-                .map_err(|e| super::vendor::append_onboard_hint(portal, e.into()))?;
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             println!("rejected {id}");
             Ok(())
         }
         QueueAction::SponsorApprove { id, json } => {
-            match portal.decide_proposal(&id, "sponsor-approve", "").await {
-                Ok(_) => {}
-                Err(PortalError::Http { status, .. }) if status.as_u16() == 409 => {
-                    anyhow::bail!(
-                        "cannot sponsor-approve {id}: it is not a complete, proposed draft — \
-                         the candidate must finish their submission first, or it is already past \
-                         stage 2. See `goat admin queue ls --status proposed`."
-                    );
-                }
-                Err(e) => return Err(super::vendor::append_onboard_hint(portal, e.into())),
-            }
+            portal
+                .decide_proposal(&id, "sponsor-approve", "")
+                .await
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             if json {
                 println!(
                     "{}",
@@ -2329,11 +2308,59 @@ async fn run_queue(
             portal
                 .decide_proposal(&id, "sponsor-reject", note.as_deref().unwrap_or(""))
                 .await
-                .map_err(|e| super::vendor::append_onboard_hint(portal, e.into()))?;
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             println!("sponsor-rejected {id}");
             Ok(())
         }
     }
+}
+
+fn map_queue_decision_err(portal: &PortalClient, error: PortalError) -> anyhow::Error {
+    crate::errors::PortalRefusal::map(error, false, |error| {
+        let Some(status) = error.http_status() else {
+            return super::vendor::append_onboard_hint(portal, error.into());
+        };
+        let (summary, fallback) = match (error.error_code(), status.as_u16()) {
+            (Some("not_owner"), _) => (
+                "The site that owns this request must record its decision.",
+                "Open the request at the owning site and record the decision there.",
+            ),
+            (_, 401) => (
+                "The console did not accept your API key.",
+                "Check the key for the active context.",
+            ),
+            (_, 403) => (
+                "You do not have permission to make this decision.",
+                "Ask an onboarding administrator to review this request.",
+            ),
+            (_, 404) => (
+                "This onboarding request could not be found.",
+                "Run `goat admin queue ls` to check the request ID.",
+            ),
+            (_, 409) => (
+                "This request has changed or is at a different stage.",
+                "Run `goat admin queue ls` to review the current request.",
+            ),
+            (_, 500..=599) => (
+                "The console could not complete this decision.",
+                "Check the queue before attempting the decision again.",
+            ),
+            _ => (
+                "The console refused the decision.",
+                "Review the request before trying again.",
+            ),
+        };
+        let mapped = anyhow::anyhow!(
+            "{}\n  help: {}",
+            error.server_message().unwrap_or(summary),
+            error.recovery_message().unwrap_or(fallback)
+        );
+        if status.as_u16() == 404 {
+            super::vendor::append_onboard_hint(portal, mapped)
+        } else {
+            mapped
+        }
+    })
 }
 
 /// Truncate a string to `n` chars for the queue table.
@@ -6704,14 +6731,21 @@ pub(crate) fn native_ory_config_for(
 }
 
 /// Result of the native Ory leg: the login pointer + whatever credential was
-/// minted. `password` XOR `recovery_link` is Some on a fresh create (per the
-/// requested method); both None when the identity already existed (idempotent
-/// skip). Rendered into the bundle so the operator shares the login OOB.
+/// minted. `password` is Some on a fresh create. No recovery code is ever
+/// minted here (ADR 1319 decision 11): a person who asked for a passkey signs
+/// in with the password and registers it on the settings page. Rendered into
+/// the bundle so the operator shares the login OOB.
 struct OryProvision {
     auth_url: String,
     email: String,
     password: Option<String>,
-    recovery_link: Option<String>,
+    /// A passkey was asked for (with a password, except on a passwordless
+    /// goatnet: passkey_needs_password).
+    passkey_requested: bool,
+    /// The id console a passkey's one-time sign-in code comes from: for an
+    /// identity that already existed (if it holds no credential yet), and for a
+    /// new one created with no password on a passwordless goatnet.
+    passkey_code_from: Option<String>,
     already_existed: bool,
     /// The Kratos identity UUID, carried out of the Ory leg so the caller can
     /// record the person->slot linkage (slots.identity_id, ADR 1051 / the
@@ -6990,55 +7024,60 @@ fn build_identity_body(
     serde_json::Value::Object(body).to_string()
 }
 
-/// Why the CLI mints no recovery link for an identity that already exists, or
-/// `None` when it may. An identity that records an owner site
-/// (`metadata_admin.owner_site`) belongs to that site, and only its
-/// administrators hand out a way in (ADR 1205 D6, ADR 1286); the CLI does not
-/// know which site it is talking to, so it leaves the link to the owner's id
-/// console. With no owner recorded (a single-site goatnet) it mints as before.
-fn existing_identity_mint_refusal(found: &serde_json::Value) -> Option<String> {
+/// Refuse a passkey asked for without a password, before anything is created,
+/// unless the goatnet signs in with passkeys alone (`ory_kratos_passwordless`
+/// in its goatnet.toml). This command mints no recovery code (ADR 1319
+/// decision 11; only the id console does). With a password the person signs
+/// in and registers the passkey on the settings page. On a passwordless goatnet
+/// the person's one-time sign-in code comes from the id console, which turns
+/// Kratos's recovery flow on there. A goatnet whose context does not say
+/// (`None`) is refused as if it were off.
+fn passkey_needs_password(
+    ory: &MfSurface,
+    passwordless: Option<bool>,
+) -> Result<(), crate::errors::GoatError> {
+    let c = &ory.credentials;
+    if ory.enabled
+        && c.passkey == Some(true)
+        && c.password == Some(false)
+        && passwordless != Some(true)
+    {
+        let why = match passwordless {
+            Some(_) => "this goatnet does not sign in with passkeys alone (ory_kratos_passwordless is false)",
+            None => "this context does not say whether the goatnet signs in with passkeys alone \
+                     (no ory_kratos_passwordless; run `goat context refresh`)",
+        };
+        return Err(crate::errors::GoatError::PasskeyNeedsPassword {
+            hint: format!(
+                "{why}. Set ory_site.credentials.password: true as well; the person signs in with \
+                 the password and adds the passkey on the settings page after the first sign-in"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Where a person who asked for a passkey gets their one-time sign-in code.
+/// This command mints no recovery code: only the id console does, since it
+/// records every mint and applies ADR 1319 decision 11's approvals. An identity
+/// that records an owner site (`metadata_admin.owner_site`) belongs to that
+/// site, and only its console mints for it (ADR 1205 D6, ADR 1286).
+fn passkey_code_source(found: Option<&serde_json::Value>) -> String {
     let owner = found
-        .get("metadata_admin")
+        .and_then(|f| f.get("metadata_admin"))
         .and_then(|m| m.get("owner_site"))
         .and_then(|s| s.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some(format!(
-        "site {owner} owns this identity: mint its recovery link from the id console at {owner} \
-         (Users, the person, Recovery link); no link was minted here"
-    ))
-}
-
-/// Mint a one-shot (15-min) Kratos recovery link so the operator can enrol a
-/// WebAuthn passkey. `POST /admin/recovery/link` over the same SSH hop.
-async fn mint_recovery_link(cfg: &OryEnvConfig, identity_id: &str) -> anyhow::Result<String> {
-    use serde_json::json;
-    let body = json!({ "identity_id": identity_id, "expires_in": "15m" }).to_string();
-    let remote = format!(
-        "curl -sS --max-time 30 -X POST -H 'Content-Type: application/json' --data-binary @- \
-         -w '\\n%{{http_code}}' '{}/admin/recovery/link'",
-        cfg.kratos_admin_url
-    );
-    let (code, resp) = run_ssh_curl(cfg, &remote, Some(&body)).await?;
-    if code != 200 && code != 201 {
-        anyhow::bail!(
-            "Ory Kratos POST /admin/recovery/link returned HTTP {code} — body: {}",
-            resp.chars().take(300).collect::<String>()
-        );
+        .filter(|s| !s.is_empty());
+    match owner {
+        Some(owner) => format!(
+            "the id console at site {owner}, which owns this identity (Users, the person, \
+             Recovery link)"
+        ),
+        None => {
+            "the id console (the welcome package, or Users, the person, Recovery link)".to_string()
+        }
     }
-    serde_json::from_str::<serde_json::Value>(&resp)
-        .ok()
-        .and_then(|v| {
-            v.get("recovery_link")
-                .and_then(|x| x.as_str())
-                .map(String::from)
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "recovery/link response had no recovery_link: {}",
-                resp.chars().take(200).collect::<String>()
-            )
-        })
 }
 
 /// The refusal for a reused slot (#1576) whose recorded person linkage names a
@@ -7125,8 +7164,8 @@ fn identity_resync_patch(
 
 /// Native Ory OIDC leg (P2.4): create the person's Kratos identity on the site
 /// Thor, directly over SSH, with no Ansible. Mirrors the playbook's Phase 2 —
-/// idempotent GET-by-email, `POST /admin/identities`, optional passkey recovery
-/// link. Returns `Ok(None)` when the leg doesn't apply (ory_site disabled, the
+/// idempotent GET-by-email, `POST /admin/identities`; it mints no recovery
+/// link or code (only the id console mints one). Returns `Ok(None)` when the leg doesn't apply (ory_site disabled, the
 /// env has no native Ory config, this env isn't in `ory_site.sites`, or dry-run).
 /// Returns `Err` on a hard failure — the CALLER runs this AFTER the Zenoh mint so
 /// an Ory failure leaves a usable Zenoh/NetBird bundle (surfaced loudly, never
@@ -7262,15 +7301,10 @@ async fn provision_ory_native(
                 }
             }
         }
-        let refusal = existing.as_ref().and_then(existing_identity_mint_refusal);
-        let recovery_link = match (want_passkey, refusal) {
-            (true, Some(why)) => {
-                eprintln!("note: Ory identity {id}: {why}");
-                None
-            }
-            (true, None) => Some(mint_recovery_link(&cfg, &id).await?),
-            (false, _) => None,
-        };
+        let passkey_code_from = want_passkey.then(|| passkey_code_source(existing.as_ref()));
+        if let Some(from) = &passkey_code_from {
+            eprintln!("note: Ory identity {id}: its passkey sign-in code comes from {from}");
+        }
         eprintln!(
             "note: Ory identity for {email} already exists on `{envname}` (id {id}) — create \
              skipped (idempotent)."
@@ -7279,7 +7313,8 @@ async fn provision_ory_native(
             auth_url: cfg.auth_url.into(),
             email: email.into(),
             password: None,
-            recovery_link,
+            passkey_requested: want_passkey,
+            passkey_code_from,
             already_existed: true,
             identity_id: Some(id),
         }));
@@ -7336,27 +7371,12 @@ async fn provision_ory_native(
         .ok()
         .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(String::from));
 
-    // 3. Passkey recovery link (when requested).
-    let recovery_link = if want_passkey {
-        match &new_id {
-            Some(id) => Some(mint_recovery_link(&cfg, id).await?),
-            None => {
-                eprintln!(
-                    "warning: Ory identity created but the response carried no id — cannot mint a \
-                     passkey recovery link; the password credential still works."
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     Ok(Some(OryProvision {
         auth_url: cfg.auth_url.into(),
         email: email.into(),
+        passkey_requested: want_passkey,
+        passkey_code_from: (want_passkey && password.is_none()).then(|| passkey_code_source(None)),
         password,
-        recovery_link,
         already_existed: false,
         identity_id: new_id,
     }))
@@ -7370,21 +7390,30 @@ fn render_ory_section(o: Option<&OryProvision>) -> String {
     if let Some(pw) = &o.password {
         cred.push_str(&format!("| Temporary password | `{pw}` |\n"));
     }
-    if let Some(link) = &o.recovery_link {
-        cred.push_str(&format!(
-            "| Passkey-enrolment link (one-time, 15 min) | {link} |\n"
-        ));
-    }
     if o.already_existed && cred.is_empty() {
         cred.push_str("| Status | identity already existed — use your current credential |\n");
     }
-    let note = if o.recovery_link.is_some() {
-        "Open the passkey-enrolment link within 15 minutes to register a WebAuthn passkey. Share it OOB."
-    } else if o.password.is_some() {
+    match (&o.passkey_code_from, o.already_existed) {
+        (Some(from), true) => cred.push_str(&format!(
+            "| No credential yet? | if an earlier run stopped after creating this identity, its \
+             one-time sign-in code comes from {from}; this bundle carries no code |\n"
+        )),
+        (Some(from), false) => cred.push_str(&format!(
+            "| First sign-in | a one-time sign-in code from {from}; this bundle carries no code |\n"
+        )),
+        (None, _) => {}
+    }
+    let mut note = if o.password.is_some() {
         "Change the temporary password at first login. Share it OOB, separately from this bundle."
+            .to_string()
+    } else if o.already_existed {
+        "The identity was already provisioned — use your existing credential.".to_string()
     } else {
-        "The identity was already provisioned — use your existing credential."
+        "Sign in once with the one-time code.".to_string()
     };
+    if o.passkey_requested {
+        note.push_str(" Then register a passkey on the settings page.");
+    }
     format!(
         "\n## Ory login (OIDC identity)\n\
          \n\
@@ -7514,6 +7543,20 @@ fn offboard_conflict_note(id: &str, handle: &str, env: &str, status: &str) -> St
     )
 }
 
+/// The warning for an offboard the console did not complete. With
+/// `offboard_keys_open` the row IS offboarded and only operator keys were left
+/// open; a second offboard of it would answer 409.
+fn offboard_failure_note(e: &PortalError, id: &str, handle: &str, env: &str) -> String {
+    if e.error_code() == Some("offboard_keys_open") {
+        return format!(
+            "  warning: proposal {id} (handle {handle} env {env}) is recorded as offboarded, but the console could not revoke all of the person's operator keys, and a remaining key may still work. List them with `goat admin operator-key list --status all` and revoke each requested or active one with `goat admin operator-key revoke <id>`."
+        );
+    }
+    format!(
+        "  warning: console offboard for proposal {id} (handle {handle} env {env}) failed: {e} — the onboarding console row is still live; re-run this revoke or offboard the proposal in the identity console before re-inviting."
+    )
+}
+
 /// Offboard EVERY offboard-eligible console proposal row for `handle` in
 /// `env_name`. Returns "offboarded" when every eligible proposal was marked
 /// offboarded as part of this revoke, "none" when no eligible proposal
@@ -7569,13 +7612,16 @@ async fn revoke_console_proposal(
                 any_failed = true;
             }
             // Row vanished between list and decide: already gone, not a failure.
-            Err(PortalError::Http { status, .. }) if status.as_u16() == 404 => {}
+            Err(e) if e.http_status().is_some_and(|s| s.as_u16() == 404) => {}
             // The key was refused: every later row would be refused the same
             // way, so warn once and stop instead of sending N doomed requests.
             // Every remaining row stays uncut, so the leg still reads failed.
-            Err(PortalError::Http { status, .. }) if matches!(status.as_u16(), 401 | 403) => {
+            Err(e)
+                if e.http_status()
+                    .is_some_and(|s| matches!(s.as_u16(), 401 | 403)) =>
+            {
                 eprintln!(
-                    "  warning: console offboard for proposal {} (handle {} env {}) was refused ({status}) — the operator key is not accepted, so the remaining eligible rows were not attempted; fix the key and re-run this revoke.",
+                    "  warning: console offboard for proposal {} (handle {} env {}) was refused ({e}) — the operator key is not accepted, so the remaining eligible rows were not attempted; fix the key and re-run this revoke.",
                     p.id, p.handle, p.env
                 );
                 any_failed = true;
@@ -7585,10 +7631,7 @@ async fn revoke_console_proposal(
             // keep going, so one transient 500 or timeout cannot leave every
             // later eligible row uncut (#578).
             Err(e) => {
-                eprintln!(
-                    "  warning: console offboard for proposal {} (handle {} env {}) failed: {e} — the onboarding console row is still live; re-run this revoke or offboard the proposal in the identity console before re-inviting.",
-                    p.id, p.handle, p.env
-                );
+                eprintln!("{}", offboard_failure_note(&e, &p.id, &p.handle, &p.env));
                 any_failed = true;
             }
         }
@@ -7679,7 +7722,10 @@ async fn revoke_operator_keys(
             continue;
         }
         match portal.decide_operator_key(&r.id, action, note).await {
-            Ok(_) => {
+            Ok(row) => {
+                if !row.warning.is_empty() {
+                    eprintln!("  warning: portal key {}: {}", r.id, row.warning);
+                }
                 if action == "revoke" {
                     revoked += 1;
                 } else {
@@ -8326,7 +8372,8 @@ async fn revoke_one(
             eprintln!(
                 "  warning: portal-key list failed for {handle}: {e}\n           \
                  portal keys were NOT cut — re-run this revoke, or use \
-                 `goat admin operator-key list --status active` then `revoke <id>`."
+                 `goat admin operator-key list --status all` then `revoke <id>` for each \
+                 requested or active one."
             );
             OperatorKeyRevoke {
                 summary: "failed".to_string(),
@@ -9200,6 +9247,51 @@ fn audit_goatnet<'a>(env: Option<&'a str>, profile: &'a crate::profile::Profile)
     }
 }
 
+/// The enroll fence's refusal text, also used by `--repair`'s refusal.
+fn enroll_leg_retired_text(env_label: &str, handle: &str) -> String {
+    format!(
+        "REFUSED: the ENROLL leg is retired (July 2026, ADR 1062 cutover).\n\
+         \n\
+         This mints every surface from a hand-authored manifest and writes an\n\
+         out-of-band bundle carrying a PRIVATE KEY for an operator to carry to\n\
+         the person. The live path never puts a person's key in an operator's\n\
+         hands. It applies to the native fast path as much as to the playbook:\n\
+         both do the same thing, and only the playbook used to say so.\n\
+         \n\
+         Use the three-stage candidate flow\n\
+         (docs/design/three-stage-candidate-onboarding.md):\n\
+         \n\
+         \x20 goat admin invite --env {env_label} …\n\
+         \n\
+         then the candidate accepts in goat-id-console and onboard-runner\n\
+         mints. Afterwards reconcile the declared roster with:\n\
+         \n\
+         \x20 ops/scripts/sync-onboarded-manifests.py --env {env_label} …\n\
+         \n\
+         The manifest at ops/operators/{env_label}/{handle}.yml is an OUTPUT of\n\
+         that flow, not an input to this one.\n\
+         \n\
+         REVOKE still runs here and is unaffected:  --revoke\n\
+         --dry-run also still runs, and mints nothing."
+    )
+}
+
+/// `goat admin onboard --repair` refuses before it revokes anything: its
+/// second step is the retired enroll leg, which the playbook refuses, so the
+/// first step would take the person's access away for good.
+fn repair_refusal(env_label: &str, handle: &str) -> String {
+    format!(
+        "goat admin onboard --repair: refused before step 1, nothing was changed.\n\
+         Its step 1 revokes {handle}'s surfaces and its step 2 is the enroll leg\n\
+         below, which refuses, so the person would lose access and get none back.\n\
+         --repair has no override. A lost or used-up mesh key is\n\
+         --reissue-device-key or --reissue-handset-key.\n\
+         \n\
+         {}",
+        enroll_leg_retired_text(env_label, handle)
+    )
+}
+
 fn enroll_leg_override() -> bool {
     matches!(
         std::env::var("GOAT_I_UNDERSTAND_THE_ENROLL_LEG_IS_RETIRED").as_deref(),
@@ -9260,6 +9352,11 @@ async fn onboard_native(
             .map_err(|e| anyhow::anyhow!("read {}: {e}", manifest_path.display()))?,
     )
     .map_err(|e| anyhow::anyhow!("parse {}: {e}", manifest_path.display()))?;
+    let passwordless = ctx
+        .profile
+        .profile_for_goatnet(env)
+        .and_then(|p| p.goatnet_endpoints().ory_kratos_passwordless);
+    passkey_needs_password(&manifest.ory_site, passwordless)?;
 
     // Resolve local affiliation inputs before any credential is minted, including
     // dry-run. Ory's existing feature and site gates still control emission.
@@ -9828,10 +9925,16 @@ async fn onboard_native(
     if let Some(ory) = &ory_prov {
         if let Some(pw) = &ory.password {
             println!("  ory login:    {}  (password `{}`)", ory.email, pw);
-        } else if let Some(link) = &ory.recovery_link {
+        } else if let (Some(from), false) = (&ory.passkey_code_from, ory.already_existed) {
             println!(
-                "  ory login:    {}  (passkey link, 15 min: {})",
-                ory.email, link
+                "  ory login:    {}  (no password; the one-time sign-in code comes from {})",
+                ory.email, from
+            );
+        } else if let Some(from) = &ory.passkey_code_from {
+            println!(
+                "  ory login:    {}  (identity already existed; with no credential yet, its \
+                 sign-in code comes from {})",
+                ory.email, from
             );
         } else {
             println!("  ory login:    {}  (identity already existed)", ory.email);
@@ -10784,6 +10887,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, "failed");
+    }
+
+    // The console recorded the offboard and then could not revoke every operator
+    // key: the leg reads failed, and the warning does not call the row live.
+    #[tokio::test]
+    async fn an_offboard_with_open_operator_keys_is_reported_as_recorded() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!([
+            {
+                "id": "p1",
+                "env": "zagros",
+                "handle": "alice",
+                "email": "alice@example.test",
+                "status": "onboarded",
+                "escalated": false,
+                "complete": true,
+                "petitions": "[]"
+            }
+        ])
+        .to_string();
+        mock_list_proposals(&server, &body).await;
+        Mock::given(method("POST"))
+            .and(path("/api/onboard/proposals/p1/offboard"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "error": {"code": "offboard_keys_open", "message": "This person is recorded as offboarded, but their operator keys could not all be revoked."}
+            })))
+            .mount(&server)
+            .await;
+
+        let portal = panoscope_core::portal::PortalClient::new(server.uri(), "k".into());
+        let outcome = revoke_console_proposal(&portal, "alice", "zagros", false)
+            .await
+            .unwrap();
+        assert_eq!(outcome, "failed");
+
+        let e = portal
+            .decide_proposal("p1", "offboard", "")
+            .await
+            .unwrap_err();
+        let note = offboard_failure_note(&e, "p1", "alice", "zagros");
+        assert!(note.contains("is recorded as offboarded"), "{note}");
+        assert!(
+            note.contains("goat admin operator-key list --status all"),
+            "{note}"
+        );
+        assert!(note.contains("each requested or active one"), "{note}");
+        assert!(
+            note.contains("goat admin operator-key revoke <id>"),
+            "{note}"
+        );
+        assert!(!note.contains("still live"), "{note}");
     }
 
     // The mixed case from #578: an archived row that answers 500, followed by a
@@ -13056,24 +13210,93 @@ collab: { enabled: false }\n",
         }
     }
 
-    // ADR 1205 D6, ADR 1286: an identity that already exists and records an
-    // owner site gets no recovery link from the CLI, which cannot tell which
-    // site it is talking to; the owner's id console mints it. None recorded
-    // (a single-site goatnet) mints as before.
+    // ADR 1319 decision 11: the CLI mints no recovery code. A person who asked
+    // for a passkey is pointed at the id console; at the owner site's console
+    // when the identity records one (ADR 1205 D6, ADR 1286).
+    // A passkey without a password is refused before anything is created: the
+    // CLI mints no code, so the person would have no first sign-in.
     #[test]
-    fn existing_identity_with_an_owner_site_gets_no_link_from_the_cli() {
+    fn a_passkey_without_a_password_is_refused() {
+        let surface = |enabled, password, passkey| MfSurface {
+            enabled,
+            credentials: MfOryCredentials { password, passkey },
+            ..Default::default()
+        };
+        // Refused where the goatnet does not sign in with passkeys alone, and
+        // where the context does not say.
+        let only_passkey = surface(true, Some(false), Some(true));
+        for passwordless in [Some(false), None] {
+            let e = passkey_needs_password(&only_passkey, passwordless).unwrap_err();
+            assert_eq!(e.code(), "E_PASSKEY_NEEDS_PASSWORD");
+        }
+        let unknown = format!(
+            "{:?}",
+            passkey_needs_password(&only_passkey, None).unwrap_err()
+        );
+        assert!(unknown.contains("goat context refresh"), "{unknown}");
+        // Allowed on a passwordless goatnet.
+        assert!(passkey_needs_password(&only_passkey, Some(true)).is_ok());
+        for ok in [
+            surface(true, Some(true), Some(true)),
+            surface(true, None, Some(true)),
+            surface(true, Some(true), None),
+            surface(true, Some(false), Some(false)),
+            surface(false, Some(false), Some(true)),
+        ] {
+            for passwordless in [Some(true), Some(false), None] {
+                assert!(passkey_needs_password(&ok, passwordless).is_ok(), "{ok:?}");
+            }
+        }
+    }
+
+    // A new identity created with no password on a passwordless goatnet: the
+    // bundle says the one-time sign-in code comes from the id console and
+    // carries none.
+    #[test]
+    fn a_new_passkey_only_identity_gets_its_code_from_the_id_console() {
+        let o = OryProvision {
+            auth_url: "https://auth.zagros.example".into(),
+            email: "person@example.org".into(),
+            password: None,
+            passkey_requested: true,
+            passkey_code_from: Some(passkey_code_source(None)),
+            already_existed: false,
+            identity_id: Some("i-1".into()),
+        };
+        let md = render_ory_section(Some(&o));
+        assert!(
+            md.contains("| First sign-in | a one-time sign-in code from the id console"),
+            "{md}"
+        );
+        assert!(md.contains("Sign in once with the one-time code."), "{md}");
+        assert!(
+            md.contains("register a passkey on the settings page"),
+            "{md}"
+        );
+        assert!(!md.contains("already provisioned"), "{md}");
+        assert!(!md.contains("earlier run stopped"), "{md}");
+    }
+
+    #[test]
+    fn a_passkey_code_comes_from_the_id_console_never_from_the_cli() {
         let owned = serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "zagros_a"}});
-        let why = existing_identity_mint_refusal(&owned).expect("refused");
-        assert!(why.contains("zagros_a"), "{why}");
-        assert!(why.contains("id console"), "{why}");
+        let from = passkey_code_source(Some(&owned));
+        assert!(from.contains("site zagros_a"), "{from}");
+        assert!(from.contains("id console"), "{from}");
         for none in [
             serde_json::json!({"id": "i-1"}),
             serde_json::json!({"id": "i-1", "metadata_admin": null}),
             serde_json::json!({"id": "i-1", "metadata_admin": {}}),
             serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "  "}}),
         ] {
-            assert_eq!(existing_identity_mint_refusal(&none), None, "{none}");
+            let from = passkey_code_source(Some(&none));
+            assert!(from.contains("id console"), "{none}: {from}");
+            assert!(!from.contains("site "), "{none}: {from}");
         }
+        assert_eq!(
+            passkey_code_source(None),
+            passkey_code_source(Some(&serde_json::json!({})))
+        );
     }
 
     #[test]
@@ -13351,6 +13574,57 @@ ory_ssh_user = "operator"
                 "{extra:?}"
             );
         }
+    }
+
+    #[test]
+    fn passwordless_is_read_only_from_a_value_the_goatnet_states() {
+        // Allowing a passkey without a password by omission is the mistake to
+        // avoid: absent or unparseable is None, which refuses like false.
+        for (extra, want) in [
+            ("", None),
+            ("ory_kratos_passwordless = \"perhaps\"\n", None),
+            ("ory_kratos_passwordless = \"false\"\n", Some(false)),
+            ("ory_kratos_passwordless = \"true\"\n", Some(true)),
+        ] {
+            let (_td, p) = profile_with(&format!("goatnet = \"zagros\"\n{extra}"));
+            assert_eq!(
+                p.goatnet_endpoints().ory_kratos_passwordless,
+                want,
+                "{extra:?}"
+            );
+        }
+    }
+
+    // A goatnet that read true and then stopped setting the variable: goat-get
+    // now writes "false" (tests/test_goatnet_passwordless_fact.py), the refresh
+    // replaces the key, and a passkey alone is refused again.
+    #[test]
+    fn a_refresh_to_false_takes_back_a_passkey_alone() {
+        use crate::cmd::context::{merge_goatnet_facts, parse_goatnet_toml};
+        let was = "goatnet = \"zagros\"\nory_kratos_passwordless = \"true\"\n";
+        let only_passkey = MfSurface {
+            enabled: true,
+            credentials: MfOryCredentials {
+                password: Some(false),
+                passkey: Some(true),
+            },
+            ..Default::default()
+        };
+        let (_td, p) = profile_with(was);
+        let before = p.goatnet_endpoints().ory_kratos_passwordless;
+        assert!(passkey_needs_password(&only_passkey, before).is_ok());
+
+        let toml = "schema = \"goat/goatnet/v1\"\ngoatnet = \"zagros\"\nory_kratos_passwordless = \"false\"\n";
+        let (now, changed) = merge_goatnet_facts(was, &parse_goatnet_toml(toml).unwrap()).unwrap();
+        assert!(
+            changed.contains(&"ory_kratos_passwordless".to_string()),
+            "{changed:?}"
+        );
+        let (_td2, p2) = profile_with(&now);
+        let after = p2.goatnet_endpoints().ory_kratos_passwordless;
+        assert_eq!(after, Some(false));
+        let e = passkey_needs_password(&only_passkey, after).unwrap_err();
+        assert_eq!(e.code(), "E_PASSKEY_NEEDS_PASSWORD");
     }
 
     #[test]
@@ -13915,7 +14189,8 @@ ory_ssh_user = "operator"
             auth_url: "https://auth.zagros.example".into(),
             email: "person-55@example.org".into(),
             password: Some("secretpw".into()),
-            recovery_link: None,
+            passkey_requested: false,
+            passkey_code_from: None,
             already_existed: false,
             identity_id: None,
         };
@@ -13926,23 +14201,50 @@ ory_ssh_user = "operator"
         assert!(md.contains("secretpw"));
         assert!(md.contains("Change the temporary password"));
 
-        let link = OryProvision {
-            password: None,
-            recovery_link: Some("https://auth.zagros.example/recovery?token=abc".into()),
+        // A passkey on a new identity comes with its password: sign in, then
+        // register the passkey. No code and no link.
+        let passkey = OryProvision {
+            auth_url: "https://auth.zagros.example".into(),
+            email: "person-55@example.org".into(),
+            password: Some("secretpw".into()),
+            passkey_requested: true,
+            passkey_code_from: None,
             already_existed: false,
             identity_id: None,
-            ..pw
         };
-        let md = render_ory_section(Some(&link));
-        assert!(md.contains("Passkey-enrolment link"));
-        assert!(md.contains("token=abc"));
-        assert!(md.contains("within 15 minutes"));
+        let md = render_ory_section(Some(&passkey));
+        assert!(md.contains("secretpw"), "{md}");
+        assert!(
+            md.contains("register a passkey on the settings page"),
+            "{md}"
+        );
+        assert!(!md.contains("recovery"), "{md}");
+
+        // An identity left behind by an earlier run that stopped after creating
+        // it: the re-run finishes and names the console its code comes from.
+        let left = OryProvision {
+            auth_url: "https://auth.zagros.example".into(),
+            email: "person-55@example.org".into(),
+            password: None,
+            passkey_requested: true,
+            passkey_code_from: Some(passkey_code_source(None)),
+            already_existed: true,
+            identity_id: None,
+        };
+        let md = render_ory_section(Some(&left));
+        assert!(md.contains("already existed"), "{md}");
+        assert!(
+            md.contains("one-time sign-in code comes from the id console"),
+            "{md}"
+        );
+        assert!(md.contains("this bundle carries no code"), "{md}");
 
         let existed = OryProvision {
             auth_url: "https://auth.zagros.example".into(),
             email: "person-55@example.org".into(),
             password: None,
-            recovery_link: None,
+            passkey_requested: false,
+            passkey_code_from: None,
             already_existed: true,
             identity_id: None,
         };
@@ -13957,7 +14259,8 @@ ory_ssh_user = "operator"
             auth_url: "https://auth.zagros.netbird.zagros.example".into(),
             email: "person-43@example.org".into(),
             password: Some("temp-pw-xyz".into()),
-            recovery_link: None,
+            passkey_requested: false,
+            passkey_code_from: None,
             already_existed: false,
             identity_id: None,
         };
@@ -13996,7 +14299,8 @@ ory_ssh_user = "operator"
             auth_url: "https://auth.zagros.netbird.zagros.example".into(),
             email: "person-25@example.org".into(),
             password: Some("pw-browse".into()),
-            recovery_link: None,
+            passkey_requested: false,
+            passkey_code_from: None,
             already_existed: false,
             identity_id: None,
         };
@@ -14673,8 +14977,12 @@ async fn run_operator_key(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "id": row.id, "handle": row.handle, "status": row.status,
+                        "warning": row.warning,
                     }))?
                 );
+            } else if !row.warning.is_empty() {
+                println!("revoked {}", row.handle);
+                eprintln!("  warning: {}", row.warning);
             } else {
                 println!(
                     "revoked {} — the key file is gone; the portal stops accepting it on its \

@@ -2,9 +2,38 @@
 // + preemptive grants). Vanilla ES module; talks to the /api/access/* surface
 // behind the portal API key (app.js handles the bearer).
 
-import { api, escapeHTML, hydrateAuth } from "/app.js";
+import { api, clearPortalFieldErrors, escapeHTML, hydrateAuth, showPortalFormError, showRequestError } from "/app.js";
 
 const $ = (id) => document.getElementById(id);
+const requestFields = new Map([
+  ["grantee_kind", "rq-kind"], ["grantee_id", "rq-grantee"], ["justification", "rq-justification"],
+]);
+const grantFields = new Map([
+  ["producer", "p-producer"], ["grantee_kind", "p-kind"], ["grantee_id", "p-grantee"],
+  ["justification", "p-justification"], ["effective_to", "p-expiry"],
+]);
+
+// The values each form last sent, by field.
+const lastSent = new WeakMap();
+
+// Notes what form sends now. latest() is false once the form was sent again or
+// removed; changed() names the fields edited since.
+function startSubmission(form, fields) {
+  const sent = new Map([...fields].map(([field, id]) => [field, $(id).value]));
+  lastSent.set(form, sent);
+  return {
+    latest: () => form.isConnected && lastSent.get(form) === sent,
+    changed: () => new Set([...fields].filter(([field, id]) => $(id)?.value !== sent.get(field)).map(([field]) => field)),
+  };
+}
+
+// Shows a failed read in place of the list, with a button that reads it again.
+function showListError(el, error, reload, label) {
+  const notice = document.createElement("p");
+  notice.className = "warn";
+  el.replaceChildren(notice);
+  showRequestError(error, notice, reload, label);
+}
 
 // A short honest badge for a producer's effective access lane: a restricted
 // lane (org|controlled) draws the warn pill so the catalog reads at a glance.
@@ -60,10 +89,14 @@ function showRequestForm(producer) {
       <label>Grantee <input id="rq-grantee" type="text" placeholder="org id or your identity UUID" list="directory-list" required></label>
       <label>Justification <input id="rq-justification" type="text" placeholder="why you need it"></label>
       <button type="submit">Submit request</button>
-      <span id="rq-msg" class="hint"></span>
+      <span id="rq-msg" class="hint portal-error-lines" role="alert"></span>
     </form>`;
-  $("rq").addEventListener("submit", async (ev) => {
+  const form = $("rq");
+  form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    clearPortalFieldErrors(form);
+    $("rq-msg").textContent = "";
+    const submission = startSubmission(form, requestFields);
     try {
       await api("/api/access/requests", {
         method: "POST",
@@ -74,11 +107,13 @@ function showRequestForm(producer) {
           justification: $("rq-justification").value.trim(),
         }),
       });
+      loadInbox();
+      if (!submission.latest()) return;
       $("request-status").textContent = "Requested — the producer's custodian will decide.";
       el.innerHTML = "";
-      loadInbox();
     } catch (e) {
-      $("rq-msg").textContent = e.message;
+      if (!submission.latest()) return;
+      showPortalFormError(form, $("rq-msg"), e, requestFields, undefined, undefined, submission.changed());
     }
   });
 }
@@ -89,7 +124,7 @@ async function loadInbox() {
   try {
     rows = (await api("/api/access/requests?status=pending")).requests || [];
   } catch (e) {
-    el.innerHTML = `<p class="warn">${escapeHTML(e.message)}</p>`;
+    showListError(el, e, loadInbox, "Refresh inbox");
     return;
   }
   if (!rows.length) {
@@ -115,12 +150,19 @@ async function loadInbox() {
 }
 
 async function decide(id, action) {
+  const notice = $("inbox-error");
+  notice.classList.add("hidden");
+  notice.replaceChildren();
   try {
-    await api(`/api/access/requests/${id}/${action}`, { method: "POST", body: "{}" });
+    await api(`/api/access/requests/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" });
     loadInbox();
     loadGrants();
   } catch (e) {
-    alert(e.message);
+    showRequestError(e, notice, async () => {
+      notice.classList.add("hidden");
+      notice.replaceChildren();
+      await loadInbox();
+    }, "Refresh inbox");
   }
 }
 
@@ -130,7 +172,7 @@ async function loadGrants() {
   try {
     rows = (await api("/api/access/grants")).grants || [];
   } catch (e) {
-    el.innerHTML = `<p class="warn">${escapeHTML(e.message)}</p>`;
+    showListError(el, e, loadGrants, "Refresh grants");
     return;
   }
   if (!rows.length) {
@@ -164,11 +206,13 @@ async function loadGrants() {
         await api(`/api/access/grants/${encodeURIComponent(id)}/revoke`, { method: "POST", body: "{}" });
         await loadGrants();
       } catch (e) {
+        if (e.status >= 500) {
+          e.message = "The portal could not confirm the revocation. Refresh the grants and check its status.";
+        }
         const error = document.createElement("span");
         error.className = "warn revoke-error";
-        error.setAttribute("role", "alert");
-        error.textContent = e.message;
         b.after(error);
+        showRequestError(e, error, loadGrants, "Refresh grants");
       } finally {
         b.disabled = false;
       }
@@ -192,6 +236,9 @@ function wirePreempt() {
   const form = $("preempt-form");
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    clearPortalFieldErrors(form);
+    $("preempt-msg").textContent = "";
+    $("preempt-msg").classList.remove("error");
     const body = {
       producer: $("p-producer").value.trim(),
       grantee_kind: $("p-kind").value,
@@ -200,13 +247,18 @@ function wirePreempt() {
     };
     const exp = $("p-expiry").value;
     if (exp) body.effective_to = Math.floor(new Date(exp).getTime() / 1000);
+    const submission = startSubmission(form, grantFields);
     try {
       await api("/api/access/grants", { method: "POST", body: JSON.stringify(body) });
+      loadGrants();
+      if (!submission.latest()) return;
+      clearPortalFieldErrors(form);
       $("preempt-msg").textContent = "Granted.";
       form.reset();
-      loadGrants();
     } catch (e) {
-      $("preempt-msg").textContent = e.message;
+      if (!submission.latest()) return;
+      const fallback = e.code === "unknown_org" ? "Choose a registered organization from the access directory." : undefined;
+      showPortalFormError(form, $("preempt-msg"), e, grantFields, fallback, undefined, submission.changed());
     }
   });
 }

@@ -47,6 +47,9 @@ are not a first factor", and the "Passwords off" tasks):
   identity in that site's `kratos` database with no passwordless WebAuthn credential, or cannot read the
   database. It reads named columns (the `is_passwordless` field of each `webauthn` credential, by JSON
   path) and prints Kratos identity ids only, never an email, since the refusal lands in play output.
+- on that run, while no active identity in that database holds a passwordless WebAuthn credential (a
+  site with no active identity at all, say): nobody could sign in, and only the id console mints the
+  recovery code that would let someone in. `ory-passkey-gaps.sh` exits 3 for it.
 
 The check runs once per site, on the run where the overlay says off and the `kratos.yaml` the site runs
 still accepts passwords; later runs do not check, so a person still waiting on a first recovery code after
@@ -103,10 +106,12 @@ sets rules for minting one:
 | Part | State |
 |---|---|
 | `ory_kratos_passwordless`, `ory_kratos_password_enabled`, `ory_self_service_recovery`; the configuration, recovery flow and identity schema they render | built |
-| The refusals before passwords go off, including `files/ory-passkey-gaps.sh` against each site's own `kratos` database | built; the probe of §3 runs it against Kratos's own schema |
+| The refusals before passwords go off, including `files/ory-passkey-gaps.sh` against each site's own `kratos` database | built; the probe of §3 runs it against Kratos's own schema, before its exit 3 (no active identity holds a passwordless passkey) was added |
 | `ops/ci/check-kratos-config-renders.sh` renders every goatnet a second time with passkeys only and passwords off, and Kratos must accept it | built |
 | `tests/test_kratos_passwordless_render.py`: the defaults render today's sign-in and schema; each variable renders its keys | built |
 | `tests/passwordless-probe/`: the probe of §3 | built |
+| `ory_kratos_passwordless` in each goatnet's `goatnet.toml` (roles/goat-get); `goat admin onboard` allows a passkey without a password only where it is `true`, and refuses where it is false or absent (`E_PASSKEY_NEEDS_PASSWORD`) | built |
+| The same key in onboard-runner's goat profile (its role's env file and `docker-entrypoint.sh`), so the runner's stage 3 allows a passkey alone on a passwordless goatnet; until then the runner refuses it as when the key is absent | designed, not built |
 | The record of every recovery code minted, insert-only and replicated (`recovery_code_mints`, `ops/goat-id-console/internal/onboardstore/recovery_mints.go`), written by every mint in goat-id-console | built |
 | The other recovery-code rules of §4 in goat-id-console: notices, second approval, the settings `after.webauthn` hook and the session sweeper ([`recovery-code-approval.md`](recovery-code-approval.md)) | designed, not built |
 | Deleting stored password hashes after step 2: SQL in each owner site's `kratos` database (ADR 1205 D6) deleting the `identity_credentials` rows of the `password` type, and their identifiers, for the identities it owns, carried to every site by replication since `public.identity_credentials` replicates (`ory-narrow-repset` defaults); done when the hub reads zero `password` rows. The Kratos admin API cannot delete a password credential. The `ory` role runs it once `ory_kratos_password_enabled` is false, after Kratos runs with the password method off (`tasks/password-purge.yml`): `files/kratos-password-purge.sh` at every site, reading ownership with `goat_identity_owner` and `goat_is_this_node` (one site owns every identity where they or a Spock node are absent), and deleting nothing while any identity it would purge is active and holds no passwordless WebAuthn credential (checked in the same transaction, for exactly those identities, so a site the passwords-off check did not run at is still covered), and at the hub `files/kratos-password-rows.sh`, the done check, which lists each row left with its owner site | built; measured on one database (`tests/password_purge_probe.py`, the pinned image's schema: one site deletes every password row and its identifiers and leaves WebAuthn and TOTP; an active identity it would purge with a password only makes it refuse and delete nothing, until that identity holds a passwordless passkey; with two owners, zagros_a deletes only its identities' rows, the done check names zagros_b's row and owner, and after zagros_b runs it reads zero). The delete's replication to other sites is not measured |

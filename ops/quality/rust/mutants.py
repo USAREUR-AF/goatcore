@@ -8,9 +8,13 @@
   mutants.py scopes                            the scope names and their files
   mutants.py check (--scope NAME | --diff) OUT...
                                                sum the outcomes of OUT (one or more shard
-                                               outputs) and fail when the score is under the floor
+                                               outputs) and fail when the score is under the floor;
+                                               a scope with an unfinished or missing shard is
+                                               NOT SCORED and fails too
   mutants.py record --scope NAME OUT...        write a scope's measured numbers into
-                                               baseline.json; refuses a lower score
+                                               baseline.json; refuses a lower score, and a scope
+                                               with an unfinished or missing shard or no mutant
+                                               caught or missed
   mutants.py ratchet [--base REF]              compare this tree's baseline.json with the one at
                                                merge-base(REF, HEAD) (default origin/main): fail
                                                when a scope score or diff_floor is lower, a scope
@@ -61,6 +65,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CRATES = ROOT / "crates"
 BASELINE = ROOT / "ops/quality/rust/baseline.json"
+FINISHED = "finished.json"
 
 
 def load() -> dict:
@@ -172,10 +177,36 @@ def cmd_diff(a) -> int:
 
 
 def cmd_scope(a) -> int:
+    """Run the scope, then say in OUT/finished.json which shard ran to its end.
+    A run stopped on the way leaves outcomes of the mutants it got to, which
+    read as a whole shard's without that file."""
     scopes = load()["mutants"]["scopes"]
     if a.name not in scopes:
         print(f"no scope {a.name}; scopes: {', '.join(scopes)}", file=sys.stderr)
         return 2
+    finished = Path(a.out) / FINISHED
+    finished.unlink(missing_ok=True)
+    rc = run_scope(a, scopes)
+    if rc == 0:
+        finished.write_text(json.dumps({"scope": a.name, "shard": os.environ.get("MUTANTS_SHARD") or "0/1"}) + "\n")
+    return rc
+
+
+def unfinished(scope: str, outs: list[str]) -> str | None:
+    """Why OUTS are not the whole scope, or None when every shard finished."""
+    got = [json.loads(p.read_text()) for o in outs for p in sorted(Path(o).rglob(FINISHED))]
+    shards = {d["shard"] for d in got if d["scope"] == scope}
+    counts = {int(s.split("/")[1]) for s in shards}
+    if not shards:
+        return "no shard finished"
+    if len(counts) > 1:
+        return f"shards of different splits: {', '.join(sorted(shards))}"
+    n = counts.pop()
+    left = [f"{k}/{n}" for k in range(n) if f"{k}/{n}" not in shards]
+    return f"unfinished shards: {', '.join(left)}" if left else None
+
+
+def run_scope(a, scopes: dict) -> int:
     extra = []
     for f in scopes[a.name]["files"]:
         extra += ["-f", f]
@@ -265,10 +296,17 @@ def cmd_check(a) -> int:
     if a.diff and floor is None:
         print("FAIL: baseline.json has no mutants.diff_floor; `mutants.py record` sets it from the scope scores")
         return 1
+    what = "the diff" if a.diff else a.scope
+    why = None if a.diff else unfinished(a.scope, a.out)
+    if why is None and not a.diff and floor is not None and t["score"] is None:
+        why = "no mutant was caught or missed"
+    if why:
+        print(f"NOT SCORED: {what}: {why}")
+        return 1
     if t["score"] is None or floor is None:
         return 0
     if t["score"] + 1e-9 < floor:
-        print(f"FAIL: score {t['score']:.2%} is under the floor {floor:.2%}: add the assertion that kills"
+        print(f"FAIL: {what}: score {t['score']:.2%} is under the floor {floor:.2%}: add the assertion that kills"
               " each missed mutant above")
         return 1
     return 0
@@ -288,7 +326,11 @@ def cmd_record(a) -> int:
     show(t)
     b = load()
     s = b["mutants"]["scopes"][a.scope]
-    if s.get("score") is not None and t["score"] is not None and t["score"] + 1e-9 < s["score"]:
+    why = unfinished(a.scope, a.out) or ("no mutant was caught or missed" if t["score"] is None else None)
+    if why:
+        print(f"refused: {a.scope} is not scored: {why}")
+        return 1
+    if s.get("score") is not None and t["score"] + 1e-9 < s["score"]:
         print(f"refused: {t['score']:.2%} is lower than the recorded {s['score']:.2%}")
         return 1
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

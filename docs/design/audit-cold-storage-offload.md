@@ -31,6 +31,32 @@ external to goatnet's hot/warm flow.
 > for any goatnet, the check that settles it is
 > `mc ilm rule list <alias>/audit-integrity`, not the play recap.
 
+## Audit bucket capacity warnings
+
+Built. Both Prometheus stacks match MinIO bucket usage and positive quota by
+bucket, job and instance. The audit-integrity warning fires after 30 minutes at
+or above 75%. The critical alert requires more than 95% for 15 minutes. A drop
+below 75% clears the warning. Grafana shows current usage without the hold time.
+
+On a management pair, Prometheus scrapes the bucket endpoint by default, as
+the MinIO role deploys by default. Setting `minio_enabled: false` disables the
+scrape. With storage TLS enabled, the scraper verifies the storage service name
+against the configured CA.
+
+Built: a deploy restarts Prometheus when its container started before the
+newest staged configuration or rule file was written, so a rerun after a run
+interrupted between the copy and the restart still loads the rules. A site with
+`prometheus_enabled: false` restarts no Prometheus. On a legacy management host,
+the site-bootstrap smoke test judges the minio-bucket target only once MinIO's
+compose file is in `minio_compose_dir`, or always when storage TLS is on;
+`minio-bootstrap.yml` deploys MinIO as a separate play.
+
+A missing or zero quota produces no ratio. Before relying on the warning, verify
+the minio-bucket target, both byte gauges, a positive quota and loaded rules on
+each covered store. Check the warning receiver with the administrator and
+security officer and record delivery and recovery. Confirm protected copies
+before eviction. Other partitions keep their own thresholds and retention rules.
+
 ## Quota pressure + FIFO-eviction (middle tier)
 
 The middle tier is **GOVERNANCE-mode Object Lock**, not COMPLIANCE.

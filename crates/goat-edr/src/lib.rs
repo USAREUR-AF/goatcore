@@ -10,6 +10,8 @@ pub mod auditd;
 pub mod clock;
 pub mod config;
 pub mod event;
+pub mod exercise;
+pub mod exercise_plan;
 pub mod falco;
 pub mod goat_sensor;
 pub mod metrics;

@@ -26,7 +26,9 @@ decides on its own which gates a change needs: it reads the workflows.
 Writes into OUT: plan.tsv (one line per gate step: id, gate, job, status,
 slow, why) and NNN.sh per runnable step; prints nothing else unless asked.
 
-Usage: local-gates-plan.py --out DIR [--base REF] [--queue] [--files FILE]
+Usage: local-gates-plan.py --out DIR [--base REF] [--queue] [--only GATE] [--files FILE]
+  --only GATE   plan the gates GATE names alone; exit 3 and say why when the
+                change selects none of them
   --files FILE  take the change's file list from FILE instead of git (tests)
 """
 from __future__ import annotations
@@ -586,6 +588,9 @@ LOCAL = {
     "workflow-lint.yml/actionlint": local_actionlint,
     "workflow-lint.yml/actions-lock": local_actions_lock,
 }
+# The gate names the local forms above and always() give, which no workflow holds.
+LOCAL_GATES = ("rust-fmt", "rust-clippy", "rust-test", "rust-i18n-floor", "python-tests", "bats-bash32", "go",
+               "identity-spillage", "actionlint", "live-secret")
 
 # --- jobs --------------------------------------------------------------------
 
@@ -611,6 +616,48 @@ def job_order(jobs: dict) -> list[str]:
 def is_decider(name: str, jobs: dict) -> bool:
     return any(f"needs.{name}.outputs" in yaml.safe_dump(j.get("if", "")) + yaml.safe_dump(j.get("env", {}))
                + yaml.safe_dump(j.get("steps", []) or []) for j in jobs.values())
+
+
+def is_result(job: dict) -> bool:
+    """A result job reports the others, which are planned themselves."""
+    return bool(re.search(r"needs\.\*\.result|toJSON\(needs\)", yaml.safe_dump(job.get("steps") or [])))
+
+
+def gate_names(fn: str, wf: dict) -> list[str]:
+    """The gates this workflow can give a pull request or a queue entry, whatever the change."""
+    if not {"pull_request", "pull_request_target", "merge_group"} & set(triggers(wf)):
+        return []
+    jobs = wf.get("jobs") or {}
+    out = []
+    for name, job in jobs.items():
+        if is_decider(name, jobs):
+            # A deciding job is run to plan the others; one that cannot run here is listed as ci-only.
+            gate = not is_result(job) and ci_only_job(job) is not None
+        else:
+            gate = f"{fn}/{name}" in LOCAL or not is_result(job)
+        if gate:
+            out.append(f"{fn}/{name}")
+    return out
+
+
+def ci_only_job(job: dict) -> tuple[str, str] | None:
+    """(step name, reason) for a job that as a whole runs in CI alone, else None."""
+    if "uses" in job:
+        return f"reusable workflow {job['uses']}", "a reusable workflow; see its own file"
+    if job.get("container") or job.get("services"):
+        return "(whole job)", "runs in a service or job container"
+    for st in job.get("steps") or []:
+        if re.match(WORK_ACTIONS, str(st.get("uses", ""))):
+            return "(whole job)", f"its work is the action {st['uses'].split('@')[0]}"
+    runs_on = str(job.get("runs-on", ""))
+    if re.search(r"windows|macos", runs_on) and "ubuntu" not in runs_on:
+        return "(whole job)", f"runs on {runs_on}"
+    return None
+
+
+def names_gate(only: str, *names: str) -> bool:
+    """Whether --only ONLY names a gate: its name or job is ONLY, or ONLY followed by "/" or " ("."""
+    return any(n == only or n.startswith((only + "/", only + " (")) for n in names)
 
 
 def matrices(job: dict) -> list[dict | None]:
@@ -736,7 +783,8 @@ exec "$real" "$@"
 """
 
 
-def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[Step]:
+def plan(event: str, base_ref: str, files_from: str | None, out: str) -> tuple[list[Step], list[str]]:
+    """The steps of every gate the change selects, and the name of every gate there is."""
     if files_from:
         with open(files_from, encoding="utf-8") as fh:
             files = [l.strip() for l in fh if l.strip()]
@@ -763,11 +811,13 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
         fh.write("".join(f + "\n" for f in files))
 
     steps: list[Step] = []
+    known = list(LOCAL_GATES)
     for fn in sorted(os.listdir(WORKFLOWS)):
         if not fn.endswith((".yml", ".yaml")) or fn.startswith("_"):
             continue
         with open(os.path.join(WORKFLOWS, fn), encoding="utf-8") as fh:
             wf = yaml.safe_load(fh)
+        known += gate_names(fn, wf)
         starts, why, wf_event = workflow_starts(wf, event, files)
         if not starts:
             continue
@@ -793,21 +843,11 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
                         steps.append(Step(gate, key, gwhy, "run", slow, jwhy, cmd, wd))
                     steps[-1].sel = jwhy
                 continue
-            if re.search(r"needs\.\*\.result|toJSON\(needs\)", yaml.safe_dump(job.get("steps") or [])):
-                continue  # a result job: it reports the others, which are planned here
-            if "uses" in job:
-                steps.append(Step(key, key, f"reusable workflow {job['uses']}", "ci-only", False, "a reusable workflow; see its own file"))
+            if is_result(job):
                 continue
-            runs_on = str(job.get("runs-on", ""))
-            if job.get("container") or job.get("services"):
-                steps.append(Step(key, key, "(whole job)", "ci-only", False, "runs in a service or job container"))
-                continue
-            work_action = next((st["uses"] for st in job.get("steps") or [] if re.match(WORK_ACTIONS, str(st.get("uses", "")))), None)
-            if work_action:
-                steps.append(Step(key, key, "(whole job)", "ci-only", False, f"its work is the action {work_action.split('@')[0]}"))
-                continue
-            if re.search(r"windows|macos", runs_on) and "ubuntu" not in runs_on:
-                steps.append(Step(key, key, "(whole job)", "ci-only", False, f"runs on {runs_on}"))
+            whole = ci_only_job(job)
+            if whole:
+                steps.append(Step(key, key, whole[0], "ci-only", False, whole[1]))
                 continue
             jdir = (((job.get("defaults") or {}).get("run") or {}).get("working-directory")
                     or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory") or ".")
@@ -863,7 +903,7 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
             for st in steps[first:]:
                 st.sel = jwhy
     steps.extend(always(files))
-    return steps
+    return steps, known
 
 
 def always(files):
@@ -901,12 +941,22 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--queue", action="store_true")
+    ap.add_argument("--only", default="")
     ap.add_argument("--files")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     os.environ.setdefault("RUNNER_TEMP", os.path.join(a.out, "tmp"))
     os.makedirs(os.environ["RUNNER_TEMP"], exist_ok=True)
-    steps = plan("merge_group" if a.queue else "pull_request", a.base, a.files, a.out)
+    steps, known = plan("merge_group" if a.queue else "pull_request", a.base, a.files, a.out)
+    if a.only:
+        # Before write() marks duplicates: a step shared with a gate left out still runs.
+        steps = [s for s in steps if names_gate(a.only, s.gate, s.job)]
+        if not steps:
+            why = ("a known gate, but this change does not select it (--list shows what it selects)"
+                   if any(names_gate(a.only, k) for k in known) else
+                   "no gate is named that. A gate name is an unindented line of --list; a step name is not one")
+            print(f"local-gates: --only {a.only}: {why}. Nothing ran.", file=sys.stderr)
+            return 3
     write(steps, a.out)
     with open(os.path.join(a.out, "bash"), "w", encoding="utf-8") as fh:
         fh.write(find_bash() + "\n")

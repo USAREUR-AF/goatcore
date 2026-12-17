@@ -434,6 +434,9 @@ export R2_ACCESS_KEY_ID=""  # SECRET
 # ops/ansible/group_vars/all.yml
 export R2_SECRET_ACCESS_KEY=""  # SECRET
 
+# ops/goat-id-console/internal/config/config.go
+export RECOVERY_HOOK_TOKEN=""  # SECRET
+
 # ops/compose/mgmt-host/docker-compose.relay-health.yml, ops/compose/relay-health-standalone/docker-compose.public.yml …
 export RELAY_METRICS_BEARER_TOKEN=""  # SECRET
 
@@ -723,7 +726,7 @@ export BASE=""
 # ops/ansible/roles/topic-decode-health-guard/files/topic-decode-health-guard.sh
 export BASELINE_FILE=""
 
-# ops/quality/rust/crap.py, ops/quality/rust/mutants.py
+# ops/quality/rust/mutants.py
 export BASE_REF=""
 
 # ops/ci/check-federated-trust-retirement.sh
@@ -756,7 +759,7 @@ export BURST_DURATION=""
 # ops/scripts/secrets-session, ops/secrets/posture.py
 export BW_SESSION=""
 
-# ops/ci/check-compose-memory-is-variable.sh
+# ops/ci/check-compose-memory-is-variable.sh, ops/ci/check-compose-security-profile.sh
 export B_MEMORY=""
 
 # ops/goatbuilder/c3-measure.sh
@@ -873,7 +876,7 @@ export CF_API_BASE=""
 # ops/rpi-base-image/04-enroll-yubikey.sh
 export CHALLENGE=""
 
-# ops/ci/check-compose-memory-is-variable.sh
+# ops/ci/check-compose-memory-is-variable.sh, ops/ci/check-compose-security-profile.sh
 export CHECK_ROOT=""
 
 # ops/scripts/render-doc-pdf.sh, ops/scripts/render-netbird-groups-reference.sh
@@ -1868,6 +1871,9 @@ export GOAT_AZURE_DNS01_CONFIG=""
 
 # ops/ci/check-cli-ui-parity.py, ops/scripts/herd-audit-forward.sh
 export GOAT_BIN=""
+
+# ops/bootstrap/first-boot/first-boot.sh
+export GOAT_BOOTSTRAP_OWNER_EMAIL=""
 
 # ops/secrets/posture.py
 export GOAT_BUILDER_CONFIG=""
@@ -3510,7 +3516,7 @@ export RP_IMAGE=""
 # ops/scripts/rosenpass_revoke_and_reinvite.py
 export RP_LEDGER=""
 
-# ops/e2e/system.sh
+# .github/actions/free-runner-disk/action.yml, ops/e2e/system.sh
 export RUNNER_ENVIRONMENT=""
 
 # ops/e2e/vm/run.sh, ops/e2e/vm/types/scapegoat.sh …

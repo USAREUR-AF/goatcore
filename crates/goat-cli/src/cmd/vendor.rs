@@ -1,4 +1,4 @@
-use crate::errors::GoatError;
+use crate::errors::{GoatError, PortalRefusal};
 use clap::Subcommand;
 use panoscope_core::portal::PortalError;
 
@@ -35,7 +35,7 @@ async fn ls(
     search: Option<&str>,
     json: bool,
 ) -> anyhow::Result<()> {
-    let mut vendors = portal.list_vendors().await.map_err(map_portal_err)?;
+    let mut vendors = portal.list_vendors().await.map_err(map_catalog_err)?;
     if let Some(needle) = search {
         let n = needle.to_lowercase();
         vendors.retain(|v| {
@@ -83,7 +83,7 @@ async fn show(
     prefix: &str,
     json: bool,
 ) -> anyhow::Result<()> {
-    let vendors = portal.list_vendors().await.map_err(map_portal_err)?;
+    let vendors = portal.list_vendors().await.map_err(map_catalog_err)?;
     let vendor = match vendors.iter().find(|v| v.prefix == prefix) {
         Some(v) => v.clone(),
         None => anyhow::bail!(
@@ -294,6 +294,82 @@ pub(super) fn server_line(e: &PortalError) -> String {
         .unwrap_or_default()
 }
 
+pub(super) fn is_org_scope_refusal(e: &PortalError) -> bool {
+    e.details()
+        .and_then(|details| details.recovery.as_ref())
+        .is_some_and(|recovery| recovery.action == "use_authorized_org")
+        || e.server_message()
+            .is_some_and(|message| message.contains("scope mismatch"))
+}
+
+pub(super) fn map_org_scope_refusal(error: &PortalError) -> anyhow::Error {
+    let recovery = error
+        .details()
+        .and_then(|details| details.recovery.as_ref())
+        .map(|recovery| recovery.message.as_str())
+        .unwrap_or(
+            "Use a profile authorized for this org, or ask its owner or custodian for help.",
+        );
+    GoatError::SlotScope {
+        hint: format!(
+            "{recovery} Run `goat context ls` to check which context is active.{}",
+            server_line(error)
+        ),
+    }
+    .into()
+}
+
+pub(super) fn map_catalog_err(error: PortalError) -> anyhow::Error {
+    let status = error.http_status().map(|status| status.as_u16());
+    let invalid = matches!(status, Some(400 | 413 | 422));
+    let wrong_org = status == Some(403) && is_org_scope_refusal(&error);
+    PortalRefusal::map(error, !invalid && !wrong_org, |error| {
+        if wrong_org {
+            return map_org_scope_refusal(&error);
+        }
+        if let Some(status) = status.filter(|_| invalid) {
+            let recovery = error
+                .details()
+                .and_then(|details| details.recovery.as_ref())
+                .map(|recovery| recovery.message.as_str());
+            let hint = recovery.unwrap_or_else(|| match error.error_code() {
+                Some("format_mismatch") => {
+                    "Upload a schema that defines the expected name. If the topic format is wrong, update it before retrying."
+                }
+                Some("compile" | "fds_decode" | "xsd_decode") => {
+                    "Fix the reported error, then upload the corrected file."
+                }
+                _ => "Check the request details and try again.",
+            });
+            return GoatError::PortalRefused {
+                status,
+                path: error.path().to_string(),
+                detail: error.server_message().map(str::to_owned),
+                hint: hint.to_owned(),
+            }
+            .into();
+        }
+        if status == Some(409) {
+            if error.error_code() == Some("exists")
+                && error
+                    .details()
+                    .and_then(|details| details.recovery.as_ref())
+                    .is_none()
+            {
+                return anyhow::anyhow!(
+                    "{}\n  help: View the existing version, or choose a new version number for this file.",
+                    error.server_message().unwrap_or("This topic already has a schema at that version.")
+                );
+            }
+            return anyhow::anyhow!(
+                "{}",
+                error.server_message().unwrap_or("This operation conflicts with the current record. Refresh its details and try again.")
+            );
+        }
+        map_portal_err(error)
+    })
+}
+
 /// Map a panoscope_core PortalError to the goat-cli error namespace
 /// so the cargo-style render + stable exit code apply uniformly.
 pub(super) fn map_portal_err(e: PortalError) -> anyhow::Error {
@@ -357,7 +433,7 @@ pub(super) fn map_portal_err(e: PortalError) -> anyhow::Error {
             // An operator key is NOT the fix and must not be suggested: it is
             // whole-goatnet administration, and pointing participants at it is
             // how operator keys spread.
-            403 if e.server_message().is_some_and(|m| m.contains("scope mismatch")) => {
+            403 if is_org_scope_refusal(&e) => {
                 GoatError::SlotScope {
                     hint: format!(
                         "the portal refused this because the slot in the request is not this profile's slot (HTTP {status}). Nothing was changed.\n\
@@ -480,6 +556,7 @@ mod tests {
             message: "a non-operator key may only request an operator key for itself".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -510,6 +587,7 @@ mod tests {
             message: message.into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         }
     }
 
@@ -646,6 +724,7 @@ mod tests {
             message: "this identity's recorded level is iam-admin".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -664,6 +743,7 @@ mod tests {
             message: "this token does not resolve to an onboarded person".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         });
         assert!(unbound.downcast_ref::<GoatError>().is_none());
         let rendered = format!("{unbound:#}");
@@ -676,6 +756,7 @@ mod tests {
             message: "say what admin task needs it".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         });
         assert!(reason.downcast_ref::<GoatError>().is_none());
         let rendered = format!("{reason:#}");
@@ -690,6 +771,7 @@ mod tests {
             message: "that key was already delivered once; revoke it and request a new one".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let msg = format!("{mapped:#}");
@@ -709,6 +791,7 @@ mod tests {
             message: "some future refusal".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped: anyhow::Error = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -737,6 +820,7 @@ mod tests {
             status: reqwest::StatusCode::from_u16(status).unwrap(),
             path: "/api/orgs/acme/topics".into(),
             retry_after: retry_after.map(str::to_string),
+            request_id: None,
         };
         for (e, code, exit) in [
             (answer(404, None), "E_PORTAL_NOT_FOUND", 7),
@@ -852,6 +936,7 @@ mod tests {
             message: "token revoked".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -869,6 +954,7 @@ mod tests {
             message: "custodian mismatch".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         let mapped = map_portal_err(e);
         let g = mapped.downcast_ref::<GoatError>().expect("downcast");
@@ -892,6 +978,7 @@ mod tests {
             message: "custodian mismatch".into(),
             path: String::new(),
             retry_after: None,
+            details: None,
         };
         assert_eq!(server_line(&e), "\n  server: custodian mismatch");
         assert_eq!(

@@ -24,13 +24,26 @@ const (
 // Title, Status, Detail and Instance are the RFC 9457 members; Code is the
 // portal's short machine code, and Error is the legacy envelope.
 type Problem struct {
-	Type     string   `json:"type"`
-	Title    string   `json:"title"`
-	Status   int      `json:"status"`
-	Detail   string   `json:"detail,omitempty"`
-	Instance string   `json:"instance,omitempty"`
-	Code     string   `json:"code"`
-	Error    apiError `json:"error"`
+	Type        string           `json:"type"`
+	Title       string           `json:"title"`
+	Status      int              `json:"status"`
+	Detail      string           `json:"detail,omitempty"`
+	Instance    string           `json:"instance,omitempty"`
+	Code        string           `json:"code"`
+	Error       apiError         `json:"error"`
+	Recovery    *problemRecovery `json:"recovery,omitempty"`
+	FieldErrors []fieldError     `json:"field_errors,omitempty"`
+}
+
+type problemRecovery struct {
+	Action  string `json:"action"`
+	Message string `json:"message"`
+}
+
+type fieldError struct {
+	Field   string `json:"field"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // serverFaultDetail is what a 5xx says on the wire, by code. The message the
@@ -113,6 +126,13 @@ func writeNotOwnerSite(w http.ResponseWriter, err error) bool {
 	}
 	writeError(w, http.StatusConflict, "not_owner_site", err.Error())
 	return true
+}
+
+func writeRecoverableError(w http.ResponseWriter, status int, code, msg string, recovery problemRecovery, fields ...fieldError) {
+	problem := newProblem(w, status, code, msg)
+	problem.Recovery = &recovery
+	problem.FieldErrors = fields
+	writeProblem(w, status, problem)
 }
 
 // writeDecodeError answers a request body readJSON refused: 413 when the body
