@@ -751,14 +751,27 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
     }
 }
 
-/// Start a run on the record: a lift records who lifts and why.
+/// Start a run on the record: a lift records who lifts and why. A throw ends a
+/// lift that did not finish: every goatnet the lift reached, or may have
+/// reached without confirming, is no longer verified thrown, so the throw runs
+/// there again and the record is not `thrown` until it holds there.
 fn begin(rec: &mut Record, lift: bool, reason: &str, ack: &str, at: &str) {
-    if lift && rec.lift.is_none() {
-        rec.lift = Some(Lift {
-            reason: reason.into(),
-            ack: ack.into(),
-            started_at: at.into(),
-        });
+    if lift {
+        if rec.lift.is_none() {
+            rec.lift = Some(Lift {
+                reason: reason.into(),
+                ack: ack.into(),
+                started_at: at.into(),
+            });
+        }
+    } else if rec.lift.take().is_some() {
+        for net in rec.goatnets.values_mut() {
+            if net.lifted_at.is_some() || net.not_lifted.is_some() {
+                net.verified_at = None;
+                net.lifted_at = None;
+                net.not_lifted = None;
+            }
+        }
     }
 }
 
@@ -792,12 +805,13 @@ fn unconfirmed(net: &mut Net, lift: bool, why: String) {
     }
 }
 
-/// The record's state over the goatnets the component runs on.
+/// The record's state over the goatnets the component runs on: `thrown` only
+/// while the switch holds on every one of them, none of them lifted.
 fn record_state(rec: &Record, nets: &[String]) -> &'static str {
     let all = |f: &dyn Fn(&Net) -> bool| nets.iter().all(|g| rec.goatnets.get(g).is_some_and(f));
     if all(&|n| n.lifted_at.is_some()) {
         "lifted"
-    } else if all(&|n| n.verified_at.is_some()) {
+    } else if all(&|n| n.verified_at.is_some() && n.lifted_at.is_none()) {
         "thrown"
     } else {
         "partial"
