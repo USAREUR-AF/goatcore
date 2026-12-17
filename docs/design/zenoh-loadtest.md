@@ -87,7 +87,7 @@ Latency should rise gently with load and stay **bounded** until a lane saturates
 
 **Headline hypothesis:** there is **no low fixed durable ceiling**. Raw routing is ~1M-class; durable throughput is **scalable** — per-lane ~tens of thousands of msgs/s in the current single-lane config, growing ~linearly with added lanes until the **shared NVMe-bytes/s wall**, which on one host is itself ~1M-class for tiny payloads. So with enough lanes the durable path *can* track zenoh, exactly at the cost your model predicts: **no locking, higher latency, more parallelism.** Capacity planning is therefore "(per-lane rate) × (lanes provisioned), capped by NVMe bytes/s" — a slope, not a single number. The first run measures the per-lane unit and the latency-vs-load curve; a follow-on 1-lane-vs-2-lane scaling check confirms the slope is linear (scalable) or names the shared resource if it sub-linearizes early.
 
-The earlier framing of these as a fixed "durable ceiling in the low thousands" was wrong twice over: it treated the burst buffer (`channel_depth=4096`) as the sustained rate, *and* treated one lane as the limit. Corrected to per-lane-times-lanes above. The MinIO latency prediction (~2.5 s, batch window) is independent of all this and stands.
+The earlier framing of these as a fixed "durable ceiling in the low thousands" was wrong twice over: it treated the burst buffer (`channel_depth=4096`) as the sustained rate, *and* treated one lane as the limit. Corrected to per-lane-times-lanes above. The MinIO latency prediction (~30 s, batch window) is independent of all this and stands.
 
 ### Why the sinks don't just throttle zenoh (backpressure vs drop)
 

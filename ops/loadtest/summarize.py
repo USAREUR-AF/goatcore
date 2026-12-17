@@ -547,7 +547,7 @@ def render_ceiling_html(evidence_path, rows):
         ("P6", "Durable ceiling is tens of thousands/s, bound by the STORAGE tier (predicted rocksdb ~100k, MinIO ~30k).",
          False,
          f"the bind is the ROUTER'S SINGLE CORE (~{cmax:.0f}% of one core at every rate); durable ceiling ≈ {fmt_rate(peak)} per publisher — well below the predicted storage-tier numbers, and the storage tiers were never the bottleneck (0 drops)."),
-        ("P2/P3", "Storage latency: publish→rocksdb ~2 ms; publish→MinIO ~2.5 s with the 51 msg/s batch-timer crossover.",
+        ("P2/P3", "Storage latency: publish→rocksdb ~2 ms; publish→MinIO ~2.5 s with the 51 msg/s batch-timer crossover (M-052 ran with a 5 s batch window; it is 60 s now).",
          None,
          "measured + VALIDATED in M-052 (operating-range run); this run measures throughput, not lag."),
     ]
