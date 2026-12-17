@@ -180,6 +180,7 @@ passwordless passkey exists."
 
 What the sweeper reads is the mint record and Kratos's own session record; it keeps no state of its own.
 
+## 5. Order of work
 
 | Step | What | Status |
 |---|---|---|
