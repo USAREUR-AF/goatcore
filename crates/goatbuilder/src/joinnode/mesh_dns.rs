@@ -93,10 +93,16 @@ pub(crate) const MESH_DNS_TOKEN_FOR: &str = "the mesh DNS step registers this si
 /// The gate before the mesh DNS step: the founder's API token resolves
 /// through the injector, else GB-281 names the variable (never its value).
 pub(crate) fn mesh_dns_token_gate(r: &str, token: &str) -> String {
+    api_token_gate(r, token, MESH_DNS_TOKEN_FOR)
+}
+
+/// A gate on a management API token: it resolves through the injector, else
+/// GB-281 names the variable and what it is for, never its value.
+pub(super) fn api_token_gate(r: &str, token: &str, what: &str) -> String {
     format!(
         "'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-281 {} {}",
         sh_word(token),
-        sh_quote(MESH_DNS_TOKEN_FOR)
+        sh_quote(what)
     )
 }
 
@@ -653,7 +659,7 @@ mod tests {
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let gate = ph
             .iter()
-            .position(|p| p.kind == "GATE" && p.cmd.contains("GB-281"))
+            .position(|p| p.n == 13 && p.kind == "GATE" && p.cmd.contains("GB-281"))
             .expect("the token gate");
         assert!(
             ph[gate + 1].cmd.contains("mesh_dns_register_group=false"),
