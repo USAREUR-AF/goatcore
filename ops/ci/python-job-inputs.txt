@@ -5,6 +5,7 @@
 **/go.mod
 .envrc.example
 .github/actions/**
+.github/agent-approval/check.py
 .github/codeql/**
 .github/commit-identity/allowed-addresses.txt
 .github/commit-identity/check.py
@@ -23,6 +24,7 @@
 .yamllint
 .yamllint.yaml
 .yamllint.yml
+CODEOWNERS
 Cargo.lock
 Cargo.toml
 Makefile
@@ -336,6 +338,7 @@ ops/upstream/candidate/ory/migrate-and-sign-in.sh
 ops/upstream/candidate/ory/ory_client.py
 ops/upstream/candidate/zenoh/client.py
 ops/upstream/candidate/zenoh/mixed-version.sh
+ops/upstream/deps/zenoh.yaml
 ops/upstream/upstream.py
 ops/validation/**
 ops/vm-image/**
