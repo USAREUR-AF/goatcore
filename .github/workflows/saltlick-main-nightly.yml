@@ -39,7 +39,7 @@ jobs:
         timeout-minutes: 5
         run: |
           command -v openssl
-          python3 -m pip install -q pytest cryptography
+          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       # The test builds saltlick with GOFLAGS=-mod=readonly and runs go mod verify.
       - name: the directory step against saltlick main
         env:

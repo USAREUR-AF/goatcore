@@ -19,6 +19,7 @@ on:
       - 'tests/test_fed_directory_real.py'
       - 'tests/test_saltlick_pin.py'
       - '.github/workflows/federation-directory-real.yml'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   merge_group:
   # The weekly path-filtered run starts it on main (ops/ci/weekly-path-filtered.py).
   workflow_dispatch:
@@ -48,7 +49,7 @@ jobs:
         timeout-minutes: 5
         run: |
           command -v openssl
-          python3 -m pip install -q pytest cryptography
+          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       - name: the saltlick release is written in one place
         run: |
           python3 ops/ci/check-saltlick-pin.py --self-test
