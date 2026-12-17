@@ -845,7 +845,8 @@ if [ "$RELEASE_MODE" = list ] || [ "$RELEASE_MODE" = status ]; then
     _words="cat \$(dirname \$(readlink -e $RELEASE_CURRENT) 2>/dev/null)/.ref 2>/dev/null || echo none"
   fi
   for G in $MEMBERS; do
-    ansible_read "${NODE:-$G}" "$_words" 2>/dev/null | rr_mode="$RELEASE_MODE" rr_net="$NAME" rr_comp="$COMP" "$PY" -c '
+    _who="$G"; [ -z "$NODE" ] || _who="$NODE"
+    ansible_read "$_who" "$_words" 2>/dev/null | rr_mode="$RELEASE_MODE" rr_net="$NAME" rr_comp="$COMP" "$PY" -c '
 import json, os, re, sys
 mode, name, comp, bad = os.environ["rr_mode"], os.environ["rr_net"], os.environ["rr_comp"], 0
 for l in sys.stdin.read().splitlines():
@@ -894,7 +895,8 @@ if [ "$PLAY_MODE" = list ] || [ "$PLAY_MODE" = status ]; then
   note "$COMP on $NAME: each host's newest ledger row (/var/lib/goat/$LEDGER/deploy-history.jsonl); a rollback deploys its prior_ref through $PLAY_NAME"
   RC=0
   for G in $MEMBERS; do
-    _rows="$(ansible_read "${NODE:-$G}" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null)" && _rc=0 || _rc=$?
+    _who="$G"; [ -z "$NODE" ] || _who="$NODE"
+    _rows="$(ansible_read "$_who" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null)" && _rc=0 || _rc=$?
     pl_rows="$_rows" pl_mode="$PLAY_MODE" pl_comp="$COMP" "$PY" -c "import json, os
 $play_short_py
 for host, l, r in rows(os.environ['pl_rows']):
