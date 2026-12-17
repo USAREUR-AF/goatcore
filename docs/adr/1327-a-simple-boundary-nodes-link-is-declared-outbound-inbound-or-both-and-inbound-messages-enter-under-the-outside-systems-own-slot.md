@@ -120,8 +120,9 @@ traffic in that existing design.
 
 **Negative.**
 - Each inbound link costs one keyless enrollment and one carriage subject in addition to the declaration.
-- `goat-ingress` owes a status writer for the boundary monitor, a rate ceiling and the SAC/SIC check, and the role owes
-  the `direction` field, the listener on the tunnel address and the firewall rule.
+- `goat-ingress` carries a status writer for the boundary monitor, a rate ceiling and the SAC/SIC check, and the role
+  carries the `direction` field, the listener on the tunnel address and the firewall rule: built, and run on synthetic
+  data only so far.
 - The boundary host now holds a write grant on the fabric, limited to the slots it attests.
 
 ## Assessor view (SCA-R)
