@@ -727,18 +727,18 @@ def check_image_registry(goatnets, components):
                         "image reference" % (cname, upstream, m, gn))
         rendered = "" if registry_is_loopback(registry) else registry_host(registry)
         for m in members:
-            for path in sorted(glob.glob(os.path.join(GROUP_VARS, m, "*.yml"))):
-                if os.path.basename(path) == GENERATED_BASENAME:
-                    continue
-                data = read_yaml(path)
-                if "docker_engine_image_registry" in data and \
-                        str(data["docker_engine_image_registry"] or "") != rendered:
+            for where, value in registry_settings(m):
+                if not isinstance(value, str):
+                    die("%s sets docker_engine_image_registry: %s, which is not text: the "
+                        "docker-engine role reads the registry as <host>:<port>, or empty for "
+                        "none. Remove the line from %s" % (where, value, where))
+                if value != rendered:
                     die("%s sets docker_engine_image_registry: '%s', but goatnet '%s' names "
                         "`image_registry: %s`, which renders %s in %s: the hosts would trust "
                         "one registry and pull from another. Remove the line from %s"
-                        % (rel(path), data["docker_engine_image_registry"] or "", gn, registry,
+                        % (where, value, gn, registry,
                            ("'%s'" % rendered) if rendered else "none", GENERATED_BASENAME,
-                           rel(path)))
+                           where))
         if registry_is_loopback(registry):
             continue
         if all_scope is None:
@@ -752,6 +752,106 @@ def check_image_registry(goatnets, components):
                     "%s/%s/ or group_vars/all.yml: its hosts could not present a client "
                     "certificate to the registry (docs/design/goat-image-registry.md section 5)"
                     % (gn, registry, m, ", ".join(unset), rel(GROUP_VARS), m))
+
+
+ANSIBLE_DIR = os.path.dirname(GROUP_VARS)
+INVENTORY_DIR = os.path.join(ANSIBLE_DIR, "inventory")
+# Where Ansible finds a host's vars files, beside the plays and beside the inventory.
+HOST_VARS_DIRS = (os.path.join(ANSIBLE_DIR, "host_vars"),
+                  os.path.join(INVENTORY_DIR, "host_vars"))
+
+
+def ansible_vars_paths(base, name):
+    """The vars files Ansible's host_group_vars plugin loads for group or host
+    `name` from `base`: the first of `<name>`, `<name>.yml`, `<name>.yaml` and
+    `<name>.json` that exists. A directory is read whole: every file with no
+    extension or a .yml, .yaml or .json one, and every subdirectory with no
+    extension, at any depth, in sorted order; hidden names and names ending ~
+    are skipped."""
+    def walk(d, out):
+        for entry in sorted(os.listdir(d)):
+            if entry.startswith(".") or entry.endswith("~"):
+                continue
+            path = os.path.join(d, entry)
+            ext = os.path.splitext(entry)[1]
+            if os.path.isdir(path):
+                if not ext:
+                    walk(path, out)
+            elif ext in ("", ".yml", ".yaml", ".json"):
+                out.append(path)
+    for ext in ("", ".yml", ".yaml", ".json"):
+        f = os.path.join(base, name + ext)
+        if os.path.isdir(f):
+            out = []
+            walk(f, out)
+            return out
+        if os.path.exists(f):
+            return [f]
+    return []
+
+
+def member_inventory(group):
+    """The groups the INI inventories under ops/ansible/inventory/ place in
+    `group` (itself first, then its :children groups at any depth), and
+    (host, its inline variables) for every host in those groups."""
+    hosts = collections.OrderedDict()
+    children = collections.defaultdict(list)
+    for path in sorted(glob.glob(os.path.join(INVENTORY_DIR, "**", "*.ini"), recursive=True)):
+        section = None
+        with open(path, errors="replace") as f:
+            for line in f:
+                t = line.strip()
+                if not t or t.startswith(("#", ";")):
+                    continue
+                if t.startswith("[") and t.endswith("]"):
+                    section = t[1:-1]
+                    continue
+                if section is None or section.endswith(":vars"):
+                    continue
+                if section.endswith(":children"):
+                    children[section[:-len(":children")]].append(t.split()[0])
+                    continue
+                name, rest = (re.split(r"\s+", t, 1) + [""])[:2]
+                inline = dict((k, v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v)
+                              for k, v in re.findall(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""", rest))
+                hosts.setdefault(section, []).append((name, inline))
+    groups, out, todo = [], [], [group]
+    while todo:
+        g = todo.pop(0)
+        if g in groups:
+            continue
+        groups.append(g)
+        out.extend(hosts.get(g, []))
+        todo.extend(children.get(g, []))
+    return groups, out
+
+
+def registry_settings(member):
+    """(where, value) for each setting of docker_engine_image_registry in
+    every plain-text vars file of the member's group_vars other than pins.yml, the
+    plain-text vars files of each of its :children groups' group_vars, and
+    for each of its hosts the inventory line and its plain-text vars files."""
+    groups, hosts = member_inventory(member)
+    files = [p for g in groups for p in ansible_vars_paths(GROUP_VARS, g)
+             if p != os.path.join(GROUP_VARS, member, GENERATED_BASENAME)]
+    settings = [(rel(p), v) for p in files for v in _registry_value(p)]
+    seen = set()
+    for host, inline in hosts:
+        if "docker_engine_image_registry" in inline:
+            settings.append(("the inventory line of host '%s'" % host,
+                             inline["docker_engine_image_registry"]))
+        if host in seen:
+            continue
+        seen.add(host)
+        for d in HOST_VARS_DIRS:
+            settings.extend((rel(p), v) for p in ansible_vars_paths(d, host)
+                            for v in _registry_value(p))
+    return settings
+
+
+def _registry_value(path):
+    data = read_yaml(path)
+    return [data["docker_engine_image_registry"]] if "docker_engine_image_registry" in data else []
 
 
 # The one-core-host example site's absent list, the block a new goatnet copies.

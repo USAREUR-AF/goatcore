@@ -123,13 +123,25 @@ the goatnet's signed intent, so a registry change is a new generation.
 The renderer (`ops/pins/generate-pins.py` and `goatbuilder pins`, held equal by
 `ops/goatbuilder/parity-pins-image-registry.sh`) also writes
 `docker_engine_image_registry: "<host>:<port>"` into each member's `pins.yml`,
-so the pins and the `certs.d` directory of section 5 cannot name two
-registries: a member file that sets another value is refused. It refuses:
+so the pins and the `certs.d` directory of section 5 name one registry. For
+each member the renderer reads `docker_engine_image_registry` in these files
+and refuses a value other than the rendered one:
+
+- every plain-text vars file of `group_vars/<member>/` other than `pins.yml`
+  (`.yml`, `.yaml`, `.json` or no extension, subdirectories included);
+- the same files of `group_vars/<group>/` for each group the INI inventories
+  under `ops/ansible/inventory/` list under `[<member>:children]`, at any depth;
+- for each host those inventories list in the member or one of those groups,
+  its inventory line and its plain-text vars files under
+  `ops/ansible/host_vars/` and `ops/ansible/inventory/host_vars/`.
+
+It refuses:
 
 | Table | Refusal |
 |---|---|
 | `image_registry` not `<host>:<port>/<namespace>` (the port may be left out only for a loopback host), or a port outside 1-65535 | names the expected shape |
-| a member's group_vars file other than `pins.yml` setting `docker_engine_image_registry` to a value other than the rendered one | names the file |
+| one of the files or inventory lines above setting `docker_engine_image_registry` to a value other than the rendered one | names the file or host |
+| one of those files setting `docker_engine_image_registry` to a value that is not text (`false`, null, a number), which the docker-engine role cannot read | names the file |
 | an image value already under the goatnet's registry (`goatbuilder adopt` takes the registry prefix off a running reference it declares) | names the component; the table names the upstream reference |
 | an image whose upstream reference names a registry with a port (`localhost:5000/x`) | names the component; under the registry it is not a valid reference |
 | a non-loopback registry, and a member whose group_vars set no `docker_engine_image_registry_ca_src`, `_client_cert_src` or `_client_key_src` | names the member and the missing settings |

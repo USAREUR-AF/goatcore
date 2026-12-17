@@ -394,18 +394,10 @@ pub fn check_image_registry(p: &Paths, t: &Table) -> Result<()> {
             registry_host(&registry)
         };
         for m in &members {
-            for path in sorted_yml(&p.group_vars().join(m)) {
-                if path.file_name().is_some_and(|n| n == GENERATED_BASENAME) {
-                    continue;
-                }
-                let data = read_yaml(&path)?;
-                let Some(set) = get(&data, "docker_engine_image_registry") else {
-                    continue;
-                };
-                let set = if set.is_null() {
-                    String::new()
-                } else {
-                    py_str(set)
+            for (place, value) in registry_settings(p, m)? {
+                let Value::String(set) = value else {
+                    let shown = py_str(&value);
+                    return die(format!("{place} sets docker_engine_image_registry: {shown}, which is not text: the docker-engine role reads the registry as <host>:<port>, or empty for none. Remove the line from {place}"));
                 };
                 if set != rendered {
                     let shown = if rendered.is_empty() {
@@ -413,8 +405,7 @@ pub fn check_image_registry(p: &Paths, t: &Table) -> Result<()> {
                     } else {
                         format!("'{rendered}'")
                     };
-                    let file = p.rel(&path);
-                    return die(format!("{file} sets docker_engine_image_registry: '{set}', but goatnet '{gn}' names `image_registry: {registry}`, which renders {shown} in {GENERATED_BASENAME}: the hosts would trust one registry and pull from another. Remove the line from {file}"));
+                    return die(format!("{place} sets docker_engine_image_registry: '{set}', but goatnet '{gn}' names `image_registry: {registry}`, which renders {shown} in {GENERATED_BASENAME}: the hosts would trust one registry and pull from another. Remove the line from {place}"));
                 }
             }
         }
@@ -458,6 +449,150 @@ pub fn check_image_registry(p: &Paths, t: &Table) -> Result<()> {
 
 const OVER_ABSENT: &str = "absent";
 const OVER_NONE: &str = "none";
+
+/// Where Ansible finds a host's vars files, beside the plays and beside the
+/// inventory, relative to ops/ansible.
+const HOST_VARS_DIRS: [&str; 2] = ["host_vars", "inventory/host_vars"];
+
+/// A host and the variables its inventory line sets.
+pub type InventoryHost = (String, BTreeMap<String, String>);
+
+/// The groups the INI inventories under ops/ansible/inventory/ place in
+/// `group` (itself first, then its :children groups at any depth), and every
+/// host in those groups (as resolve.py's member_inventory).
+pub fn member_inventory(p: &Paths, group: &str) -> (Vec<String>, Vec<InventoryHost>) {
+    fn ini_files(d: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(d) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let path = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                ini_files(&path, out);
+            } else if path.extension().is_some_and(|x| x == "ini") {
+                out.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    ini_files(&p.repo.join("ops/ansible/inventory"), &mut files);
+    files.sort();
+    let assign = regex::Regex::new(r#"(\w+)=("[^"]*"|'[^']*'|\S+)"#).unwrap();
+    let mut hosts: BTreeMap<String, Vec<InventoryHost>> = BTreeMap::new();
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in files {
+        let Ok(bytes) = std::fs::read(&f) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut section: Option<String> = None;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+                continue;
+            }
+            if t.starts_with('[') && t.ends_with(']') {
+                section = Some(t[1..t.len() - 1].to_string());
+                continue;
+            }
+            let Some(sec) = section.as_deref() else {
+                continue;
+            };
+            if sec.ends_with(":vars") {
+                continue;
+            }
+            let first = t.split_whitespace().next().unwrap_or("").to_string();
+            if let Some(parent) = sec.strip_suffix(":children") {
+                children.entry(parent.to_string()).or_default().push(first);
+                continue;
+            }
+            let rest = t[first.len()..].trim_start();
+            let inline = assign
+                .captures_iter(rest)
+                .map(|c| {
+                    let v = &c[2];
+                    let b = v.as_bytes();
+                    let v = if b.len() >= 2
+                        && b[0] == b[b.len() - 1]
+                        && (b[0] == b'"' || b[0] == b'\'')
+                    {
+                        &v[1..v.len() - 1]
+                    } else {
+                        v
+                    };
+                    (c[1].to_string(), v.to_string())
+                })
+                .collect();
+            hosts
+                .entry(sec.to_string())
+                .or_default()
+                .push((first, inline));
+        }
+    }
+    let mut groups: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    let mut todo = std::collections::VecDeque::from([group.to_string()]);
+    while let Some(g) = todo.pop_front() {
+        if groups.contains(&g) {
+            continue;
+        }
+        out.extend(hosts.get(&g).cloned().unwrap_or_default());
+        todo.extend(children.get(&g).cloned().unwrap_or_default());
+        groups.push(g);
+    }
+    (groups, out)
+}
+
+/// (where, value) for each setting of docker_engine_image_registry in every
+/// plain-text vars file of the member's group_vars other than pins.yml, the plain-text vars
+/// files of each of its :children groups' group_vars, and for each of its
+/// hosts the inventory line and its plain-text vars files (as resolve.py's
+/// registry_settings).
+fn registry_settings(p: &Paths, member: &str) -> Result<Vec<(String, Value)>> {
+    let paths = |dir: &str, name: &str| {
+        crate::ansible_yaml::vars_paths(&p.repo, dir, name)
+            .map_err(|e| anyhow::Error::from(goat_errors::coded("GB-254", e)))
+    };
+    let value_of = |path: &Path| -> Result<Option<Value>> {
+        Ok(get(&read_yaml(path)?, "docker_engine_image_registry").cloned())
+    };
+    let generated = p.group_vars().join(member).join(GENERATED_BASENAME);
+    let (groups, hosts) = member_inventory(p, member);
+    let mut out = Vec::new();
+    for g in &groups {
+        for path in paths("group_vars", g)? {
+            if path == generated {
+                continue;
+            }
+            if let Some(v) = value_of(&path)? {
+                out.push((p.rel(&path), v));
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (host, inline) in hosts {
+        if let Some(v) = inline.get("docker_engine_image_registry") {
+            out.push((
+                format!("the inventory line of host '{host}'"),
+                Value::String(v.clone()),
+            ));
+        }
+        if !seen.insert(host.clone()) {
+            continue;
+        }
+        for dir in HOST_VARS_DIRS {
+            for path in paths(dir, &host)? {
+                if let Some(v) = value_of(&path)? {
+                    out.push((p.rel(&path), v));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// What `goatnet` resolves a component to with no member deviation, as the `over:` token.
 pub fn goatnet_resolution(spec: &Value, goatnet: &str) -> String {
@@ -918,5 +1053,92 @@ mod tests {
         assert!(check_release("tool", &c, &c["fleet"], &devs).is_ok());
         devs.insert("zagros".into(), json!({"absent": true, "reason": "r"}));
         assert!(check_release("tool", &c, &c["fleet"], &devs).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod registry_settings_tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, Paths) {
+        let d = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let full = d.path().join("ops/ansible").join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        let p = Paths {
+            repo: d.path().to_path_buf(),
+        };
+        (d, p)
+    }
+
+    fn settings(p: &Paths, member: &str) -> Vec<(String, Value)> {
+        registry_settings(p, member)
+            .unwrap()
+            .into_iter()
+            .map(|(w, v)| (w.rsplit('/').next().unwrap().to_string(), v))
+            .collect()
+    }
+
+    #[test]
+    fn the_member_settings_read_every_vars_file_ansible_loads_after_pins() {
+        let (_d, p) = tree(&[
+            ("group_vars/m/pins.yml", "docker_engine_image_registry: rendered\n"),
+            ("group_vars/m/site.yml", "docker_engine_image_registry: a\n"),
+            ("group_vars/m/zz.yaml", "docker_engine_image_registry: b\n"),
+            ("group_vars/m/nested/later", "docker_engine_image_registry: c\n"),
+            ("group_vars/m/notes.txt", "docker_engine_image_registry: never\n"),
+            ("inventory/site.ini", "[m:children]\nm_core\n[m_core]\nh1 x=1 docker_engine_image_registry='d'\n[m:vars]\ndocker_engine_image_registry=never\n"),
+            ("group_vars/m_core/x.yml", "docker_engine_image_registry: g\n"),
+            ("group_vars/unrelated/x.yml", "docker_engine_image_registry: never\n"),
+            ("host_vars/h1.yml", "docker_engine_image_registry: e\n"),
+            ("inventory/host_vars/h1/registry.yml", "docker_engine_image_registry: f\n"),
+            ("host_vars/other.yml", "docker_engine_image_registry: never\n"),
+        ]);
+        let s = |w: &str, v: &str| (w.to_string(), Value::String(v.into()));
+        assert_eq!(
+            settings(&p, "m"),
+            vec![
+                s("later", "c"),
+                s("site.yml", "a"),
+                s("zz.yaml", "b"),
+                s("x.yml", "g"),
+                s("the inventory line of host 'h1'", "d"),
+                s("h1.yml", "e"),
+                s("registry.yml", "f"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vault_encrypted_or_absent_vars_file_names_no_registry() {
+        let (_d, p) = tree(&[(
+            "group_vars/m/vault.yml",
+            "$ANSIBLE_VAULT;1.1;AES256\n6162\n",
+        )]);
+        assert!(settings(&p, "m").is_empty());
+        assert!(settings(&p, "nobody").is_empty());
+    }
+
+    #[test]
+    fn a_setting_that_is_not_text_is_kept_as_its_value_for_the_refusal() {
+        let (_d, p) = tree(&[
+            (
+                "group_vars/m/a.yml",
+                "docker_engine_image_registry: false\n",
+            ),
+            ("group_vars/m/b.yml", "docker_engine_image_registry: ~\n"),
+            ("group_vars/m/c.yml", "docker_engine_image_registry: ''\n"),
+        ]);
+        let got: Vec<Value> = settings(&p, "m").into_iter().map(|(_, v)| v).collect();
+        assert_eq!(
+            got,
+            vec![
+                Value::Bool(false),
+                Value::Null,
+                Value::String(String::new())
+            ]
+        );
     }
 }
