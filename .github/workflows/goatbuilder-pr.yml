@@ -69,6 +69,7 @@ jobs:
             .cargo/config.toml
             .claude/**
             .github/actions/apt-failover/**
+            .github/actions/free-runner-disk/**
             .github/dependabot.yml
             .github/workflows/_release-binary.yml
             .github/workflows/goat-id-console-image.yml
