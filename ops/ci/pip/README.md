@@ -29,4 +29,4 @@ A set another set includes (`-r` in its `.in`) changes those sets too: compile e
 
 ## Add an install to a workflow
 
-Use the smallest set that holds the packages the step needs. A step with a `working-directory` names the set relative to it (`-r ../ci/pip/requirements-ci-python.txt` from `ops/scripts`). A package no set holds goes into the `.in` file of the set that fits, and the set is compiled again.
+Use the smallest set that holds the packages the step needs. A step with a `working-directory` names the set relative to it (`-r ../ci/pip/requirements-ci-python.txt` from `ops/scripts`), or from the checkout root (`-r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python.txt"`). The check resolves the path from the step's working-directory, as the runner does. A package no set holds goes into the `.in` file of the set that fits, and the set is compiled again.

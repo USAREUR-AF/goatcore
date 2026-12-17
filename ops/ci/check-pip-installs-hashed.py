@@ -18,7 +18,7 @@ not exist, or a set's .in has no .txt beside it. A set path is resolved from the
 step's working-directory (the step's own, else the job's or the workflow's
 defaults.run), as the runner resolves it; a step whose working-directory is an
 expression or lies outside the checkout names its set from
-${{ github.workspace }}/ops/ci/pip/.
+"$GITHUB_WORKSPACE/ops/ci/pip/<set>.txt".
 
   check-pip-installs-hashed.py              check the tree
   check-pip-installs-hashed.py --self-test  prove the check red on each defect
@@ -142,7 +142,7 @@ def check(root):
                     if full is None:
                         problems.append(
                             f"{rel}:{n}: -r {req} from working-directory {wd} cannot be resolved; "
-                            f"name the set as ${{{{ github.workspace }}}}/{SETS}/<set>.txt")
+                            f"name the set as \"$GITHUB_WORKSPACE/{SETS}/<set>.txt\"")
                     elif not os.path.isfile(full):
                         problems.append(
                             f"{rel}:{n}: -r {req} from working-directory {wd} is "
@@ -194,6 +194,10 @@ def self_test():
         ("set path from the workspace",
          "defaults:\n  run:\n    working-directory: crates\njobs:\n  j:\n    steps:\n"
          "      - run: pip install --require-hashes --no-deps -r ${{ github.workspace }}/ops/ci/pip/s.txt\n",
+         "", False),
+        ("set path from $GITHUB_WORKSPACE",
+         "defaults:\n  run:\n    working-directory: crates\njobs:\n  j:\n    steps:\n"
+         "      - run: pip install --require-hashes --no-deps -r \"$GITHUB_WORKSPACE/ops/ci/pip/s.txt\"\n",
          "", False),
         ("relative set path from an expression working-directory",
          "jobs:\n  j:\n    steps:\n      - working-directory: ${{ matrix.dir }}\n"
