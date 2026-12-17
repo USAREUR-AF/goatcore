@@ -684,7 +684,7 @@ fn switch_everywhere(
     let open = select(o.component, open_records(repo, o.component)?, o.record)?;
     if o.lift && open.is_none() {
         return Err(refuse(format!(
-            "{} has no open record under {RECORDS}: no switch of it is thrown",
+            "{} has no open record under {RECORDS}: no switch of it is thrown. A record there that reads lifted is a lift that finished: commit it",
             o.component
         )));
     }
@@ -697,13 +697,14 @@ fn switch_everywhere(
         }
         if r.switch != sw.kind || r.target != sw.target {
             return Err(refuse(format!(
-                "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch: lift it from a checkout of the stanza it was thrown with, then throw the new one",
+                "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch. Lift it with the stanza it was thrown with, from a checkout the fresh-source check passes: on a checkout current with main, commit the stanza's switch and target back as the record names them, lift, then change the stanza again and throw the new switch; or lift from a checkout at the release tag of this goatbuilder ({}) when that tag's stanza is the one the record names. An older checkout fails the fresh-source check (GB-064)",
                 o.component,
                 p.strip_prefix(repo).unwrap_or(p).display(),
                 r.switch,
                 r.target,
                 sw.kind,
-                sw.target
+                sw.target,
+                crate::fresh::release_tag()
             )));
         }
     }

@@ -1,19 +1,27 @@
 code: GB-688
 tool: goatbuilder
 title: goatbuilder mitigate refused to throw or lift a component's switch
-what: "goatbuilder mitigate throws a component's mitigation switch on every goatnet it runs on, through the play its mitigation: stanza in ops/pins/fleet-pins.yaml names, and --lift reopens it (ADR 1340 decision 2). Most of its refusals come before any host is changed: --reason or --ack is missing; the component is not in the pin file, declares no mitigation: stanza, declares exposure: none, or declares a switch that is designed but not built (feature-off, credential-revoke); its stanza names no ports, service or route for its switch, a route with a directory part, a port not written <number>/tcp or <number>/udp, no play or tags, or no verify command; the component runs on no goatnet; --lift found no open record under ops/release/mitigations/; or a record there could not be read; or an open record's switch or target is not the stanza's now. One comes after plays may have run: the record under ops/release/mitigations/ could not be written, so hosts may be thrown or lifted while the record does not say so; make it writable and run the same command again, which plays every goatnet the record does not show confirmed."
+what: "goatbuilder mitigate throws a component's mitigation switch on every goatnet it runs on, through the play its mitigation: stanza in ops/pins/fleet-pins.yaml names, and --lift reopens it (ADR 1340 decision 2). Most of its refusals come before any host is changed: --reason or --ack is missing; the component is not in the pin file, declares no mitigation: stanza, declares exposure: none, or declares a switch that is designed but not built (feature-off, credential-revoke); its stanza names no ports, service or route for its switch, a route with a directory part, a port not written <number>/tcp or <number>/udp, no play or tags, or no verify command; the component runs on no goatnet; another mitigate run holds the lock ops/release/mitigations/.mitigate.lock; --lift found no open record under ops/release/mitigations/; a record there could not be read; the component has more than one open record and --record names none of them; --lift on a record that holds a goatnet pins no longer list; the play a killed run started on the record still runs (its process group is named in the record); or an open record's switch or target is not the stanza's now. One comes after plays may have run: the record under ops/release/mitigations/ could not be written, so hosts may be thrown or lifted while the record does not say so. A record is written whole or not at all, so the one on disk is either the last one written or the one before it. Make it writable and run the same command again, which plays every goatnet the record does not show confirmed. If --lift then finds no open record and the newest record of the component reads lifted, every goatnet was lifted before the write failed: commit that record."
 causes:
   - "the component has no mitigation: stanza yet"
   - "the stanza's switch is feature-off or credential-revoke, which this command does not throw"
+  - "another goatbuilder mitigate run is running from this checkout"
   - "--lift for a component whose switch was never thrown, or whose record was not committed to this checkout"
+  - "two throws ran from checkouts that did not see each other's record, so the component has two open records"
+  - "a run was killed while its play ran, and the play (or a process it started) is still running"
+  - "a goatnet the switch was thrown on was removed from ops/pins/fleet-pins.yaml before the lift"
   - "the stanza's switch or target changed after the throw that left the record open"
   - "ops/release/mitigations/ or the record in it is not writable"
 fixes:
   - "add the component's mitigation: stanza to ops/pins/fleet-pins.yaml, with exposure, switch, its ports or service, play, degrades and verify; check it with ops/ci/check-mitigation-stanzas.py"
   - "goatbuilder mitigate --list   (every component's stanza and switch)"
+  - "wait for the other mitigate run to finish, then run the command again"
   - "pull the checkout that holds the record under ops/release/mitigations/, then run the lift again"
-  - "lift the open record from a checkout of the stanza it was thrown with, then throw the new switch"
-  - "make ops/release/mitigations/ writable, then run the same command again"
+  - "put the goatnet the refusal names back in ops/pins/fleet-pins.yaml, lift, then remove it again"
+  - "goatbuilder mitigate <component> --record <id> ...   (the open record to act on, by its file name without .yaml)"
+  - "wait for the process group the refusal names to end, or stop it with kill -TERM -- -<pgid>, then run the command again; if that group is not the play (the record was written on another machine), delete the record's play_pgid line"
+  - "lift the open record with the stanza it was thrown with, from a checkout the fresh-source check passes: on a checkout current with main, commit the stanza's switch and target back as the record names them, run goatbuilder mitigate <component> --lift, then change the stanza again and throw the new switch; or lift from a checkout at the release tag of the goatbuilder you run (goatbuilder/v<version>) when that tag's stanza is the one the record names. An older checkout fails the fresh-source check (GB-064)"
+  - "make ops/release/mitigations/ writable, then run the same command again; if --lift then finds no open record and the newest record reads lifted, commit that record"
 read: docs/design/rapid-vulnerability-response.md
 exit: 1
 matches:
