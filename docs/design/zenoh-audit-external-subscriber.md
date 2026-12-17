@@ -93,14 +93,23 @@ history. It runs these checks after the image-label gate and before it renders o
 | Found | The role |
 |---|---|
 | `watermark.json` in `audit_subscriber_state_dir` | deploys: the site already runs this writer |
-| no watermark, and any trace of an earlier writer | refuses, and names `docs/operations/audit-replay-cutover.md` |
-| no watermark, and the store or Docker cannot be read | refuses: an unread store is not an empty one |
+| no watermark, and any trace of an earlier writer | refuses, names each trace it found, and points to `docs/operations/audit-replay-cutover.md` |
+| no watermark, and the store or Docker cannot be read | refuses, and prints what the store or Docker answered |
 | no watermark and no trace | a new site: writes the watermark at zero, then deploys |
 
 A trace is any of: a container named `audit-subscriber`, running or stopped; the role's rendered compose file; a
 file in the local NDJSON directory; an object under `<audit_subscriber_id>/` in the audit bucket. The bucket check
 uses the MinIO root credential through `docker exec`, as `tasks/lifecycle.yml` does. An observe-only site has no
 bucket, so only the first three apply.
+
+The bucket check goes by the store's answer, never by an empty list alone:
+
+| The store answers | Read as |
+|---|---|
+| the listing succeeds and holds an object under the prefix | a trace; the refusal names the bucket and the first key |
+| the listing succeeds and holds none | no trace |
+| error code `NoSuchBucket` | no trace: nothing was ever stored there |
+| any other error, such as `AccessDenied`, or no answer | unreadable: refused |
 
 The watermark is written by the pinned image itself, run once with `--initialize-state-after 0`. That command
 refuses to replace existing state, so a repeated or interrupted run cannot reset a sequence.
@@ -169,18 +178,29 @@ to do when the writer cannot run.
 
 ### Order
 
-1. Overlays set `cutover:` beside every audit-subscriber `value:` and state `audit_subscriber_v2_enabled` per site.
-2. goatcore, one pull request: the load test; the certificate, name and scaffold; the role's checks; the preflight
-   and pin rules; then the pin and the default, last.
-3. The object store move ([pull request 2603](https://github.com/usareur-af/goatcore/pull/2603)) edits the same role
-   files. Whichever merges second rebases, and its store selector feeds the bucket check.
+The work is three goatcore pull requests. An overlay change comes before the last one is taken.
+
+| Change | Holds | Waits for |
+|---|---|---|
+| A | this design; the load test | nothing |
+| B | the storage certificate, the storage name, the scaffold and the example site | nothing |
+| Overlays | `cutover:` beside every audit-subscriber `value:`, and `audit_subscriber_v2_enabled` stated per site | nothing: goatcore already accepts both keys |
+| C | the role's checks, the preflight and the deviation rule; then the pin and the role default as its last commit | A and B; an overlay takes it only after its own change |
+
+The changelog entry for C tells overlay owners which two keys to add, with an example of each, and that
+`goatbuilder pins`, `generate-pins.py` and the preflight refuse until they are there.
+
+The object store move ([pull request 2603](https://github.com/usareur-af/goatcore/pull/2603)) edits the same role
+files. Whichever merges second rebases, and its store selector feeds the bucket check.
 
 ### Proof
 
 | Case | Where | Expected |
 |---|---|---|
 | Each row of the two tables above | role fixture and preflight tests | deploys, or refuses with the running container and files unchanged |
-| A stopped older writer, and a store with one old object and no container | role fixture | both refused |
+| Each trace alone: a stopped container, the compose file, a local record, one stored object | role fixture | refused, and the message names that trace |
+| An absent bucket, and an empty bucket | role fixture against a real store | both read as no trace |
+| A wrong credential, and a stopped store | the same | both refused as unreadable |
 | The initialization run twice | role fixture | the second changes nothing |
 | A deviation with `value:` and no `cutover:` | `generate-pins.py` and `goatbuilder pins` parity | both refuse, in the same words |
 | A new site with storage on, from the example | throwaway host | the first object's key ends in `-v2-meta.ndjson`, and its certificate verifies by name from the host and both containers |
