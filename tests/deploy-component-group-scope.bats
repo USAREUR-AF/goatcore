@@ -18,6 +18,7 @@ setup() {
     "$FIXTURE/ops/ansible/group_vars/outside_hosts" "$BIN"
   mkdir -p "$FIXTURE/ops/release" && cp "$REPO_ROOT/ops/release/ladder_gate.py" "$FIXTURE/ops/release/"  # the release-ladder gate (GB-373); no ladder declared here, so it passes
   cp "$SUBJECT" "$FIXTURE/ops/scripts/deploy-component.sh"
+  mkdir -p "$FIXTURE/ops/scripts/lib" && cp "$REPO_ROOT/ops/scripts/lib/host_identity.py" "$FIXTURE/ops/scripts/lib/"
   chmod +x "$FIXTURE/ops/scripts/deploy-component.sh"
 
   cat > "$FIXTURE/ops/pins/fleet-pins.yaml" <<'YAML'
@@ -471,6 +472,7 @@ SH
 
   cat > "$BIN/ansible" <<'SH'
 #!/usr/bin/env bash
+case "$*" in *GBNAME*) echo 'edge-1 | CHANGED | rc=0 >> GBNAME edge-1'; exit 0 ;; esac
 printf '%s\n' 'edge-1 | CHANGED | rc=0 >> {"ref": "example/probe@sha256:abc1230000000000000000000000000000000000000000000000000000000000", "action": "deploy", "ts": "2026-01-01T00:00:00Z"}'
 SH
   chmod +x "$BIN/ansible"

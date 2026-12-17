@@ -571,20 +571,24 @@ fi
 # client) — the fourth silent exit goatbuilder's parity gate found in this file.
 PROFILE="$(netbird status 2>/dev/null | awk -F': ' '/^Profile:/{print $2}' || true)"
 MGMT="$(netbird status 2>/dev/null | awk -F': ' '/^Management:/{print $2}' || true)"
-# The mesh is decided by REACHING it, not by the profile's name: the first
-# mesh-inventory host of the first member group, tcp/22, three seconds. A
-# laptop on the goatnet whose profile is called something else (or whose
-# netbird prints no Profile line) deploys over the mesh like any other; the
-# profile match stays as the fast path, so a deployer on the mesh with a
-# differently named profile does not fall through to the base inventory.
-MESH_HOST=""
+# The mesh is decided by REACHING it, not by the profile's name: every host this
+# run reads (the pinned groups' hosts, or the --node machine) is asked at its mesh
+# address, three seconds (lib/host_identity.py mesh). All answer: the mesh. Else
+# the door, when there is one. Some answer and there is no door: refused, naming
+# the silent ones. GOAT_MESH_PROBE=0 asks no host and goes by the profile's name.
+HOST_IDENTITY="$HERE/lib/host_identity.py"
+DOOR_WHY=""
 # open_door — open (or re-open) this goatnet's door; a door idles out after
 # about 20 minutes, so a long run re-opens it before each group and before
 # reading the ledgers. Two attempts, a short pause between them.
+DOOR_ERR="${TMPDIR:-/tmp}/goat-deploy-door-$$.err"
 open_door() {
   local n
   for n in 1 2; do
-    if "$HERE/door-open.sh" "$NAME" >/dev/null 2>&1; then return 0; fi
+    # Its reason goes through a file: the door it leaves running would hold a pipe open.
+    if "$HERE/door-open.sh" "$NAME" >/dev/null 2>"$DOOR_ERR"; then rm -f "$DOOR_ERR"; return 0; fi
+    DOOR_WHY="$(grep -v '^[[:space:]]*$' "$DOOR_ERR" 2>/dev/null | head -3 | cut -c1-300 | paste -sd' ' - || true)"
+    rm -f "$DOOR_ERR"
     [ "$n" = 2 ] || sleep "${GOAT_DOOR_RETRY_PAUSE:-5}"
   done
   return 1
@@ -594,18 +598,53 @@ open_door() {
 transport_failed() {
   grep -q -E 'UNREACHABLE!|unreachable=[1-9]|Connection (refused|reset|closed)|Session (terminated|closed)|TargetNotConnected' "$1"
 }
-for G in $MEMBERS; do
-  MESH_HOST="$(awk -v g="[$G]" '$0==g{f=1;next} /^\[/{f=0} f && /ansible_host=/{sub(/.*ansible_host=/,""); sub(/[[:space:]].*/,""); print; exit}' "$REPO/ops/ansible/inventory/mgmt-hosts-mesh.ini" 2>/dev/null || true)"
-  [ -n "$MESH_HOST" ] && break
-done
+# confirm_hosts <group> <node, or ""> <AWS mode, or "" for the play's own> — every
+# host is the one the inventory names: /etc/hostname, read over the transport about
+# to be used, equals the inventory name. Run before anything is written to a host
+# and before a ledger is believed. Says each host that is not confirmed, and leaves
+# CONFIRMED with those that are. Returns 0 when all are, or when the group has no
+# host here (the play then says so itself); 1 otherwise.
+CONFIRMED=""
+# confirmed_rows <hosts> — of ansible's one-line answers on stdin, those hosts'.
+confirmed_rows() { awk -v ok="$1 " 'index(ok, " " $1 " ")'; }
+confirm_hosts() {
+  local out rc v h w
+  CONFIRMED=""
+  # shellcheck disable=SC2086 # INV is words; the names in it hold no space
+  out="$( cd "$REPO/ops/ansible" && { [ -z "$3" ] || export GOAT_AWS_MODE="$3"; } && \
+      "$PY" "$HOST_IDENTITY" confirm --group "$1" --node "$2" --wrap ../scripts/with-aws --profile "$AWS_PROFILE_DEPLOY" -- $INV 2>"$LOGDIR/goat-deploy-$COMP-$1-$TS.identity" )" \
+    && rc=0 || rc=$?
+  while IFS="$(printf '\t')" read -r v h w; do
+    case "$v" in ok) CONFIRMED="$CONFIRMED $h" ;; no) note "$h: $w" ;; esac
+  done <<< "$out"
+  case "$rc" in
+    0|3) return 0 ;;
+    1) return 1 ;;
+    *) note "$1: the hosts' names could not be read — log $LOGDIR/goat-deploy-$COMP-$1-$TS.identity"; return 1 ;;
+  esac
+}
+MESH_INV="-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+ON_PROFILE=0; if [ "$PROFILE" = "$NAME" ] && [ "$MGMT" = "Connected" ]; then ON_PROFILE=1; fi
+REACH=norows; REACH_WHAT=""
+if [ "${GOAT_MESH_PROBE:-1}" != 0 ]; then
+  READ_GROUPS=""
+  for G in $MEMBERS; do [ -z "$(pin_ref "$G")" ] || READ_GROUPS="$READ_GROUPS $G"; done
+  _reach="$("$PY" "$HOST_IDENTITY" mesh --ansible-dir "$REPO/ops/ansible" --groups "$READ_GROUPS" --node "$NODE")" \
+    || die "which hosts answer on the mesh could not be read ($HOST_IDENTITY)"
+  REACH="${_reach%%$'\t'*}"; REACH_WHAT="${_reach#*$'\t'}"
+fi
 INV="-i inventory/mgmt-hosts.ini"; TRANSPORT="direct (mgmt-hosts.ini)"; TRANSPORT_KIND="direct"
-if [ "$PROFILE" = "$NAME" ] && [ "$MGMT" = "Connected" ]; then
-  INV="-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"; TRANSPORT="mesh (this laptop is on the $NAME profile)"; TRANSPORT_KIND="mesh"
-elif [ "${GOAT_MESH_PROBE:-1}" != 0 ] && [ -n "$MESH_HOST" ] && nc -z -w 3 "$MESH_HOST" 22 >/dev/null 2>&1; then
-  INV="-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"; TRANSPORT="mesh (this laptop reaches $MESH_HOST:22; netbird profile reads '$PROFILE')"; TRANSPORT_KIND="mesh"
+if [ "$REACH" = all ]; then
+  INV="$MESH_INV"; TRANSPORT="mesh (this laptop reaches ${REACH_WHAT// /, }; netbird profile reads '$PROFILE')"; TRANSPORT_KIND="mesh"
+elif [ "$ON_PROFILE" = 1 ] && [ "$REACH" = norows ]; then
+  INV="$MESH_INV"; TRANSPORT="mesh (this laptop is on the $NAME profile)"; TRANSPORT_KIND="mesh"
 elif "$HERE/env-door.sh" "$NAME" --print >/dev/null 2>&1; then
   INV="-i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini"; TRANSPORT="door ($HERE/door-open.sh $NAME)"; TRANSPORT_KIND="door"
-  if [ "$DRY" = 0 ]; then open_door || die "door to $NAME did not open (tried twice)"; fi
+  if [ "$DRY" = 0 ]; then open_door || die "door to $NAME did not open (tried twice)${DOOR_WHY:+: $DOOR_WHY}"; fi
+elif [ "$REACH" = some ]; then
+  _line="not confirmed: no answer on the mesh from $REACH_WHAT, and $NAME has no door; other hosts of this run do answer there. Name what is reachable with --group or --node"
+  [ "$DRY" = 1 ] || die "$_line"
+  note "transport: REFUSE — a real run stops here, before any host: $_line"; dry_refuse transport
 fi
 # The transport's own inventory, before any typed group's file is added: what
 # GOAT_DEPLOY_TRANSPORT_OUT receives.
@@ -777,6 +816,7 @@ if [ "$PLAY_MODE" = rollback ]; then
       continue
     fi
     [ "$TRANSPORT_KIND" != door ] || open_door || true
+    if ! confirm_hosts "$G" "" ""; then note "$G: its hosts are not all confirmed; nothing rolled back here"; RC=1; continue; fi
     BEFORE="$(ansible_read "$G" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null)" \
       || die "GB-554 $G: the ledgers could not be read, so the earlier image is not known; nothing moved"
     # The one earlier image: every host's newest row a deploy (or a pending one),
@@ -872,6 +912,7 @@ if [ "$RELEASE_MODE" = rollback ]; then
     fi
     LOG="$LOGDIR/goat-rollback-$COMP-$G-$TS.log"
     [ "$TRANSPORT_KIND" != door ] || open_door || true
+    if ! confirm_hosts "$G" "" ""; then note "$G: its hosts are not all confirmed; nothing rolled back here"; RC=1; continue; fi
     # The rows before the play: a rollback row that was there already is not this run's.
     BEFORE="$(ansible_read "$G" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null || true)"
     # shellcheck disable=SC2086 # INV and RB_VARS are words; the names in them hold no space
@@ -957,7 +998,8 @@ for G in $MEMBERS; do
       fi
       note "DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${GROUP_LIMIT:+ -l $G}${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}}${EXTRA_VARS[*]:+ ${EXTRA_VARS[*]}}${LIMIT[*]:+ ${LIMIT[*]}}) > $LOG"
     else
-      [ "$TRANSPORT_KIND" != door ] || open_door || note "$G: door to $NAME did not re-open; trying the play anyway"
+      [ "$TRANSPORT_KIND" != door ] || open_door || note "$G: door to $NAME did not re-open${DOOR_WHY:+: $DOOR_WHY}"
+      if ! confirm_hosts "$G" "$NODE" ""; then note "$G: its hosts are not all confirmed, so its play did not run and nothing changed"; RC=1; continue; fi
       run_play() {
         # shellcheck disable=SC2086 # INV and PLAY_INV are words; the names in them hold no space
         ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
@@ -989,6 +1031,7 @@ for G in $MEMBERS; do
             && ! grep -qE 'failed=[1-9]' <<< "$(ghcr_recap)"; then
           note "$G: the connection dropped during the image read (log $GHCR_LOG); re-opening the transport and reading once more"
           [ "$TRANSPORT_KIND" != door ] || open_door || true
+          if ! confirm_hosts "$G" "$NODE" ""; then note "$G: its hosts are not all confirmed, so its play did not run and nothing changed"; RC=1; continue; fi
           mv "$GHCR_LOG" "$GHCR_LOG.first"
           ghcr_read
         fi
@@ -1017,6 +1060,7 @@ for G in $MEMBERS; do
       if [ "$DEPLOY_RC" != 0 ] && [ "${GOAT_DEPLOY_TRANSPORT_RETRY:-1}" != 0 ] && transport_failed "$LOG"; then
         note "$G: the connection dropped (log $LOG); re-opening the transport and running the play once more"
         [ "$TRANSPORT_KIND" != door ] || open_door || true
+        if ! confirm_hosts "$G" "$NODE" ""; then note "$G: its hosts are not all confirmed, so the play did not run again — log $LOG"; RC=1; continue; fi
         mv "$LOG" "$LOG.first"
         run_play "$LOG"
       fi
@@ -1139,11 +1183,14 @@ print(" ".join(skip))
   if [ -z "$EXPECTED_HOSTS" ]; then
     note "$G: no host of this group is expected to carry $LEDGER in the loaded inventories — nothing to verify"; continue
   fi
+  IDENTITY_OK=1; confirm_hosts "$G" "$NODE" "$READONLY_AWS_MODE" || IDENTITY_OK=0
   SEENFILE="$LOGDIR/.deploy-$COMP-$G-$TS.seen"; : > "$SEENFILE"
   STANDBYFILE="$LOGDIR/.deploy-$COMP-$G-$TS.standby"; : > "$STANDBYFILE"
   ROWS="$( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES GOAT_AWS_MODE="$READONLY_AWS_MODE" ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
       ansible $INV "$WHO" -m shell -a "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2> "$LOG.verify" )" \
     && LEDGER_RC=0 || LEDGER_RC=$?
+  # A row counts only from a host confirmed by name; the others were named above.
+  ROWS="$(confirmed_rows "$CONFIRMED" <<< "$ROWS")"
   # A release component's file, as each host has it installed.
   FILE_ROWS=""
   if [ "$RELEASE" = 1 ]; then
@@ -1229,8 +1276,10 @@ else:
     # With --node, the primary's row was not read above: read the group's.
     if [ -n "$NODE" ]; then
       ansible_read "$G" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o > "$SB_ROWS" 2>> "$LOG.verify" || true
+      confirm_hosts "$G" "" "$READONLY_AWS_MODE" || true
     fi
     ansible_read "$G" "$("$PY" "$HERE/lib/standby_judge.py" --print-probe)" -o > "$SB_PROBE" 2>> "$LOG.verify" || true
+    for _f in "$SB_ROWS" "$SB_PROBE"; do confirmed_rows "$CONFIRMED" < "$_f" > "$_f.ok" && mv "$_f.ok" "$_f"; done
     "$PY" "$HERE/lib/standby_judge.py" --ledger "$LEDGER" --group "$G" --digest "$WANT_DIGEST" \
         --standbys "$(tr '\n' ' ' < "$STANDBYFILE")" --rows "$SB_ROWS" --probe "$SB_PROBE" > "$SB_PROBE.verdict" \
       || { echo "no	$(head -1 "$STANDBYFILE")	NOT converged — the standby judgment did not run" > "$SB_PROBE.verdict"; }
@@ -1242,7 +1291,7 @@ else:
     rm -f "$SB_ROWS" "$SB_PROBE" "$SB_PROBE.verdict"
   fi
   rm -f "$STANDBYFILE"
-  GROUP_OK=1
+  GROUP_OK="$IDENTITY_OK"
   [ -f "$LOGDIR/.deploy-$COMP-$G-$TS.fail" ] && { rm -f "$LOGDIR/.deploy-$COMP-$G-$TS.fail"; GROUP_OK=0; }
   if [ "$LEDGER_RC" != 0 ]; then
     note "$G: ledger read FAILED (exit $LEDGER_RC) — log $LOG.verify"; GROUP_OK=0
@@ -1250,6 +1299,7 @@ else:
   # Every expected host must answer; silence is not proof. A host that answered with
   # the wrong row was already reported above.
   for h in $EXPECTED_HOSTS; do
+    case " $CONFIRMED " in *" $h "*) ;; *) GROUP_OK=0; continue ;; esac
     grep -qxF "$h" "$SEENFILE" || { note "$h: NOT converged — no ledger row came back from this host"; GROUP_OK=0; }
   done
   rm -f "$SEENFILE"
