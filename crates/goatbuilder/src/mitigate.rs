@@ -1617,7 +1617,8 @@ mod tests {
         crate::test_support::executable(
             &dir.join("ops/scripts/with-aws"),
             // The play logs its words to plays.log and copies the record as it stands
-            // while the play runs to during-play.yaml. verify answers for the hosts in
+            // while the play runs to during-play.yaml (once a run has named the play's group there,
+            // or after five seconds). verify answers for the hosts in
             // verify-hosts (core-a without it); ansible-inventory prints inventory.json,
             // or alpha_hosts and bravo_hosts of core-a, and fails while no-inventory is there.
             &format!(
@@ -1627,6 +1628,10 @@ shift
 case "$1" in
   ../scripts/ansible-preflight.sh)
     echo "$*" >> ../../plays.log
+    i=0
+    while [ $i -lt 50 ] && ! grep -qs play_pgid ../../ops/release/mitigations/*.yaml; do
+      sleep 0.1; i=$((i+1))
+    done
     cp ../../ops/release/mitigations/*.yaml ../../during-play.yaml 2>/dev/null
     echo 'PLAY RECAP'; echo 'core-a : ok=2 changed=1 unreachable=0 failed=0' ;;
   ansible)
@@ -1905,6 +1910,65 @@ esac
             read(SECOND).state,
             "thrown",
             "the record not named is left as it was"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_run_is_refused_while_the_play_its_record_names_still_runs() {
+        let dir = two_goatnets("live-play", 0);
+        let path = thrown_on_alpha_and_bravo(&dir, FIRST);
+        // A run was killed while its play ran: the play's process group is still alive.
+        let mut play = {
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let pgid = play.id();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(&format!("play_pgid: {pgid}\n"));
+        std::fs::write(&path, text).unwrap();
+        let runs: Vec<Report> = [false, true]
+            .into_iter()
+            .map(|lift| run_with(&dir, &opts(lift, None), &all_reachable).unwrap())
+            .collect();
+        play.kill().unwrap();
+        play.wait().unwrap();
+        for r in &runs {
+            let why = refused(r);
+            assert!(why.contains(&format!("process group {pgid}")), "{why}");
+        }
+        assert!(!dir.join("plays.log").exists(), "no play runs");
+
+        // The group has ended: the run goes on, and the record no longer names it.
+        let r = run_with(&dir, &opts(false, None), &all_reachable).unwrap();
+        assert!(r.ok, "{:?}", r.checks);
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("play_pgid"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_record_names_the_play_process_group_while_the_play_runs() {
+        let dir = two_goatnets("play-pgid", 0);
+        let r = run_with(&dir, &opts(false, None), &all_reachable).unwrap();
+        assert!(r.ok, "{:?}", r.checks);
+        // The stand-in play copied the record as it stood while the play ran.
+        let during: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(dir.join("during-play.yaml")).unwrap())
+                .unwrap();
+        assert!(
+            during["play_pgid"].as_u64().is_some_and(|p| p > 1),
+            "{during:?}"
+        );
+        let (p, _) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        assert!(
+            !std::fs::read_to_string(p).unwrap().contains("play_pgid"),
+            "cleared once the play has ended"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
