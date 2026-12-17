@@ -1731,6 +1731,35 @@ esac
     }
 
     #[test]
+    fn a_goatnet_whose_inventory_cannot_be_read_is_not_confirmed() {
+        // A throw: every host that answers verify holds, but the hosts the goatnet should
+        // have are not known.
+        let dir = two_goatnets("no-inventory-throw", 0);
+        std::fs::write(dir.join("no-inventory"), "").unwrap();
+        let r = run_with(&dir, &opts(false, None), &all_reachable).unwrap();
+        assert!(!r.ok);
+        let (_, rec) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        for g in ["alpha", "bravo"] {
+            assert!(rec.goatnets[g].verified_at.is_none(), "{g} is not verified");
+        }
+        assert_eq!(rec.state, "partial");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A lift: the same, read as not lifted.
+        let dir = two_goatnets("no-inventory-lift", 1);
+        thrown_on_alpha_and_bravo(&dir, FIRST);
+        std::fs::write(dir.join("no-inventory"), "").unwrap();
+        let r = run_with(&dir, &opts(true, None), &all_reachable).unwrap();
+        assert!(!r.ok);
+        let (_, rec) = open_record(&dir, "zenoh-router").unwrap().unwrap();
+        for g in ["alpha", "bravo"] {
+            assert!(rec.goatnets[g].lifted_at.is_none(), "{g} is not lifted");
+        }
+        assert_eq!(rec.state, "partial");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_lift_that_stops_before_it_confirms_leaves_the_record_partial() {
         let nets = vec!["zagros".to_string()];
         let mut rec = Record::default();
