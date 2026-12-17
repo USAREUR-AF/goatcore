@@ -84,17 +84,19 @@ each later group, after a dropped connection, and before the ledgers are read.
 
 | A host | Deploy | Rollback (both modes) | Verify |
 |---|---|---|---|
-| gives another name, answers with no readable name, or refuses the login | the run stops, nothing is written | the run stops, nothing is written | not converged; its ledger row does not count |
+| gives another name, answers with no readable name (a refused login, a full or read-only disk) | the run stops, nothing is written | the run stops, nothing is written | not converged; its ledger row does not count |
 | does not answer | its group gets no play; other groups go on; `--group <group> --node <host>` deploys to one that answers | the others are rolled back; it is named as left behind, exit non-zero | not converged |
 | does not answer and does not carry the component | left out, no effect on the result | left out, no effect on the result | left out, no effect on the result |
 | is declared and not built: its address is the placeholder `TBD_...` | named and left out, the others are deployed, exit non-zero | named and left out, the others are rolled back, exit non-zero | not converged |
 
 A host carries the component unless `single_homed_role` or `one_host_var` places
 it on another. An empty, missing or unresolvable address is a host that does not
-answer, and `--node` on a host that is not built is refused with that reason. A
-name that changes after the first write stops the run there: the groups before it
-are done, and no later one is touched. **Built** in `deploy-component.sh`, tested
-by `tests/deploy-component-host-identity.bats`; **designed, not built** in
+answer, and `--node` on a host that is not built is refused with that reason.
+When a name stops the run, the message names that host and gives `--group
+<group> --node <host>` with the confirmed hosts, to go on with those. A name
+that changes after the first write stops the run there: the groups before it are
+done, and no later one is touched. **Built** in `deploy-component.sh`, tested by
+`tests/deploy-component-host-identity.bats`; **designed, not built** in
 `goatbuilder`.
 
 Two transport types:

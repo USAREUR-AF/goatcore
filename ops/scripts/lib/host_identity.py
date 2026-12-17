@@ -125,13 +125,19 @@ def mesh(a):
     return 0
 
 
+# What ansible says with UNREACHABLE when the host did answer: a refused login, or a
+# full or read-only disk.
+ANSWERED = re.compile(r"Permission denied|Too many authentication failures|Authentication failure"
+                      r"|Failed to create temporary directory|No space left on device")
+
+
 def names(text):
     """host -> the name it gave, from ansible's one-line output; None for a host that
     answered and whose name could not be read. A host that did not answer is not in it.
 
     ansible adds " (stderr) ..." to the line when the remote shell warns. It also says
-    UNREACHABLE of a host that answered and refused the login, with ssh's words, which
-    can run over several lines."""
+    UNREACHABLE of a host that answered and then refused the login or could not make
+    ansible's temporary directory (ANSWERED). Its words can run over several lines."""
     out, silent = {}, None
     for line in text.splitlines():
         m = re.match(r"(\S+) \| (?:CHANGED|SUCCESS)\b.*?\b%s ?(\S*?)(?: \(stderr\).*)?\s*$" % MARK, line)
@@ -143,7 +149,7 @@ def names(text):
             silent = m.group(1) if m.group(2) == "UNREACHABLE" else None
             if not silent:
                 out.setdefault(m.group(1), None)
-        if silent and re.search(r"Permission denied|Too many authentication failures", line):
+        if silent and ANSWERED.search(line):
             out.setdefault(silent, None)
     return out
 
@@ -218,6 +224,7 @@ def confirm(a):
     except (OSError, ValueError, AttributeError) as e:
         print("host_identity: %s" % e, file=sys.stderr)
         return 2
+    sys.stderr.write(read.stdout)  # what ansible said, for the caller's log
     hostvars = (inv.get("_meta") or {}).get("hostvars") or {}
     address = {h: str((hostvars.get(h) or {}).get("ansible_host", "")) for h in expected}
     verdicts = judge(expected, names(read.stdout),

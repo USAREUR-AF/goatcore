@@ -693,7 +693,11 @@ confirm_hosts() {
         --wrap ../scripts/with-aws --profile "$AWS_PROFILE_DEPLOY" -- $INV 2>"$LOGDIR/goat-deploy-$COMP-$1-$TS.identity" )" \
     && rc=0 || rc=$?
   sort_hosts "$NAMES" say
-  case "$rc" in 0|1|3|4) ;; *) rc=2; note "$1: the hosts' names could not be read — log $LOGDIR/goat-deploy-$COMP-$1-$TS.identity" ;; esac
+  case "$rc" in
+    0|3) ;;
+    1|4) note "$1: what ansible said: $LOGDIR/goat-deploy-$COMP-$1-$TS.identity" ;;
+    *) rc=2; note "$1: the hosts' names could not be read — log $LOGDIR/goat-deploy-$COMP-$1-$TS.identity" ;;
+  esac
   return "$rc"
 }
 # confirm_run — before the first write of a deploy or a rollback: the hosts of every
@@ -702,15 +706,19 @@ confirm_hosts() {
 # asks again after that: a door can have been re-opened since.
 WROTE=0; NAMES=""; RUN_NAMES=""
 confirm_run() {
-  local g rc stop=0
+  local g rc stop=0 bad="" good=""
   [ "$TRANSPORT_KIND" != door ] || open_door || note "door to $NAME did not re-open${DOOR_WHY:+: $DOOR_WHY}"
   for g in $MEMBERS; do
     [ -n "$(pin_ref "$g")" ] || continue
     confirm_hosts "$g" "$NODE" "" && rc=0 || rc=$?
     case "$rc" in 1|2) stop=1 ;; esac
+    bad="$bad$WRONG"; [ -z "$CARRY" ] || good="$good${good:+;} $g:$CARRY"
     RUN_NAMES="$RUN_NAMES$(printf 'exit\t%s\n%s\n' "$rc" "$NAMES" | sed "s/^/$g	/")"$'\n'
   done
-  [ "$stop" = 0 ] || { note "$COMP on $GOATNET: not every host is the one the inventory names, so nothing was written on any host"; exit 1; }
+  [ "$stop" = 0 ] && return 0
+  note "$COMP on $GOATNET: not every host is the one the inventory names${bad:+ (not confirmed:$bad)}, so nothing was written on any host"
+  [ -z "$good" ] || note "to go on without it, name one confirmed host at a time with --group <group> --node <host>; confirmed:$good"
+  exit 1
 }
 names_of() {
   local said
@@ -720,21 +728,23 @@ names_of() {
   fi
   confirm_hosts "$1" "$NODE" ""
 }
+# way_on <group> — how to go on with the group's confirmed hosts, when there are any.
+way_on() { [ -z "$CARRY" ] || printf '. To go on with one that is confirmed: --group %s --node <host> (confirmed:%s)' "$1" "$CARRY"; }
 # comma_list <hosts> — as one Ansible pattern.
 comma_list() { printf '%s' "$1" | tr -s ' ' '\n' | grep . | paste -sd, - || true; }
-# may_play <group> — a deploy may write to the group: every host that carries the
+# may_play <group> [what became of its play] — a deploy may write to the group: every host that carries the
 # component is confirmed. Sets LIMIT when a host that does not carry it is left out.
 # Returns 1 when one is down (this group gets no play) and 2 when one is not the host
 # the inventory names (no group gets one from here).
 may_play() {
-  local rc
+  local rc did="${2:-its play did not run and nothing changed}"
   names_of "$1" && rc=0 || rc=$?
   case "$rc" in
-    1|2) note "$1: not every host is the one the inventory names, so its play did not run and no other group is deployed"; return 2 ;;
-    4) note "$1: no answer from$DOWN, so its play did not run and nothing changed. To deploy to one that answers: --group $1 --node <host>${CARRY:+ (answering:$CARRY)}"; return 1 ;;
+    1|2) note "$1: not every host is the one the inventory names, so $did, and no other group is deployed$(way_on "$1")"; return 2 ;;
+    4) note "$1: no answer from$DOWN, so $did. To deploy to one that answers: --group $1 --node <host>${CARRY:+ (answering:$CARRY)}"; return 1 ;;
   esac
   [ -n "$AWAY" ] || return 0
-  [ -n "$CONFIRMED" ] || { note "$1:$AWAY cannot be deployed to (see above), so its play did not run and nothing changed"; return 1; }
+  [ -n "$CONFIRMED" ] || { note "$1:$AWAY cannot be deployed to (see above), so $did"; return 1; }
   note "$1: left out of the play:$AWAY"
   LIMIT=(-l "$(comma_list "$CONFIRMED")")
 }
@@ -747,7 +757,7 @@ may_roll() {
   names_of "$1" && rc=0 || rc=$?
   WHO="$1"; RB_LIMIT=()
   case "$rc" in
-    1|2) note "$1: not every host is the one the inventory names; nothing rolled back here or on any group after it"; return 2 ;;
+    1|2) note "$1: not every host is the one the inventory names; nothing rolled back here or on any group after it$(way_on "$1")"; return 2 ;;
     3) return 0 ;;
   esac
   if [ -n "$DOWN" ]; then note "$1: left behind, NOT rolled back:$DOWN. Run the rollback again with --group $1 --node <host> once it answers"; RC=1; fi
@@ -756,6 +766,8 @@ may_roll() {
   if [ -n "$NODE" ] || [ "$CARRY" != "$CONFIRMED" ] || [ -n "$DOWN$AWAY" ]; then WHO="$(comma_list "$CARRY")"; RB_LIMIT=(-l "$WHO"); fi
   return 0
 }
+# rolled_who — the hosts a rollback was asked to move, for its first and last line.
+rolled_who() { if [ -n "$NODE" ]; then printf '%s' "$NODE"; elif [ -n "$ONLY_GROUP" ]; then printf 'every %s host' "$ONLY_GROUP"; else printf 'every host'; fi; }
 MESH_INV="-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
 ON_PROFILE=0; if [ "$PROFILE" = "$NAME" ] && [ "$MGMT" = "Connected" ]; then ON_PROFILE=1; fi
 REACH=norows; REACH_WHAT=""
@@ -833,7 +845,7 @@ if [ "$RELEASE_MODE" = list ] || [ "$RELEASE_MODE" = status ]; then
     _words="cat \$(dirname \$(readlink -e $RELEASE_CURRENT) 2>/dev/null)/.ref 2>/dev/null || echo none"
   fi
   for G in $MEMBERS; do
-    ansible_read "$G" "$_words" 2>/dev/null | rr_mode="$RELEASE_MODE" rr_net="$NAME" rr_comp="$COMP" "$PY" -c '
+    ansible_read "${NODE:-$G}" "$_words" 2>/dev/null | rr_mode="$RELEASE_MODE" rr_net="$NAME" rr_comp="$COMP" "$PY" -c '
 import json, os, re, sys
 mode, name, comp, bad = os.environ["rr_mode"], os.environ["rr_net"], os.environ["rr_comp"], 0
 for l in sys.stdin.read().splitlines():
@@ -882,7 +894,7 @@ if [ "$PLAY_MODE" = list ] || [ "$PLAY_MODE" = status ]; then
   note "$COMP on $NAME: each host's newest ledger row (/var/lib/goat/$LEDGER/deploy-history.jsonl); a rollback deploys its prior_ref through $PLAY_NAME"
   RC=0
   for G in $MEMBERS; do
-    _rows="$(ansible_read "$G" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null)" && _rc=0 || _rc=$?
+    _rows="$(ansible_read "${NODE:-$G}" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null)" && _rc=0 || _rc=$?
     pl_rows="$_rows" pl_mode="$PLAY_MODE" pl_comp="$COMP" "$PY" -c "import json, os
 $play_short_py
 for host, l, r in rows(os.environ['pl_rows']):
@@ -972,12 +984,12 @@ for h in os.environ['pl_hosts'].split():
   done
   if [ "$DRY" = 1 ]; then note "$COMP on $GOATNET: DRY: nothing was read or changed"; exit 0; fi
   if [ "$MOVED" = 0 ] && [ "$RC" = 0 ]; then note "$COMP on $GOATNET: nothing was rolled back — no group had a host"; RC=1; fi
-  if [ "$RC" = 0 ]; then note "$COMP on $GOATNET: every host is on the image before, verified by $PLAY_NAME; the pin still names the one it left"
+  if [ "$RC" = 0 ]; then note "$COMP on $GOATNET: $(rolled_who) is on the image before, verified by $PLAY_NAME; the pin still names the one it left"
   else note "$COMP on $GOATNET: NOT rolled back everywhere (see above)"; fi
   exit $RC
 fi
 if [ "$RELEASE_MODE" = rollback ]; then
-  note "rolling $COMP (artifact_type=release) to the previous file on every host of $NAME"
+  note "rolling $COMP (artifact_type=release) to the previous file on $(rolled_who) of $NAME"
   MOVED=0
   [ "$DRY" = 1 ] || confirm_run
   # The ladder judges what is deployed; this goes back to what ran before.
@@ -1052,7 +1064,7 @@ for h in os.environ["rb_hosts"].split():
   done
   if [ "$DRY" = 1 ]; then note "$COMP on $GOATNET: DRY: nothing was read or changed"; exit 0; fi
   if [ "$MOVED" = 0 ] && [ "$RC" = 0 ]; then note "$COMP on $GOATNET: nothing was rolled back — no group had a host"; RC=1; fi
-  if [ "$RC" = 0 ]; then note "$COMP on $GOATNET: every host is on the file before; the pin still names the one it left"
+  if [ "$RC" = 0 ]; then note "$COMP on $GOATNET: $(rolled_who) is on the file before; the pin still names the one it left"
   else note "$COMP on $GOATNET: NOT rolled back everywhere (see above)"; fi
   exit $RC
 fi
@@ -1151,9 +1163,8 @@ for G in $MEMBERS; do
       if [ "$DEPLOY_RC" != 0 ] && [ "${GOAT_DEPLOY_TRANSPORT_RETRY:-1}" != 0 ] && transport_failed "$LOG"; then
         note "$G: the connection dropped (log $LOG); re-opening the transport and running the play once more"
         [ "$TRANSPORT_KIND" != door ] || open_door || true
-        may_play "$G" && _may=0 || _may=$?
-        case "$_may" in 1|2) note "$G: the play did not run again — log $LOG"; RC=1 ;; esac
-        case "$_may" in 1) continue ;; 2) break ;; esac
+        may_play "$G" "its play had started and did not run again (log $LOG)" && _may=0 || _may=$?
+        case "$_may" in 1) RC=1; continue ;; 2) RC=1; break ;; esac
         mv "$LOG" "$LOG.first"
         run_play "$LOG"
       fi

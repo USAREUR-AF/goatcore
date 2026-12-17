@@ -36,7 +36,8 @@ setup() {
   printf '#!/usr/bin/env bash\ngrep -qxF "${*: -2:1}" "$STUBS/up"\n' > "$BIN/nc"
   inventory '"host-a":{"router_role":"A"},"host-b":{"router_role":"B"}'
   # names: what each host answers, "<host> <its name>"; a host with no line does not
-  # answer, one named UNREADABLE answers without a name, and REFUSED refuses the login.
+  # answer, one named UNREADABLE answers without a name, REFUSED refuses the login,
+  # and NOTEMP and FULL answer and cannot make ansible's temporary directory.
   cat > "$FIXTURE/ops/scripts/with-aws" <<'SH'
 #!/usr/bin/env bash
 shift 2
@@ -65,6 +66,8 @@ case "$cmd" in
       case "$kind" in
         names)
           if [ "$n" = REFUSED ]; then printf '%s | UNREACHABLE!: Failed to connect to the host via ssh: a banner\ngoat@192.0.2.2: Permission denied (publickey).\n' "$h"; rc=4
+          elif [ "$n" = NOTEMP ]; then echo "$h | UNREACHABLE!: Failed to create temporary directory. In some cases, you may have been able to authenticate"; rc=4
+          elif [ "$n" = FULL ]; then echo "$h | UNREACHABLE!: mkdir: cannot create directory: No space left on device"; rc=4
           elif [ "$n" = UNREADABLE ]; then echo "$h | FAILED | rc=1 | (stdout)  (stderr) not permitted"; rc=2
           else echo "$h | CHANGED | rc=0 | (stdout) GBNAME $n"; fi ;;
         standby)
@@ -215,6 +218,36 @@ PLAY="    rollback_via: play"
   [ "$(written)" = "" ]
   deploy --play-rollback
   [ "$status" -ne 0 ]; [ "$(written)" = "" ]
+  [[ "$output" == *"(not confirmed: host-b), so nothing was written on any host"* ]]
+  [[ "$output" == *"--group <group> --node <host>; confirmed: test_hosts: host-a"* ]]
+  declare_component "[test_hosts]" "$RELEASE"
+  deploy --release-rollback
+  [ "$status" -ne 0 ]; [ "$(written)" = "" ]
+  [[ "$output" == *"--group <group> --node <host>; confirmed: test_hosts: host-a"* ]]
+  # and that way goes on
+  deploy --release-rollback --group test_hosts --node host-a
+  [ "$status" -eq 0 ]; [ "$(written)" = "host-a " ]
+}
+
+@test "a host that answers and has a full or read-only disk is not called silent, and stops the run" {
+  for what in NOTEMP FULL; do
+    named host-b "$what"
+    deploy --play-rollback
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host-b: NOT confirmed: it answered, but its name could not be read"* ]]
+    [[ "$output" != *"no answer"* ]]
+    [ "$(written)" = "" ]
+  done
+  grep -q "No space left on device" "$BATS_TEST_TMPDIR"/*.identity
+}
+
+@test "rollback's list and status with --node read that machine alone" {
+  deploy --play-status --group test_hosts --node host-a
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"host-a: runs "* ]]; [[ "$output" != *"host-b"* ]]
+  declare_component "[test_hosts]" "$RELEASE"; : > "$STUBS/calls"
+  deploy --release-status --group test_hosts --node host-a
+  [ "$(cat "$STUBS/calls")" = "read host-a" ]
 }
 
 @test "a wrong name on a host that does not carry the component stops the run too" {
@@ -268,9 +301,12 @@ PLAY="    rollback_via: play"
 @test "a rollback with --node moves that machine alone, in both modes, whether the other is up or down" {
   deploy --play-rollback --group test_hosts --node host-a
   [ "$status" -eq 0 ]; [ "$(written)" = "host-a " ]
+  [[ "$output" == *"widget on test_site: host-a is on the image before"* ]]
   : > "$STUBS/written"; rm -f "$STUBS"/rolled-*; declare_component "[test_hosts]" "$RELEASE"
   deploy --release-rollback --group test_hosts --node host-a
   [ "$status" -eq 0 ]; [ "$(written)" = "host-a " ]
+  [[ "$output" == *"widget on test_site: host-a is on the file before"* ]]
+  [[ "$output" != *"every host"* ]]
   : > "$STUBS/written"; rm -f "$STUBS"/rolled-*; down host-b
   deploy --release-rollback --group test_hosts --node host-a
   [ "$status" -eq 0 ]; [ "$(written)" = "host-a " ]
@@ -360,9 +396,20 @@ $RELEASE"
   printf 'host-a other-host\nhost-b host-b\nhost-c host-c\n' > "$STUBS/drop-play"
   deploy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"the play did not run again"* ]]
+  [[ "$output" == *"its play had started and did not run again"* ]]
+  [[ "$output" == *"--group test_hosts --node <host> (confirmed: host-b)"* ]]
+  [[ "$output" != *"nothing changed"* ]]
   [ "$(grep -c '^play' "$STUBS/calls")" = 1 ]
   [ "$(written)" = "" ]
+}
+
+@test "the connection drops during the play and the host stays down: the note does not say that nothing changed" {
+  printf 'host-b host-b\n' > "$STUBS/drop-play"
+  deploy
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no answer from host-a, so its play had started and did not run again (log "* ]]
+  [[ "$output" != *"nothing changed"* ]]
+  [ "$(grep -c '^play' "$STUBS/calls")" = 1 ]
 }
 
 @test "the connection drops and the host is back with its name: the play runs once more" {
