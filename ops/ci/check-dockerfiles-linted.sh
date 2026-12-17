@@ -70,7 +70,7 @@ self_test() {
     [ -z "$got" ] || { echo "self-test: expected nothing refused after the rename, got: $got" >&2; exit 1; }
     # A workflow that names the paths and the --list call only in comments lints nothing.
     printf '%s\n' "# paths: - '**/Dockerfile' - '**/Dockerfile.*' - '**/*.Dockerfile'" \
-      "# mapfile -t files < <(ops/ci/check-dockerfiles-linted.sh --list)" \
+      "# files < <(ops/ci/check-dockerfiles-linted.sh --list)" \
       'on:' '  pull_request:' '    paths:' "      # - '**/Dockerfile'" \
       "      # - '**/Dockerfile.*'" "      # - '**/*.Dockerfile'" \
       'jobs:' '  lint:' '    steps:' '      - run: echo nothing linted' > commented.yml
