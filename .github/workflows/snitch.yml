@@ -481,17 +481,6 @@ jobs:
             echo "::error::$OUT holds $lines SBOM attestations; SHA256SUMS names $assets binaries"
             exit 1
           fi
-      - name: Upload manifest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: snitch-checksums
-          path: |
-            SHA256SUMS
-            SHA256SUMS.cosign-bundle
-            *.sigstore.json
-            *.intoto.jsonl
-          if-no-files-found: error
-          retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snitch-signatures
