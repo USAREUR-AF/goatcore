@@ -1772,6 +1772,54 @@ esac
     }
 
     #[test]
+    fn a_run_while_another_run_holds_the_lock_is_refused() {
+        let dir = two_goatnets("locked", 0);
+        std::fs::create_dir_all(dir.join(RECORDS)).unwrap();
+        let held = std::fs::File::create(dir.join(RECORDS).join(".mitigate.lock")).unwrap();
+        held.lock().unwrap();
+        for lift in [false, true] {
+            let why = refused(&run_with(&dir, &opts(lift, None), &all_reachable).unwrap());
+            assert!(why.contains(".mitigate.lock"), "{why}");
+        }
+        assert!(!dir.join("plays.log").exists(), "no play runs");
+        assert!(open_record(&dir, "zenoh-router").unwrap().is_none());
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_open_records_are_refused_until_the_run_names_one() {
+        let dir = two_goatnets("two-open", 1);
+        thrown_on_alpha_and_bravo(&dir, FIRST);
+        thrown_on_alpha_and_bravo(&dir, SECOND);
+        for lift in [false, true] {
+            let why = refused(&run_with(&dir, &opts(lift, None), &all_reachable).unwrap());
+            assert!(
+                why.contains(FIRST) && why.contains(SECOND) && why.contains("--record"),
+                "{why}"
+            );
+        }
+        let unknown = "zenoh-router-20261216T999999Z";
+        let why = refused(&run_with(&dir, &opts(true, Some(unknown)), &all_reachable).unwrap());
+        assert!(why.contains(unknown), "{why}");
+        assert!(!dir.join("plays.log").exists(), "no play runs");
+
+        let r = run_with(&dir, &opts(true, Some(FIRST)), &all_reachable).unwrap();
+        assert!(r.ok, "{:?}", r.checks);
+        let read = |stem: &str| -> Record {
+            let p = dir.join(RECORDS).join(format!("{stem}.yaml"));
+            serde_yaml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        assert_eq!(read(FIRST).state, "lifted");
+        assert_eq!(
+            read(SECOND).state,
+            "thrown",
+            "the record not named is left as it was"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_lift_that_stops_before_it_confirms_leaves_the_record_partial() {
         let nets = vec!["zagros".to_string()];
         let mut rec = Record::default();
