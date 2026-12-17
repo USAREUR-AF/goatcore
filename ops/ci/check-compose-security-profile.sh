@@ -636,6 +636,14 @@ EOF
   unread '' "$a" '{% if off %}x-a: 1\n{% endif %}\n  f:\n    image: x\n' || return 1
   unread '' "$a" '{% if off %}x-a: 1{% endif %}\n  f:\n    image: x\n' || return 1
   unread '' "$a" '  {% if on %}\nf:\n    image: x\n  {% endif %}\n' || return 1
+  unread '{% raw %}\n# {#\n{% endraw %}\n' "  f:\n    image: x\n# #}\nx-k:\n  services:\n$(svc a | sed 's/^/  /')\n" '' || return 1
+  unread "#jinja2: comment_start_string: '[#', comment_end_string: '#]'\n" "$a" '  # {#\n  f:\n    image: x\n  # #}\n' || return 1
+  unread "$sm$pm{% set (q, p) = (1, s) %}\n" "$a" "$(svc f)\n    ports:\n{{ p('f') }}\n" || return 1
+  unread '' "$a" '{% if off %}\nx-a: {}\n{% endif %}\n{{ extra }}\n' || return 1
+  unread "{% macro p(x) %}\n      - \"{{ '{% endmacro' }}\"\n  g:\n    image: x\n{% endmacro %}\n" "$a" "$(svc f)\n    ports:\n{{ p(80) }}\n" || return 1
+  unread "$sm$pm{% with p = s %}\n" "$a" "$(svc f)\n    ports:\n{{ p('g') }}\nnetworks:\n  n: {}\n{% endwith %}\n" || return 1
+  unread "$sm$pm{% macro w() %}\n{{ caller(s) }}\n{% endmacro %}\n{% call(p) w() %}\n" "$a" "$(svc f)\n    ports:\n{{ p('g') }}\nnetworks:\n  n: {}\n{% endcall %}\n" || return 1
+  unread "$sm$pm{% macro w(p) %}\n" "$a" "$(svc f)\n    ports:\n{{ p('g') }}\nnetworks:\n  n: {}\n{% endmacro %}\n{{ w(s) }}\n" || return 1
   # A load statement written inside a Jinja comment loads nothing.
   { printf '{# no {%% include "x.j2" %%} here #}\nservices:\n'; svc a; } >"$g"
   expect 0 "a load statement inside a Jinja comment was refused" || return 1
