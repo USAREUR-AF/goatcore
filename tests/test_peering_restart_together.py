@@ -13,6 +13,7 @@ the restart owed to the next one.
 The roles' own handlers run here against a stand-in docker that records each
 call; nothing leaves the machine.
 """
+import fcntl
 import json
 import os
 import shutil
@@ -229,22 +230,46 @@ def test_a_failed_restart_keeps_its_mark_for_the_next_run(tmp_path):
     assert not (tmp_path / "core-1" / "owed" / "goat-fed-republisher-ally").exists(), "the core's restart succeeded"
 
 
+def one_machine(tmp, **hostvars):
+    """An edge and a core that are the same machine: one directory of marks, which is returned."""
+    two_hosts(tmp)
+    inv = json.loads((tmp / "inventory.yml").read_text())
+    groups = inv["all"]["children"]
+    shared = tmp / "edge-1" / "owed"
+    groups["peering_cores"]["hosts"]["core-1"]["goat_restart_owed_dir"] = str(shared)
+    groups["peering_edges"]["hosts"]["edge-1"].update(hostvars)
+    groups["peering_cores"]["hosts"]["core-1"].update(hostvars)
+    (tmp / "inventory.yml").write_text(json.dumps(inv))
+    (shared / "goat-fed-republisher-ally").write_text("/opt/goat-fed-republisher-ally\n")
+    return shared
+
+
 @needs_ansible
 def test_an_edge_and_a_core_on_one_machine_restart_each_stack_once(tmp_path):
-    # One machine, one directory of marks, and the task runs for both hosts at once. The
-    # stand-in docker takes a second, so without the lock the second copy would restart
-    # the stack the first is still restarting.
-    two_hosts(tmp_path)
-    inv = json.loads((tmp_path / "inventory.yml").read_text())
-    shared = tmp_path / "edge-1" / "owed"
-    inv["all"]["children"]["peering_cores"]["hosts"]["core-1"]["goat_restart_owed_dir"] = str(shared)
-    (tmp_path / "inventory.yml").write_text(json.dumps(inv))
-    (shared / "goat-fed-republisher-ally").write_text("/opt/goat-fed-republisher-ally\n")
-    out = last_play(tmp_path, True, fake_docker_seconds=1)
+    # The task runs for both hosts at once. The stand-in docker takes three seconds a
+    # stack, so without the lock the second copy would restart the stack the first is
+    # still restarting; with it the second waits, and the run says so.
+    shared = one_machine(tmp_path)
+    out = last_play(tmp_path, True, fake_docker_seconds=3)
     assert out.returncode == 0, out.stdout + out.stderr
+    assert f"s for another restart on this host ({shared}/.lock)" in out.stdout, out.stdout
     assert sorted(docker_calls(tmp_path)) == ["compose --project-directory /opt/goat-fed-republisher-ally restart",
                                               "compose --project-directory /opt/goat-zenoh-edge-ally restart"]
     assert [f.name for f in shared.iterdir()] == [".lock"], "both marks cleared"
+
+
+@needs_ansible
+def test_a_restart_that_never_ends_fails_the_waiting_run_and_restarts_nothing(tmp_path):
+    shared = one_machine(tmp_path, goat_restart_owed_wait_seconds=1)
+    with open(shared / ".lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        out = last_play(tmp_path, True)
+    text = out.stdout + out.stderr
+    assert out.returncode != 0, text
+    assert f"another restart on this host has held {shared}/.lock for 1 s; this task restarted nothing." in text, text
+    assert f"fuser -v {shared}/.lock" in text and "journalctl -u docker" in text, text
+    assert docker_calls(tmp_path) == [], "nothing was restarted"
+    assert sorted(f.name for f in shared.glob("goat-*")) == ["goat-fed-republisher-ally", "goat-zenoh-edge-ally"], "both restarts stay owed"
 
 
 @needs_ansible
