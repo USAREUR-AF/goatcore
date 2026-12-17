@@ -33,13 +33,15 @@ unlisted() {
 }
 
 # What the workflow at $1 is missing: one line each, nothing when it is whole.
+# Comment lines do not count: a path or a call named only in a comment does nothing.
 workflow_problems() {
-  local glob
+  local glob code
+  code=$(grep -vE '^[[:space:]]*#' "$1")
   for glob in "'**/Dockerfile'" "'**/Dockerfile.*'" "'**/*.Dockerfile'"; do
-    grep -qF -- "- $glob" "$1" ||
+    grep -qF -- "- $glob" <<< "$code" ||
       echo "check-dockerfiles-linted: the pull_request paths of $1 miss $glob"
   done
-  grep -qF 'ops/ci/check-dockerfiles-linted.sh --list' "$1" ||
+  grep -qF '<(ops/ci/check-dockerfiles-linted.sh --list)' <<< "$code" ||
     echo "check-dockerfiles-linted: $1 does not lint the files ops/ci/check-dockerfiles-linted.sh --list names"
 }
 
