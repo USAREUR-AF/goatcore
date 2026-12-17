@@ -7113,8 +7113,8 @@ fn identity_resync_patch(
 
 /// Native Ory OIDC leg (P2.4): create the person's Kratos identity on the site
 /// Thor, directly over SSH, with no Ansible. Mirrors the playbook's Phase 2 —
-/// idempotent GET-by-email, `POST /admin/identities`, optional passkey recovery
-/// link. Returns `Ok(None)` when the leg doesn't apply (ory_site disabled, the
+/// idempotent GET-by-email, `POST /admin/identities`; it mints no recovery
+/// link or code (only the id console mints one). Returns `Ok(None)` when the leg doesn't apply (ory_site disabled, the
 /// env has no native Ory config, this env isn't in `ory_site.sites`, or dry-run).
 /// Returns `Err` on a hard failure — the CALLER runs this AFTER the Zenoh mint so
 /// an Ory failure leaves a usable Zenoh/NetBird bundle (surfaced loudly, never
