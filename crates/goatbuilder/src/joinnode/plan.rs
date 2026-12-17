@@ -1217,9 +1217,14 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(repo.join("ops/goatbuilder")).unwrap();
+        let state = root.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let state_yaml = state.display().to_string().replace('\'', "''");
         std::fs::write(
             repo.join("ops/goatbuilder/goatbuilder.yaml"),
-            format!("deploy:\n  ssh_user: \"u$(touch${{IFS}}{m})\"\n  aws_profile: \"p$(touch${{IFS}}{m})\"\n"),
+            format!(
+                "deploy:\n  ssh_user: \"u$(touch${{IFS}}{m})\"\n  aws_profile: \"p$(touch${{IFS}}{m})\"\n  state_dir: '{state_yaml}'\n"
+            ),
         )
         .unwrap();
         // Stand-ins for every program the phases start, each recording its argv.
@@ -1315,6 +1320,7 @@ mod tests {
             }
         }
         assert!(ran > 20, "{ran} commands");
+        assert!(state.join("endstate-zagros-b.json").is_file());
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             argv.lines().any(|l| l == founder),
