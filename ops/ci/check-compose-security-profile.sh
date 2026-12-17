@@ -58,11 +58,18 @@ FLOW = []  # line numbers of a services key written in flow style, which this ch
 
 def services(lines):
     """(name, first line number, body lines) for each key under services:."""
+    for n, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith('#') or line.strip() == '---' \
+                or re.match(r'^\s*\{[{%#]', line):
+            continue
+        if re.match(r'^\s*\{', line):
+            FLOW.append(n + 1)  # the whole document is a flow mapping
+        break
     out, i = [], 0
     while i < len(lines):
         m = KEY.match(lines[i])
         if m and m.group(2).strip().strip('"\'') == 'services' \
-                and lines[i][m.end():].split(' #', 1)[0].strip():
+                and uncomment(lines[i][m.end() - len(m.group(3)):]).strip():
             FLOW.append(i + 1)
             i += 1
         elif m and m.group(2).strip().strip('"\'') == 'services' and not m.group(3).strip():
@@ -96,13 +103,32 @@ def role_defaults(rel):
             return open(r, encoding='utf-8').read()
     return None
 
+def flow_keys(flow):
+    """The keys of a one-line flow mapping, its own level only: {a: 1, g: {b: 2}} gives a, g."""
+    keys, depth, q, start = [], 0, None, 1
+    for n, c in enumerate(flow):
+        if q:
+            q = None if c == q else q
+        elif c in '"\'':
+            q = c
+        elif c in '{[':
+            depth += 1
+        elif c in '}]':
+            if depth == 1:
+                keys.append(flow[start:n])
+            depth -= 1
+        elif c == ',' and depth == 1:
+            keys.append(flow[start:n])
+            start = n + 1
+    return [k.split(':', 1)[0].strip().strip('"\'') for k in keys if ':' in k]
+
 def defaults_entry(text, var, svc):
     """True when var is a mapping in the defaults text holding key svc."""
     m = re.search(r'^' + re.escape(var) + r':[ \t]*(\{[^\n]*\})?[ \t]*$', text, re.M)
     if not m:
         return False
     if m.group(1):
-        return re.search(r'[{,]\s*["\']?' + re.escape(svc) + r'["\']?\s*:', m.group(1)) is not None
+        return svc in flow_keys(m.group(1))
     block = text[m.end():].split('\n')
     child = None
     for line in block[1:]:
@@ -364,7 +390,7 @@ EOF
   printf 'services:\n  d:\n    image: x\n    pids_limit: 100\n' >"$t/ops/compose/x/compose.pids.yml"
   echo "ops/compose/x/compose.pids.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
   expect 1 "a listed file with a service-level pids_limit passed" || return 1
-  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key and a stale list line fail; comments are allowed and never count)"
+  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a nested pids entry and a stale list line fail; comments are allowed and never count)"
 )
 
 if [ "${1:-}" = "--self-test" ]; then
