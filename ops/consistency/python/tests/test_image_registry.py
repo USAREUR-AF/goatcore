@@ -38,7 +38,6 @@ def test_served_from_qualifies_and_keeps_the_digest():
     assert resolve.served_from("ghcr.io/o/x" + D, REG) == REG + "/ghcr.io/o/x" + D
     assert resolve.served_from("redis" + D, REG) == REG + "/docker.io/library/redis" + D
     assert resolve.served_from("example/proxy" + D, REG) == REG + "/docker.io/example/proxy" + D
-    assert resolve.served_from("localhost:5000/x" + D, REG) == REG + "/localhost:5000/x" + D
 
 
 def test_only_the_naming_goatnet_moves_and_only_images():
@@ -59,22 +58,41 @@ def test_unset_moves_nothing_and_is_idempotent():
     assert resolve.resolve(comps["hub"], "m", "g") == ("redis" + D, None)
 
 
-def test_loopback():
-    assert resolve.registry_is_loopback("127.0.0.1:5000/goat")
-    assert resolve.registry_is_loopback("localhost:5000/goat")
-    assert not resolve.registry_is_loopback(REG)
+def test_loopback_is_localhost_or_an_address_in_127_0_0_0_8():
+    for reg in ("127.0.0.1:5000/goat", "127.1.2.254:5000/goat", "localhost:5000/goat"):
+        assert resolve.registry_is_loopback(reg), reg
+    for reg in (REG, "127.example.internal:5443/goat", "127.0.0.256:5443/goat",
+                "127.0.0:5443/goat", "localhost.example.internal:5443/goat"):
+        assert not resolve.registry_is_loopback(reg), reg
     assert resolve.registry_host(REG) == "registry.example.internal:5443"
 
 
+def refused(reg):
+    goatnets, comps = table(reg)
+    try:
+        resolve.apply_image_registry(goatnets, comps)
+    except SchemaError as e:
+        return str(e)
+    raise AssertionError("accepted %r" % (reg,))
+
+
 def test_a_malformed_registry_is_refused():
-    for bad in ("https://r.example.internal/goat", "r.example.internal", 5, None):
-        goatnets, comps = table(bad)
-        try:
-            resolve.apply_image_registry(goatnets, comps)
-        except SchemaError as e:
-            assert "must be <host>[:<port>]/<namespace>" in str(e)
-        else:
-            raise AssertionError("accepted %r" % (bad,))
+    for bad in ("https://r.example.internal/goat", "r.example.internal", 5, None,
+                REG + "\n", "\n" + REG):
+        assert "must be <host>:<port>/<namespace>" in refused(bad), bad
+
+
+def test_a_registry_that_is_not_loopback_names_its_port():
+    for bad in ("registry/goat", "registry.example.internal/goat", "127.example.internal/goat"):
+        assert "names no port" in refused(bad), bad
+    for reg in ("localhost/goat", "127.0.0.1/goat", REG):
+        assert resolve.image_registry_problem(reg) is None, reg
+
+
+def test_a_port_outside_1_65535_is_refused():
+    assert "outside 1-65535" in refused("registry.example.internal:99999/goat")
+    assert "outside 1-65535" in refused("registry.example.internal:0/goat")
+    assert resolve.image_registry_problem("registry.example.internal:65535/goat") is None
 
 
 if __name__ == "__main__":

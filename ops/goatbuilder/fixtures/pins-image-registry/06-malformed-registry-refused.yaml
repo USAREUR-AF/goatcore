@@ -1,4 +1,4 @@
-# A registry that is not <host>[:<port>]/<namespace>.
+# A registry that is not <host>:<port>/<namespace>.
 # expect: 2 must be <host>
 goatnets:
   zagros:

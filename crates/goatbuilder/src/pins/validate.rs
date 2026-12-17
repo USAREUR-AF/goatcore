@@ -377,6 +377,44 @@ pub fn check_image_registry(p: &Paths, t: &Table) -> Result<()> {
                     if !is_digest(&v) {
                         return die(format!("component '{cname}' resolves to '{v}' for '{m}', a tag: goatnet '{gn}' names `image_registry:`, which is filled by digest only. Pin the deviation by digest (@sha256:...)"));
                     }
+                    let upstream = v.get(registry.len() + 1..).unwrap_or("");
+                    let first = upstream.split('/').next().unwrap_or("");
+                    if first == registry_host(&registry) {
+                        return die(format!("component '{cname}' names '{upstream}' for '{m}', already under goatnet '{gn}''s `image_registry: {registry}`: the table names the upstream reference, and the render puts it under the registry"));
+                    }
+                    if first.contains(':') {
+                        return die(format!("component '{cname}' names '{upstream}' for '{m}', an upstream registry with a port: under goatnet '{gn}''s `image_registry:` it would not be a valid image reference"));
+                    }
+                }
+            }
+        }
+        let rendered = if registry_is_loopback(&registry) {
+            ""
+        } else {
+            registry_host(&registry)
+        };
+        for m in &members {
+            for path in sorted_yml(&p.group_vars().join(m)) {
+                if path.file_name().is_some_and(|n| n == GENERATED_BASENAME) {
+                    continue;
+                }
+                let data = read_yaml(&path)?;
+                let Some(set) = get(&data, "docker_engine_image_registry") else {
+                    continue;
+                };
+                let set = if set.is_null() {
+                    String::new()
+                } else {
+                    py_str(set)
+                };
+                if set != rendered {
+                    let shown = if rendered.is_empty() {
+                        "none".to_string()
+                    } else {
+                        format!("'{rendered}'")
+                    };
+                    let file = p.rel(&path);
+                    return die(format!("{file} sets docker_engine_image_registry: '{set}', but goatnet '{gn}' names `image_registry: {registry}`, which renders {shown} in {GENERATED_BASENAME}: the hosts would trust one registry and pull from another. Remove the line from {file}"));
                 }
             }
         }

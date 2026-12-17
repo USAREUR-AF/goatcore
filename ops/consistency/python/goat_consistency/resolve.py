@@ -127,27 +127,46 @@ def group_components(placement, member):
     return comps or None
 
 
-# A goatnet whose row names `image_registry: <host>[:<port>]/<namespace>` pulls
+# A goatnet whose row names `image_registry: <host>:<port>/<namespace>` pulls
 # every image pin from its own registry (ADR 1350,
 # docs/design/goat-image-registry.md section 4): the pin keeps its upstream name
 # and digest under the namespace, `ghcr.io/o/x@sha256:d` becoming
 # `<registry>/ghcr.io/o/x@sha256:d`, so one namespace holds images from any
 # upstream without two of them colliding. load_tables records the registry on
 # each image component under REGISTRY_KEY, which no table may write itself;
-# resolve() rewrites the value it returns. Unset, nothing moves.
+# resolve() rewrites the value it returns. Unset, nothing moves. The port is
+# required unless the host is loopback: Docker reads a first path part with no
+# dot or port as a Docker Hub namespace, and the docker-engine role's certs.d
+# directory is named <host>:<port>.
 REGISTRY_KEY = "_image_registry"
-IMAGE_REGISTRY_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+$")
+IMAGE_REGISTRY_RE = re.compile(r"[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+")
+LOOPBACK_V4_RE = re.compile(r"127(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}")
 
 
 def registry_host(registry):
-    """The <host>[:<port>] of an image_registry value: the certs.d directory name."""
+    """The <host>:<port> of an image_registry value: the certs.d directory name."""
     return registry.split("/", 1)[0]
 
 
 def registry_is_loopback(registry):
-    """Docker reaches a loopback registry over plain HTTP with no certs.d entry."""
+    """Docker reaches a loopback registry over plain HTTP with no certs.d entry:
+    localhost, or an IPv4 address in 127.0.0.0/8."""
     host = registry_host(registry).split(":", 1)[0]
-    return host == "localhost" or host.startswith("127.")
+    return host == "localhost" or LOOPBACK_V4_RE.fullmatch(host) is not None
+
+
+def image_registry_problem(reg):
+    """Why `reg` is not a usable image_registry value, or None."""
+    if not isinstance(reg, str) or not IMAGE_REGISTRY_RE.fullmatch(reg):
+        return "must be <host>:<port>/<namespace>"
+    host = registry_host(reg)
+    if ":" in host:
+        port = int(host.split(":", 1)[1])
+        if not 1 <= port <= 65535:
+            return "names port %d, outside 1-65535" % port
+    elif not registry_is_loopback(reg):
+        return "names no port; a registry that is not loopback must be <host>:<port>/<namespace>"
+    return None
 
 
 def served_from(ref, registry):
@@ -168,10 +187,11 @@ def apply_image_registry(goatnets, components):
         if "image_registry" not in (gspec or {}):
             continue
         reg = gspec["image_registry"]
-        if not isinstance(reg, str) or not IMAGE_REGISTRY_RE.match(reg):
-            die("goatnet '%s': `image_registry:` '%s' must be <host>[:<port>]/<namespace>, "
-                "such as registry.example.internal:5443/goat (docs/design/goat-image-registry.md)"
-                % (gn, reg))
+        why = image_registry_problem(reg)
+        if why:
+            die("goatnet '%s': `image_registry:` '%s' %s, such as "
+                "registry.example.internal:5443/goat (docs/design/goat-image-registry.md)"
+                % (gn, reg, why))
         regs[gn] = reg
     for spec in components.values():
         if isinstance(spec, dict):
@@ -689,10 +709,36 @@ def check_image_registry(goatnets, components):
                 continue
             for m in members:
                 value, _dev = resolve(spec, m, gn)
-                if value is not None and not DIGEST_RE.search(str(value)):
+                if value is None:
+                    continue
+                if not DIGEST_RE.search(str(value)):
                     die("component '%s' resolves to '%s' for '%s', a tag: goatnet '%s' names "
                         "`image_registry:`, which is filled by digest only. Pin the deviation "
                         "by digest (@sha256:...)" % (cname, value, m, gn))
+                upstream = str(value)[len(registry) + 1:]
+                first = upstream.split("/", 1)[0]
+                if first == registry_host(registry):
+                    die("component '%s' names '%s' for '%s', already under goatnet '%s''s "
+                        "`image_registry: %s`: the table names the upstream reference, and "
+                        "the render puts it under the registry" % (cname, upstream, m, gn, registry))
+                if ":" in first:
+                    die("component '%s' names '%s' for '%s', an upstream registry with a "
+                        "port: under goatnet '%s''s `image_registry:` it would not be a valid "
+                        "image reference" % (cname, upstream, m, gn))
+        rendered = "" if registry_is_loopback(registry) else registry_host(registry)
+        for m in members:
+            for path in sorted(glob.glob(os.path.join(GROUP_VARS, m, "*.yml"))):
+                if os.path.basename(path) == GENERATED_BASENAME:
+                    continue
+                data = read_yaml(path)
+                if "docker_engine_image_registry" in data and \
+                        str(data["docker_engine_image_registry"] or "") != rendered:
+                    die("%s sets docker_engine_image_registry: '%s', but goatnet '%s' names "
+                        "`image_registry: %s`, which renders %s in %s: the hosts would trust "
+                        "one registry and pull from another. Remove the line from %s"
+                        % (rel(path), data["docker_engine_image_registry"] or "", gn, registry,
+                           ("'%s'" % rendered) if rendered else "none", GENERATED_BASENAME,
+                           rel(path)))
         if registry_is_loopback(registry):
             continue
         if all_scope is None:

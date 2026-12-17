@@ -17,7 +17,7 @@ how it is built.
 | the site bundle: every pinned image by digest in one OCI image layout | `crates/goatbuilder/src/bundle.rs`, [`site-bundle.md`](site-bundle.md) | the offline fill source (ADR 1277 decision 6) |
 | the site-cache host: package cache and a Docker Hub pull-through cache | `roles/apt-cacher-ng`, `roles/docker-registry-mirror`, `roles/site-cache-client` | where the registry runs |
 | the internal X.509 CA and `cert-sign` (`serverAuth`, `clientAuth`) | [`internal-tls-ca.md`](internal-tls-ca.md), `ops/enrollment/cmd/cert-sign/` | the registry's server certificate and each host's client certificate |
-| the per-host pull preflight | `ops/ansible/tasks/ghcr-pull-preflight.yml` | reads each pinned image from the registry before a deploy changes a host |
+| the per-host pull preflight | `ops/ansible/tasks/ghcr-pull-preflight.yml` | reads each pinned image from the registry before a deploy changes a host (designed, build step 5; today it reads only `ghcr.io/<org>` references and skips a rewritten pin) |
 
 The per-site registry with a cloud sync timer (`ops/oci-substrate/`,
 `roles/oci-substrate-*`) is switched off and is not used or changed here.
@@ -124,15 +124,18 @@ The renderer (`ops/pins/generate-pins.py` and `goatbuilder pins`, held equal by
 `ops/goatbuilder/parity-pins-image-registry.sh`) also writes
 `docker_engine_image_registry: "<host>:<port>"` into each member's `pins.yml`,
 so the pins and the `certs.d` directory of section 5 cannot name two
-registries. It refuses:
+registries: a member file that sets another value is refused. It refuses:
 
 | Table | Refusal |
 |---|---|
-| `image_registry` not `<host>[:<port>]/<namespace>` | names the expected shape |
+| `image_registry` not `<host>:<port>/<namespace>` (the port may be left out only for a loopback host), or a port outside 1-65535 | names the expected shape |
+| a member's group_vars file other than `pins.yml` setting `docker_engine_image_registry` to a value other than the rendered one | names the file |
+| an image value already under the goatnet's registry (`goatbuilder adopt` takes the registry prefix off a running reference it declares) | names the component; the table names the upstream reference |
+| an image whose upstream reference names a registry with a port (`localhost:5000/x`) | names the component; under the registry it is not a valid reference |
 | a non-loopback registry, and a member whose group_vars set no `docker_engine_image_registry_ca_src`, `_client_cert_src` or `_client_key_src` | names the member and the missing settings |
 | an image of that goatnet pinned by tag | names the component and member; the registry is filled by digest |
 
-A loopback registry (`127.0.0.0/8`, `localhost`) gets no `certs.d` entry.
+A loopback registry (an IPv4 address in `127.0.0.0/8`, or `localhost`) gets no `certs.d` entry.
 Unset, nothing is rewritten and the render is byte-identical.
 
 Built: the rewrite and the refusals above, for every image component of the pin
@@ -165,8 +168,8 @@ certificate settings are the member's own group_vars.
 
 | Case | What happens |
 |---|---|
-| Registry down | Hosts keep running; images already held by digest are not pulled. A deploy that needs a new image fails its preflight in seconds, naming the registry |
-| Host without a valid client certificate | The pull is refused at the TLS handshake; the preflight names the certificate path |
+| Registry down | Hosts keep running; images already held by digest are not pulled. Designed (build step 5): a deploy that needs a new image fails its preflight in seconds, naming the registry. Built today: the preflight skips a rewritten pin, so the deploy fails closed at the pull, after its play has begun |
+| Host without a valid client certificate | The pull is refused at the TLS handshake. Designed (build step 5): the preflight names the certificate path first |
 | Fill copy changes a digest | The fill stops before any host changes, naming the image |
 | Offline: a goatcore image's attestations are missing from the bundle | The fill refuses that image, naming it; the bundle is rebuilt on a connected machine |
 | Roll back the registry | Unset `image_registry` and render: pins return to their upstream references. Connected, hosts pull them from upstream. Offline, upstream is unreachable: each affected host first loads the pinned images from the site bundle, which names each image by its pin so `docker load` registers it under the upstream reference (the load `standup --bundle` and `join-node --bundle` run before the pre-pull, [`site-bundle.md`](site-bundle.md)); then the deploy uses them without a pull |
