@@ -78,6 +78,8 @@ EXPRESSION_LINE = re.compile(r'^\s*(\{\{ \}\}\s*)+$')
 # The Jinja statements main's compose templates use under services; any other is refused there.
 STATEMENTS = {'if', 'elif', 'else', 'endif', 'for', 'endfor', 'set'}
 LOAD_STATEMENTS = {'include', 'import', 'from', 'extends'}
+# The statement words main's compose templates use anywhere in the file; any other is refused.
+FILE_STATEMENTS = STATEMENTS | {'macro', 'endmacro'}
 
 def jinja_spans(text):
     """(kind, start, end) of each Jinja expression ('{'), statement ('%') and comment ('#').
@@ -143,15 +145,25 @@ def views(lines):
 def list_macros(lines, statements):
     """Names of the macros whose every definition, Jinja tags aside, is only list entries, and
     which no set or for statement in the file binds again."""
-    ok, text = {}, '\n'.join(lines)
-    for m in re.finditer(r'\{%[-+]?\s*macro\s+(\w+)\s*\(.*?%\}(.*?)\{%[-+]?\s*endmacro', text, re.S):
-        body = [l for l in views(m.group(2).split('\n'))[0] if l.strip()]
-        listed = bool(body) and all(re.match(r'^\s*- ', l) for l in body)
-        ok[m.group(1)] = ok.get(m.group(1), True) and listed
+    ok, text, opened = {}, '\n'.join(lines), []
+    # Each macro's body runs to its own endmacro statement, as the tokenizer finds them.
+    for kind, a, b in jinja_spans(text):
+        word = statement_word(text[a:b]) if kind == '%' else ''
+        if word == 'macro':
+            m = re.match(r'\{%[-+]?\s*macro\s+(\w+)\s*\(([^)]*)\)?', text[a:b])
+            opened.append((m.group(1) if m else '', b))
+            # A name in the parameter list stands for whatever the caller passes in that body.
+            for name in re.findall(r'(\w+)\s*(?:=[^,]*)?(?:,|$)', m.group(2) or '') if m else []:
+                ok[name] = False
+        elif word == 'endmacro' and opened:
+            name, start = opened.pop()
+            body = [l for l in views(text[start:a].split('\n'))[0] if l.strip()]
+            listed = bool(body) and all(re.match(r'^\s*- ', l) for l in body)
+            ok[name] = ok.get(name, True) and listed
     for _, tag, _, _ in statements:
-        m = re.match(r'\{%[-+]?\s*(set|for)\s+([\w\s,]+?)\s*(=|\bin\b|%)', tag)
+        m = re.match(r'\{%[-+]?\s*(set|for)\s+([\w\s,()]+?)\s*(=|\bin\b|%)', tag)
         if m:
-            for name in re.split(r'[\s,]+', m.group(2).strip()):
+            for name in re.findall(r'\w+', m.group(2)):
                 ok[name] = False
     return {name for name, listed in ok.items() if listed}
 
@@ -179,7 +191,9 @@ def resumes(statements, masked, i, base):
                         text = views([after])[1][0]
                         if not uncomment(text).strip():
                             text = next((uncomment(t) for t in masked[at + 1:] if uncomment(t).strip()), '')
-                        if text and len(text) - len(text.lstrip()) > base:
+                        if text and (len(text) - len(text.lstrip()) > base
+                                     or EXPRESSION_LINE.match(text)):
+                            # Indented text, or a line of expressions, which can write a service.
                             out.append(line + 1)
     return out
 
@@ -427,7 +441,22 @@ for rel in files:
     FLOW.clear()
     STRAY.clear()
     found = services(lines)
+    if lines and lines[0].startswith('#jinja2:'):
+        # A first line of this form lets Ansible change the template's delimiters.
+        files_bad.add(rel)
+        fails.append(f'{rel}:1: sets Jinja options on its first line; a compose template uses the defaults')
     for n, tag, _, _ in views(lines)[2]:
+        word = statement_word(tag)
+        if word not in FILE_STATEMENTS | LOAD_STATEMENTS | {'raw'}:
+            # A statement main's compose templates do not use can bind or write what this
+            # check reads otherwise.
+            files_bad.add(rel)
+            fails.append(f'{rel}:{n + 1}: uses the Jinja statement {word or tag[:20]!r}; a compose template '
+                         'uses only ' + ', '.join(sorted(FILE_STATEMENTS)))
+        if statement_word(tag) == 'raw':
+            # Text inside a raw block is output as written, where this check reads Jinja.
+            files_bad.add(rel)
+            fails.append(f'{rel}:{n + 1}: holds a raw block; a compose template writes its text plainly')
         if statement_word(tag) in LOAD_STATEMENTS:
             # Another template's text is not read here; a compose template stands alone.
             files_bad.add(rel)
