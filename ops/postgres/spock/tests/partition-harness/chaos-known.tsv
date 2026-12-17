@@ -105,6 +105,7 @@ oneway	cross-c3-offboard-at-a-reissue-at-b	harness error: the scenario's steps e
 oneway	cross-c3-offboard-at-a-reissue-at-b	spock.exception_log / spock.resolutions rows outside the expected set	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	cross-x5-revoke-at-a-mint-at-b	harness error: the scenario's steps exited 1	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	hydra-x11-consent-revoke-reaches-b	b: the subject's consents and tokens after heal: got '1 3', want '0 0'	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
+oneway	kratos-c2-identity-seen-both-sides	b: its own row while cut off: got 'site_a,site_b', want 'site_b'	oneway keeps A->B, so A's write reaches B during the cut (seen in nightly run 49958803131 on main and run 49876654883 on #3645)
 oneway	kratos-c2-owner-edit-at-a-save-at-b	a: B's password from the cut signs in	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	kratos-c2-owner-edit-at-a-save-at-b	a: the owner's password does not sign in	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
 oneway	kratos-c2-owner-edit-at-a-save-at-b	b: B's password from the cut signs in	oneway keeps A->B, so A's write reaches B during the cut (seen in all three runs on #3284)
