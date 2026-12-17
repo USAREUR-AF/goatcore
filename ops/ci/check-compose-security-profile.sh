@@ -54,11 +54,12 @@ def compose_files():
             if NAME.match(f) or ('templates' in parts and 'compose' in f and f.endswith('.j2')):
                 yield os.path.join(rel, f)
 
-# The top-level keys of a compose file; a file named like one with none of them is not one.
-COMPOSE_KEYS = {'version', 'name', 'services', 'networks', 'volumes', 'configs', 'secrets', 'include', 'models'}
-
-def top_keys(lines):
-    return {m.group(2).strip().strip('"\'') for m in map(KEY.match, lines) if m and not m.group(1)}
+# Files whose names match a compose file's but which are not compose files. They are skipped
+# by their full path; every other matched file must hold a service the check can read.
+NOT_COMPOSE = {
+    'ops/ansible/roles/mgmt-host-compose-watch/templates/mgmt-host-compose-watch.service.j2',
+    'ops/compose/mgmt-host/monitoring/rules/compose-orphans.yml',
+}
 
 FLOW = []  # line numbers of a services key written in flow style, which this check does not read
 
@@ -247,6 +248,9 @@ if os.path.exists(allow_path):
 fails, files_bad, nsvc, nprof, not_compose = [], set(), 0, 0, []
 files = sorted(compose_files())
 for rel in files:
+    if rel in NOT_COMPOSE:
+        not_compose.append(rel)
+        continue
     content = open(os.path.join(root, rel), encoding='utf-8', errors='replace').read()
     lines = content.split('\n')
     # Some .yml files are rendered by a play too; Jinja in a file makes it a template.
@@ -258,13 +262,11 @@ for rel in files:
         files_bad.add(rel)
         fails.append(f'{rel}:{n}: services is written in flow style; write it as a block mapping')
     if not found and not FLOW:
-        tops = top_keys(lines)
-        if tops & COMPOSE_KEYS or any(k.startswith('x-') for k in tops):
-            # The check read no service: a compose file it cannot read passes nothing.
-            files_bad.add(rel)
-            fails.append(f'{rel}:1: no service found; write services as a block mapping')
-        else:
-            not_compose.append(rel)
+        # Refused in a listed file too: with no service read, nothing in the file is checked.
+        files_bad.add(rel)
+        fails.append(f'{rel}:1: no service found: the check reads services written as a block '
+                     'mapping under a top-level services key, and a file that defines none '
+                     '(one that only includes others, say) has nothing it can check')
     for svc, lineno, body in found:
         nsvc += 1
         if any(re.match(r'^\s+pids_limit\s*:', l) for l in body):
@@ -290,7 +292,7 @@ for a in converted:
 for a in missing_allow:
     print(f'FAIL: {ALLOW}:{allow[a]}: {a} does not exist; delete its line')
 for rel in not_compose:
-    print(f'skipped: {rel} is named like a compose file but has no compose key at its top level')
+    print(f'skipped: {rel} is not a compose file (named in the check)')
 print(f'{len(files) - len(not_compose)} compose files, {nsvc} services, {nprof} with a profile, {len(allow)} files listed as not converted.')
 if fails or converted or missing_allow:
     print('A service carries a profile as docs/design/container-service-profiles.md describes; see the header of this script.')
@@ -447,7 +449,7 @@ EOF
   printf 'services:\n  d:\n    image: x\n    pids_limit: 100\n' >"$t/ops/compose/x/compose.pids.yml"
   echo "ops/compose/x/compose.pids.yml   # not converted" >"$t/ops/ci/compose-security-profile.allow"
   expect 1 "a listed file with a service-level pids_limit passed" || return 1
-  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a compose file with no service, a nested pids entry and a stale list line fail; comments are allowed and never count)"
+  echo "OK: self-test (profiles pass; a missing setting, a missing pids entry, an unnamed service, a service-level pids_limit, a flow-style services key or document, a file with no service it can read, a nested pids entry and a stale list line fail; comments are allowed and never count)"
 )
 
 if [ "${1:-}" = "--self-test" ]; then
