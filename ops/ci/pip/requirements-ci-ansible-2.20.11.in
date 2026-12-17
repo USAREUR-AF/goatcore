@@ -1,3 +1,4 @@
-# ci-python plus ansible-core 2.20.11, held by hash in requirements-ci-ansible-2.20.11.txt.
+# ci-python plus ansible-core 2.20.11 and requests, held by hash in requirements-ci-ansible-2.20.11.txt.
 -r requirements-ci-python.in
 ansible-core==2.20.11
+requests==2.33.0

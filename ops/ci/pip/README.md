@@ -11,8 +11,7 @@ python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirem
 | Set | Holds |
 |---|---|
 | `requirements-ci-python` | PyYAML, Jinja2, jsonschema, jmespath, pytest and its xdist and timeout plugins, yamllint, yq, cryptography, jsonnet |
-| `requirements-ci-ansible-2.20.11` | `ci-python` plus ansible-core 2.20.11, the version deployments run |
-| `requirements-ci-ansible-2.20.3` | `ci-python` plus ansible-core 2.20.3 and requests 2.32.3 |
+| `requirements-ci-ansible-2.20.11` | `ci-python` plus ansible-core 2.20.11, the version deployments run, and requests 2.33.0 |
 | `requirements-ci-ansible-2.21.3` | `ci-python` plus ansible-core 2.21.3 |
 | `requirements-quality-python` | `ops/quality/python/requirements.txt` plus `ci-ansible-2.20.11` |
 
