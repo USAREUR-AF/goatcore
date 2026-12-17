@@ -359,6 +359,22 @@ PLAY="    rollback_via: play"
   [ "$(written)" = "host-b " ]
 }
 
+@test "the others were already rolled back to two images: the image --to names is taken, and only one a ledger names" {
+  # host-c is a third host of the group here
+  sed -i.bak "s/host-a\\\\nhost-b\\\\n/host-a\\\\nhost-b\\\\nhost-c\\\\n/" "$FIXTURE/ops/scripts/with-aws"
+  grep -q 'host-b.nhost-c' "$FIXTURE/ops/scripts/with-aws"
+  echo '{"test_hosts":{"hosts":["host-a","host-b","host-c"]},"_meta":{"hostvars":{}}}' > "$STUBS/inventory"; commit
+  row host-a rollback "$(image 1)" "$(image 9)"; row host-c rollback "$(image 2)" "$(image 9)"; row host-b deploy "$(image 9)" "$(image 3)"
+  deploy --play-rollback --group test_hosts --node host-b
+  [ "$status" -ne 0 ]; [ "$(written)" = "" ]
+  [[ "$output" == *"host-a was rolled back to widget@sha256:111111111111, host-c was rolled back to widget@sha256:222222222222"* ]]
+  deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 5)"
+  [ "$status" -ne 0 ]; [ "$(written)" = "" ]
+  deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 2)"
+  [ "$(written)" = "host-b " ]
+  grep '^play' "$STUBS/calls" | tail -1 | grep -q "example/widget@sha256:$(image 2)"
+}
+
 @test "a play rollback of one machine is refused while another host cannot be read, until the image is named" {
   row host-b deploy "$(image 9)" "$(image 2)"; down host-a
   deploy --play-rollback --group test_hosts --node host-b
@@ -375,7 +391,11 @@ PLAY="    rollback_via: play"
 @test "--to is refused for another image, an unpinned one, and outside a play rollback of one machine" {
   row host-b deploy "$(image 9)" "$(image 2)"
   deploy --play-rollback --group test_hosts --node host-b --to "example/other@sha256:$(image 2)"
-  [ "$status" -ne 0 ]; [[ "$output" == *"is not an image of widget there"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"is not an image a ledger of this group names"* ]]
+  # the right repository, and a digest no ledger of the group names
+  deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 5)"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--to widget@sha256:555555555555 is not an image a ledger of this group names (they name "*"widget@sha256:222222222222"* ]]
   deploy --play-rollback --group test_hosts --node host-b --to example/widget:latest
   [ "$status" -ne 0 ]; [[ "$output" == *"not an image pinned by digest"* ]]
   deploy --play-rollback --to "example/widget@sha256:$(image 2)"

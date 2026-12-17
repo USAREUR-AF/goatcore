@@ -104,9 +104,12 @@ done, and no later one is touched. **Built** in `deploy-component.sh`, tested by
 play` rollback reads the newest ledger row of the group's other hosts first. It
 refuses when one of them was rolled back to another image, and names both images
 (GB-554). It also refuses when one of them cannot be read. `--to
-<image>@sha256:<digest>` names the image for the machine, and a rollback that
-leaves a host behind prints that option with the image. **Built** in
-`deploy-component.sh`; `goatbuilder rollback` has no `--node`.
+<image>@sha256:<digest>` names the image for the machine. It is accepted only
+when the ledger rows just read name that repository and digest; another image
+goes through a deploy and its ladder. When the others were already rolled back
+to two images, the image it names is taken. A rollback that leaves a host behind
+prints that option with the image. **Built** in `deploy-component.sh`;
+`goatbuilder rollback` has no `--node`.
 
 **`door-open.sh` closes only a session it started.** That is a listener in the
 process group of the door it recorded. Any other listener on the port is left

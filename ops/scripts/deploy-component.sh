@@ -960,18 +960,20 @@ if [ "$PLAY_MODE" = rollback ]; then
       || die "GB-554 $G: the ledgers could not be read, so the earlier image is not known; nothing moved"
     # The one earlier image: every host's newest row a deploy (or a pending one),
     # all naming the same prior_ref. Anything else is refused by name.
-    TARGET="$(pl_to="$ROLL_TO" pl_rows="$BEFORE" pl_comp="$COMP" pl_grp="$G" "$PY" -c "import json, os, sys
+    TARGET="$(pl_to="$ROLL_TO" pl_others="$OTHERS_ROWS" pl_rows="$BEFORE" pl_comp="$COMP" pl_grp="$G" "$PY" -c "import json, os, sys
 $play_short_py
 comp, grp = os.environ['pl_comp'], os.environ['pl_grp']
 rs = [x for x in rows(os.environ['pl_rows'])]
 if not rs: sys.exit('%s: no host answered with a ledger row, so there is no earlier %s image to go back to' % (grp, comp))
 to = os.environ['pl_to']
 if to:
-    # The operator named the image: one of this component, whatever the newest row says.
-    for host, l, r in rs:
-        r = r if isinstance(r, dict) else {}
-        has = {repo(x) for x in (r.get('ref') or '', r.get('prior_ref') or '') if '@' in x}
-        if repo(to) not in has: sys.exit('%s: --to %s is not an image of %s there (its ledger names %s)' % (host, short(to), comp, ', '.join(sorted(has)) or 'none'))
+    # The operator named the image: only one that a ledger of this group names, so no
+    # image runs here that was not deployed to the group before.
+    has = {}
+    for host, l, r in rs + rows(os.environ['pl_others']):
+        for x in ((r.get('ref'), r.get('prior_ref')) if isinstance(r, dict) else ()):
+            if '@' in str(x or ''): has[(repo(x), digest(x))] = x
+    if (repo(to), digest(to)) not in has: sys.exit('%s: --to %s is not an image a ledger of this group names (they name %s)' % (grp, short(to), ', '.join(sorted(short(x) for x in has.values())) or 'none'))
     print(to); sys.exit()
 priors = set()
 for host, l, r in rs:
@@ -988,13 +990,17 @@ print(priors.pop())
     if [ -n "$NODE" ]; then
       _split="$(pl_rows="$OTHERS_ROWS" pl_others="$OTHERS" pl_want="$TARGET" pl_node="$NODE" pl_to="$ROLL_TO" "$PY" -c "import json, os
 $play_short_py
-want, node, seen, moved, unread = os.environ['pl_want'], os.environ['pl_node'], {}, [], []
+want, node, seen, moved, unread, on = os.environ['pl_want'], os.environ['pl_node'], {}, [], [], set()
 for host, l, r in rows(os.environ['pl_rows']):
     if isinstance(r, dict) and r.get('ref'): seen[host] = r
 for h in os.environ['pl_others'].split():
     if h not in seen: unread.append(h)
-    elif seen[h].get('action') == 'rollback' and digest(seen[h]['ref']) != digest(want): moved.append((h, seen[h]['ref']))
-if moved:
+    elif seen[h].get('action') == 'rollback':
+        on.add(digest(seen[h]['ref']))
+        if digest(seen[h]['ref']) != digest(want): moved.append((h, seen[h]['ref']))
+# The others can have been rolled back to two images already: no image agrees with
+# both, so the one the operator names is taken.
+if moved and not (len(on) > 1 and os.environ['pl_to']):
     print('%s would go back to %s, and %s; the group would run two images. To take %s to the same image, add --to %s' % (
         node, short(want), ', '.join('%s was rolled back to %s' % (h, short(x)) for h, x in moved), node, moved[0][1]))
 elif unread and not os.environ['pl_to']:
