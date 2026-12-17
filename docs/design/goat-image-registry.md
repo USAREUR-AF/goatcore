@@ -140,9 +140,10 @@ refuses a value other than the rendered one:
   vars files in `ops/ansible/host_vars/` and in the `host_vars/` beside each
   inventory file naming it.
 
-A file is read as Ansible reads it: a merge key (`<<: *anchor`) is applied,
-with keys written in the mapping winning, and a repeated key takes its last
-value. It refuses:
+A file is read as Ansible reads it: merge keys (`<<: *anchor`, `<<: [*a, *b]`)
+are applied at every depth, from the inside out, with keys written in the
+mapping winning and, of a list, the earlier mapping winning; a repeated key
+takes its last value. It refuses:
 
 | Table | Refusal |
 |---|---|

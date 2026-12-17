@@ -849,9 +849,75 @@ pub fn registry_settings(
     Ok(out)
 }
 
-/// docker_engine_image_registry in one vars file, read as Ansible reads it: a
-/// merge key (`<<: *anchor`) is applied, a key written in the mapping wins over
-/// a merged one, a repeated key keeps its last value, `!unsafe` is its string, `!vault` is
+/// A YAML value with every merge key (`<<`) applied as PyYAML applies it,
+/// from the inside out: each nested value first, the value of `<<` included,
+/// then the mapping's own `<<`. A key written in the mapping wins over a merged
+/// one, and of a list of mappings the earlier one wins. A `<<` whose value is
+/// not a mapping or a list of mappings is an error.
+fn resolve_merges(v: serde_yaml::Value) -> std::result::Result<serde_yaml::Value, String> {
+    use serde_yaml::Value as Y;
+    match v {
+        Y::Mapping(m) => {
+            let mut sources: Vec<serde_yaml::Mapping> = Vec::new();
+            let mut own = serde_yaml::Mapping::new();
+            for (k, val) in m {
+                let val = resolve_merges(val)?;
+                if k.as_str() == Some("<<") {
+                    match val {
+                        Y::Mapping(sub) => sources.push(sub),
+                        Y::Sequence(seq) => {
+                            for item in seq {
+                                match item {
+                                    Y::Mapping(sub) => sources.push(sub),
+                                    _ => {
+                                        return Err(
+                                            "a merge key (<<) lists a value that is not a mapping"
+                                                .into(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(
+                                "a merge key (<<) is not a mapping or a list of mappings".into()
+                            )
+                        }
+                    }
+                } else {
+                    own.insert(k, val);
+                }
+            }
+            let mut out = serde_yaml::Mapping::new();
+            for sub in sources.into_iter().rev() {
+                for (k, val) in sub {
+                    out.insert(k, val);
+                }
+            }
+            for (k, val) in own {
+                out.insert(k, val);
+            }
+            Ok(Y::Mapping(out))
+        }
+        Y::Sequence(seq) => Ok(Y::Sequence(
+            seq.into_iter()
+                .map(resolve_merges)
+                .collect::<std::result::Result<_, _>>()?,
+        )),
+        Y::Tagged(t) => {
+            let t = *t;
+            Ok(Y::Tagged(Box::new(serde_yaml::value::TaggedValue {
+                tag: t.tag,
+                value: resolve_merges(t.value)?,
+            })))
+        }
+        other => Ok(other),
+    }
+}
+
+/// docker_engine_image_registry in one vars file, read as Ansible reads it:
+/// merge keys (`<<: *anchor`) are applied as [`resolve_merges`] applies them, a
+/// repeated key keeps its last value, `!unsafe` is its string, `!vault` is
 /// Vaulted and any other tag is its scalar's text. A file that is not a
 /// mapping (a whole-file vault) sets nothing.
 fn registry_value(p: &Paths, path: &Path) -> Result<Option<(String, RegistrySetting)>> {
@@ -867,8 +933,13 @@ fn registry_value(p: &Paths, path: &Path) -> Result<Option<(String, RegistrySett
             format!("{}: {e}", path.display()),
         ))
     };
-    let mut doc = crate::ansible_yaml::parse(&text).map_err(coded)?;
-    doc.apply_merge().map_err(coded)?;
+    let doc = crate::ansible_yaml::parse(&text).map_err(coded)?;
+    let doc = resolve_merges(doc).map_err(|e| {
+        anyhow::Error::from(goat_errors::coded(
+            "GB-329",
+            format!("{}: {e}", path.display()),
+        ))
+    })?;
     let Some(v) = doc
         .as_mapping()
         .and_then(|m| m.get(serde_yaml::Value::from("docker_engine_image_registry")))
@@ -1584,5 +1655,35 @@ mod registry_settings_tests {
             settings(&p, "m"),
             vec![s("h1.yml", "merged"), s("h2.yml", "written")]
         );
+    }
+
+    #[test]
+    fn merges_resolve_inside_out_and_the_earlier_listed_mapping_wins() {
+        let (_d, p) = tree(&[
+            ("inventory/site.ini", "[m]\nh1\nh2\nh3\n"),
+            (
+                "host_vars/h1.yml",
+                "a: &a\n  docker_engine_image_registry: chained\nb: &b\n  <<: *a\n<<: *b\n",
+            ),
+            (
+                "host_vars/h2.yml",
+                "x: &x\n  docker_engine_image_registry: first\ny: &y\n  docker_engine_image_registry: second\n<<: [*x, *y]\n",
+            ),
+            (
+                "host_vars/h3.yml",
+                "x: &x\n  docker_engine_image_registry: merged\n<<: [*x]\ndocker_engine_image_registry: written\n",
+            ),
+        ]);
+        let s = |w: &str, v: &str| (w.to_string(), Value::String(v.into()));
+        assert_eq!(
+            settings(&p, "m"),
+            vec![
+                s("h1.yml", "chained"),
+                s("h2.yml", "first"),
+                s("h3.yml", "written")
+            ]
+        );
+        let bad = resolve_merges(crate::ansible_yaml::parse("<<: 5\n").unwrap());
+        assert!(bad.unwrap_err().contains("merge key"));
     }
 }

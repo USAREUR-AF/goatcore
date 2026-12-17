@@ -242,6 +242,18 @@ def test_a_merge_key_is_applied_and_a_written_key_wins():
         assert t.settings() == [("h1.yml", "merged"), ("h2.yml", "written")]
 
 
+
+def test_merges_resolve_inside_out_and_the_earlier_listed_mapping_wins():
+    files = {"inventory/site.ini": "[m]\nh1\nh2\nh3\n",
+             "host_vars/h1.yml": "a: &a\n  docker_engine_image_registry: chained\nb: &b\n  <<: *a\n<<: *b\n",
+             "host_vars/h2.yml": ("x: &x\n  docker_engine_image_registry: first\n"
+                                  "y: &y\n  docker_engine_image_registry: second\n<<: [*x, *y]\n"),
+             "host_vars/h3.yml": ("x: &x\n  docker_engine_image_registry: merged\n<<: [*x]\n"
+                                  "docker_engine_image_registry: written\n")}
+    with Tree(files) as t:
+        assert t.settings() == [("h1.yml", "chained"), ("h2.yml", "first"), ("h3.yml", "written")]
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
