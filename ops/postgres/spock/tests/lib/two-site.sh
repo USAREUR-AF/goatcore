@@ -175,6 +175,19 @@ ts_wait_replicating() { # ts_wait_replicating <db>...
   done
 }
 
+# Wait until every slot of <db> at <site> has confirmed all the site has
+# committed so far, for at most <seconds>; non-zero if one has not. With no
+# position given, wait_slot_confirm_lsn waits for the WAL insert position. When
+# the WAL ends exactly on a page boundary, that lies past the next page's
+# header, where no slot gets to until something else is written, so an idle
+# site waited until the timeout (#2807). pg_current_wal_lsn() is a position
+# the slots reach. The message's commit first flushes what the apply workers
+# committed without waiting for the disk, so that position includes it.
+ts_wait_confirmed() { # ts_wait_confirmed <site a|b> <db> <seconds>
+  q "$1" "$2" "SELECT pg_logical_emit_message(true, 'ts_wait_confirmed', '');" >/dev/null \
+    && q "$1" "$2" "SET statement_timeout = '${3}s'; SELECT spock.wait_slot_confirm_lsn(NULL, pg_current_wal_lsn());" >/dev/null
+}
+
 # Partition = both subscriptions disabled; heal = both enabled.
 ts_cut() { # ts_cut <db>...
   local db
