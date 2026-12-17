@@ -697,13 +697,15 @@ fn switch_everywhere(
         }
         if r.switch != sw.kind || r.target != sw.target {
             return Err(refuse(format!(
-                "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch. Lift it with the stanza it was thrown with, from a checkout the fresh-source check passes: on a checkout current with main, commit the stanza's switch and target back as the record names them, lift, then change the stanza again and throw the new switch; or lift from a checkout at the release tag of this goatbuilder ({}) when that tag's stanza is the one the record names. An older checkout fails the fresh-source check (GB-064)",
+                "{}'s open record {} was thrown as {} {}; its stanza now declares {} {}. Its confirmations do not hold for the new switch. Lift it with the stanza it was thrown with, from a checkout the fresh-source check passes: on a checkout current with main, commit the stanza's switch and target back as the record names them, run goatbuilder mitigate {} --lift --reason '<why>' --ack '<name>', then change the stanza again and throw the new switch. When main is at the release tag of this goatbuilder ({}), a commit on top of it is judged against the tag and fails the fresh-source check (GB-064): merge that commit to main first, pull, then lift. Or lift from a checkout at {} when that tag's stanza is the one the record names. An older checkout fails the fresh-source check (GB-064)",
                 o.component,
                 p.strip_prefix(repo).unwrap_or(p).display(),
                 r.switch,
                 r.target,
                 sw.kind,
                 sw.target,
+                o.component,
+                crate::fresh::release_tag(),
                 crate::fresh::release_tag()
             )));
         }
