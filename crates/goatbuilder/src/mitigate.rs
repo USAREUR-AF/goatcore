@@ -646,6 +646,24 @@ fn switch_everywhere(
         ),
     ));
 
+    // A lift plays only the goatnets pins list now: one the record holds that pins dropped
+    // would keep the switch while the record is lifted around it. Refused before any host.
+    if o.lift {
+        let dropped: Vec<&str> = rec
+            .goatnets
+            .iter()
+            .filter(|(g, n)| !nets.iter().any(|(x, _)| x == *g) && !net_done(n, true))
+            .map(|(g, _)| g.as_str())
+            .collect();
+        if !dropped.is_empty() {
+            return Err(refuse(format!(
+                "{} holds {}, which {PINS} no longer lists for {}: a lift now would leave the switch thrown there. Put it back in {PINS}, then lift",
+                path.strip_prefix(repo).unwrap_or(&path).display(),
+                dropped.join(" "),
+                o.component
+            )));
+        }
+    }
     let mut trunk = String::new();
     if !o.dry_run {
         let f = crate::fresh::check(repo)?;
@@ -669,15 +687,20 @@ fn switch_everywhere(
     let mut unfinished = Vec::new();
     for (g, d) in &nets {
         let name = g.replace('_', "-");
-        let done = rec.goatnets.get(g).is_some_and(|n| net_done(n, o.lift));
-        if done {
+        // The hosts a throw verified here, when it did.
+        let held = rec
+            .goatnets
+            .get(g)
+            .filter(|n| net_done(n, o.lift))
+            .map(|n| n.hosts.clone());
+        if held.is_some() && (o.lift || o.dry_run) {
             checks.push(ok_row(
                 g,
                 format!("already {}", if o.lift { "lifted" } else { "verified" }),
             ));
             continue;
         }
-        if !o.dry_run {
+        if held.is_none() && !o.dry_run {
             // Saved before this goatnet's play changes any host: a run that stops in it
             // leaves the goatnet unconfirmed, and the next run plays it again.
             started(rec.goatnets.entry(g.clone()).or_default(), o.lift);
@@ -687,6 +710,34 @@ fn switch_everywhere(
             Ok(t) => t,
             Err(e) => return Err(keep(o, &path, &mut rec, &names, e)),
         };
+        if let Some(held) = held {
+            // A throw holds only on the hosts it verified: a host the goatnet has now that
+            // is not among them (it joined after the throw), or an inventory that cannot be
+            // read, and the goatnet is played again.
+            let mut new = Vec::new();
+            for group in &d.members {
+                match push::expected_hosts(repo, &t, group, "") {
+                    Ok((hosts, _)) => new.extend(hosts.into_iter().filter(|h| !held.contains(h))),
+                    Err(e) => new.push(format!("{group} (inventory not read: {e})")),
+                }
+            }
+            if new.is_empty() {
+                checks.push(ok_row(g, format!("already verified on {}", held.join(" "))));
+                continue;
+            }
+            checks.push(ok_row(
+                g,
+                format!(
+                    "verified on {}, not on {}: thrown again",
+                    held.join(" "),
+                    new.join(" ")
+                ),
+            ));
+            let net = rec.goatnets.entry(g.clone()).or_default();
+            net.verified_at = None;
+            started(net, false);
+            save(&path, &mut rec, &names)?;
+        }
         let inv = push::inventory_args(&t);
         let mut hosts = Vec::new();
         let mut missing = Vec::new();
@@ -816,6 +867,20 @@ fn switch_everywhere(
             unfinished.push(g.clone());
         }
         save(&path, &mut rec, &names)?;
+    }
+    // A goatnet the record holds that pins no longer list is not played by this run; the
+    // record stays open until it is done there too.
+    for (g, net) in &rec.goatnets {
+        if !names.contains(g) && !net_done(net, o.lift) {
+            checks.push(bad_row(
+                g,
+                format!(
+                    "in the record, no longer in {PINS}: not {} by this run; put it back in {PINS} and run the same command again",
+                    if o.lift { "lifted" } else { "thrown" }
+                ),
+            ));
+            unfinished.push(g.clone());
+        }
     }
     if o.dry_run {
         checks.push(ok_row(
@@ -966,10 +1031,13 @@ fn unconfirmed(net: &mut Net, lift: bool, why: String) {
     }
 }
 
-/// The record's state over the goatnets the component runs on: `thrown` only
-/// while the switch holds on every one of them, none of them lifted.
+/// The record's state over the goatnets the component runs on and every goatnet the record
+/// holds (pins may have dropped one the switch reached): `thrown` only while the switch
+/// holds on every one of them, none of them lifted; `lifted` only when all are lifted.
 fn record_state(rec: &Record, nets: &[String]) -> &'static str {
-    let all = |f: &dyn Fn(&Net) -> bool| nets.iter().all(|g| rec.goatnets.get(g).is_some_and(f));
+    let all = |f: &dyn Fn(&Net) -> bool| {
+        nets.iter().all(|g| rec.goatnets.get(g).is_some_and(f)) && rec.goatnets.values().all(f)
+    };
     if all(&|n| n.lifted_at.is_some()) {
         "lifted"
     } else if all(&|n| n.verified_at.is_some() && n.lifted_at.is_none() && n.not_lifted.is_none()) {
