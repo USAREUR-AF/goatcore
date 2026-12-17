@@ -347,28 +347,115 @@ pub struct Record {
     pub lift: Option<Lift>,
 }
 
-/// The newest record of `component` that is not lifted, with its path.
-pub fn open_record(repo: &Path, component: &str) -> Result<Option<(PathBuf, Record)>> {
+/// The record of `component` that is not lifted, with its path; more than one is refused.
+#[cfg(test)]
+fn open_record(repo: &Path, component: &str) -> Result<Option<(PathBuf, Record)>> {
+    select(component, open_records(repo, component)?, None)
+}
+
+/// The open record a run acts on: the one `id` (a file stem) names, else the only one.
+/// Two open records (throws from checkouts that did not see each other's record) are the
+/// operator's to choose between, never the newest file's.
+fn select(
+    component: &str,
+    mut open: Vec<(PathBuf, Record)>,
+    id: Option<&str>,
+) -> Result<Option<(PathBuf, Record)>> {
+    let stem = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let ids = |open: &[(PathBuf, Record)]| {
+        open.iter()
+            .map(|(p, _)| stem(p))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(id) = id {
+        return match open.iter().position(|(p, _)| stem(p) == id) {
+            Some(i) => Ok(Some(open.swap_remove(i))),
+            None => Err(refuse(format!(
+                "--record {id} is not an open record of {component} under {RECORDS}; open: [{}]",
+                ids(&open)
+            ))),
+        };
+    }
+    if open.len() > 1 {
+        return Err(refuse(format!(
+            "{component} has {} open records under {RECORDS}: {}. Name the one this run acts on with --record <id>",
+            open.len(),
+            ids(&open)
+        )));
+    }
+    Ok(open.pop())
+}
+
+/// Every record of `component` that is not lifted, oldest first.
+pub fn open_records(repo: &Path, component: &str) -> Result<Vec<(PathBuf, Record)>> {
     let dir = repo.join(RECORDS);
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
         .collect();
     paths.sort();
-    let mut open = None;
+    let mut open = Vec::new();
     for p in paths {
         let text =
             std::fs::read_to_string(&p).map_err(|e| refuse(format!("{}: {e}", p.display())))?;
         let r: Record = serde_yaml::from_str(&text)
             .map_err(|e| refuse(format!("{}: not a mitigation record: {e}", p.display())))?;
         if r.component == component && r.state != "lifted" {
-            open = Some((p, r));
+            open.push((p, r));
         }
     }
     Ok(open)
+}
+
+/// The lock one run holds over the records, from reading the open record to its last write.
+pub const LOCK: &str = ".mitigate.lock";
+
+/// Take the records lock, or refuse while another run holds it.
+fn lock(repo: &Path) -> Result<std::fs::File> {
+    let dir = repo.join(RECORDS);
+    std::fs::create_dir_all(&dir).map_err(|e| refuse(format!("{}: {e}", dir.display())))?;
+    let p = dir.join(LOCK);
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&p)
+        .map_err(|e| refuse(format!("{}: {e}", p.display())))?;
+    // A process another thread forks holds a copy of the descriptor until it execs, so a
+    // lock just released can read as held for a moment; a run holds it for minutes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => break lock_result(repo, &p, f, r),
+        }
+    }
+}
+
+fn lock_result(
+    repo: &Path,
+    p: &Path,
+    f: std::fs::File,
+    r: std::result::Result<(), std::fs::TryLockError>,
+) -> Result<std::fs::File> {
+    match r {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(refuse(format!(
+            "{}: another goatbuilder mitigate run holds it; run this command again once that run has finished",
+            p.strip_prefix(repo).unwrap_or(p).display()
+        ))),
+        Err(std::fs::TryLockError::Error(e)) => Err(refuse(format!("{}: {e}", p.display()))),
+    }
 }
 
 fn now() -> String {
@@ -573,7 +660,10 @@ fn switch_everywhere(
             o.component, sw.playbook
         )));
     }
-    let open = open_record(repo, o.component)?;
+    // Held until this function returns, past the last write of the record. A dry run
+    // writes nothing and takes no lock.
+    let _lock = if o.dry_run { None } else { Some(lock(repo)?) };
+    let open = select(o.component, open_records(repo, o.component)?, o.record)?;
     if o.lift && open.is_none() {
         return Err(refuse(format!(
             "{} has no open record under {RECORDS}: no switch of it is thrown",
