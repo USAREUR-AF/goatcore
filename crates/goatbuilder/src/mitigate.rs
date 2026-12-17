@@ -465,11 +465,18 @@ pub fn verify_args(inv: &[String], group: &str, verify: &str) -> Vec<String> {
     args
 }
 
+/// How a run reaches a goatnet: `push::transport`, or a stand-in in tests.
+type Reach<'a> = dyn Fn(&Path, &str, &[String], bool) -> Result<push::Transport> + 'a;
+
 /// `goatbuilder mitigate <component> --reason --ack [--lift] [--dry-run]`.
 pub fn run(repo: &Path, o: &Options) -> Result<Report> {
+    run_with(repo, o, &push::transport)
+}
+
+fn run_with(repo: &Path, o: &Options, reach: &Reach) -> Result<Report> {
     let verb = "mitigate";
     let mut checks = Vec::new();
-    match switch_everywhere(repo, o, &mut checks) {
+    match switch_everywhere(repo, o, &mut checks, reach) {
         // A row that is not ok with every goatnet confirmed (the play failed after its
         // switch held, say) is still not converged: the person reads why.
         Ok(exit) => Ok(Report::new(
@@ -491,7 +498,12 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     }
 }
 
-fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Result<i32> {
+fn switch_everywhere(
+    repo: &Path,
+    o: &Options,
+    checks: &mut Vec<Check>,
+    reach: &Reach,
+) -> Result<i32> {
     let action = if o.lift { "lift" } else { "throw" };
     if o.reason.trim().is_empty() {
         return Err(refuse(format!(
@@ -605,7 +617,7 @@ fn switch_everywhere(repo: &Path, o: &Options, checks: &mut Vec<Check>) -> Resul
             ));
             continue;
         }
-        let t = push::transport(repo, &name, &d.members, o.dry_run)?;
+        let t = reach(repo, &name, &d.members, o.dry_run)?;
         let inv = push::inventory_args(&t);
         let mut hosts = Vec::new();
         let mut missing = Vec::new();
