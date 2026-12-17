@@ -361,6 +361,16 @@ EOF
   printf '{"services": {"e": {"image": "x"}}}\n' >"$t/ops/compose/x/compose.flow.yml"
   expect 1 "a compose file written as a flow mapping passed" || return 1
   rm "$t/ops/compose/x/compose.flow.yml"
+  printf -- '--- {services: {e: {image: x}}}\n' >"$t/ops/compose/x/compose.flow.yml"
+  expect 1 "a flow mapping on the document-start line passed" || return 1
+  printf -- '--- # a comment\n{services: {e: {image: x}}}\n' >"$t/ops/compose/x/compose.flow.yml"
+  expect 1 "a flow mapping after a commented document start passed" || return 1
+  printf 'volumes:\n  data: {}\n' >"$t/ops/compose/x/compose.flow.yml"
+  expect 1 "a compose file with no service passed" || return 1
+  rm "$t/ops/compose/x/compose.flow.yml"
+  printf 'groups:\n  - name: g\n    rules: []\n' >"$t/ops/compose/x/compose-rules.yml"
+  expect 0 "a file named like a compose file that is not one was refused" || return 1
+  rm "$t/ops/compose/x/compose-rules.yml"
   sed -i 's/^services:$/services: # one space before the comment/' "$t/ops/compose/x/docker-compose.yml"
   expect 0 "a services key followed by a comment was read as flow style" || return 1
   cp "$t/plain.bak" "$t/ops/compose/x/docker-compose.yml"
