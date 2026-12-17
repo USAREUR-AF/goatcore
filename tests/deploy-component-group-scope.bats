@@ -178,6 +178,16 @@ assert_no_operational_calls() {
   [[ "$output" == *"DRY: nothing was read or changed"* ]]
 }
 
+@test "rollback.sh passes --group and --node on to the play rollback" {
+  cp "$REPO_ROOT/ops/scripts/rollback.sh" "$FIXTURE/ops/scripts/rollback.sh"
+  cd "$FIXTURE" || return
+  mkdir -p "$FIXTURE/ops/ansible/inventory"
+  printf '[valid_hosts]\nvalid-1 ansible_host=192.0.2.1\n' >> "$FIXTURE/ops/ansible/inventory/mgmt-hosts.ini"
+  run env PATH="$BIN:$PATH" OPERATIONAL_CALLS="$CALLS" "${BASH_UNDER_TEST:-/bin/bash}" ./ops/scripts/rollback.sh play_rolled --dry-run --site test-site --group valid_hosts --node valid-1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-l valid-1)"* ]]
+}
+
 @test "rollback.sh refuses more than one step of a play-rolled component (GB-554)" {
   cp "$REPO_ROOT/ops/scripts/rollback.sh" "$FIXTURE/ops/scripts/rollback.sh"
   cd "$FIXTURE" || return

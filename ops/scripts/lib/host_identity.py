@@ -8,15 +8,27 @@
         "all<TAB>addr:port ..." | "some<TAB>silent hosts" | "none<TAB>hosts" |
         "norows<TAB>" (the mesh inventory has no address for these groups).
 
-    host_identity.py confirm --group G [--node H] [--wrap W --profile P] -- <-i inventory ...>
+    host_identity.py confirm --group G [--node H] [--write-role R --group-vars D]
+                             [--wrap W --profile P] -- <-i inventory ...>
         Run from ops/ansible. Reads /etc/hostname on each host over the inventory
         given, the transport about to be used, and compares it with the
         inventory name (mgmt-host-baseline.yml sets one from the other).
-        Prints "ok|no<TAB>host<TAB>words" for each host. Exit 0: every host is
-        confirmed; 1: some host is not; 2: the check could not run; 3: the group
-        has no host in these inventories.
+        --write-role is the component's placement (a router_role letter, or
+        host:<group variable>): the hosts it does not name do not carry the
+        component. Prints "<verdict><TAB>host<TAB>words" for each host:
+          ok      confirmed, and it carries the component
+          other   confirmed, and it does not carry it
+          wrong   it answered with another name, or its name could not be read
+          down    no answer, and it carries the component
+          away    no answer, and it does not carry it
+          unbuilt no answer, it carries it, and it is not built yet: its address
+                  is the placeholder TBD_..., and nothing else counts as that
+        Exit 0: none is wrong or down; 1: one is wrong; 2: the check could not
+        run; 3: the group has no host in these inventories; 4: one is down and
+        none is wrong.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -26,6 +38,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 MARK = "GBNAME"
 READ = 'echo "%s $(head -n 1 /etc/hostname)"' % MARK
+
+
+def placeholder(addr):
+    """Whether an address is the inventory's mark for a host that is not built yet."""
+    return re.fullmatch(r"TBD_[A-Za-z0-9_]+", addr) is not None
 
 
 def members(children, hosts, group):
@@ -85,13 +102,13 @@ def mesh(a):
     want = list(dict.fromkeys(want))
     if a.node:
         want = [h for h in want if h == a.node]
-    # A host whose address is not recorded yet (TBD_...) cannot be asked here;
-    # `confirm` reports it.
+    # A host with no address, or not built yet, cannot be asked here; `confirm`
+    # reports it.
     probe, on_mesh = [], False
     for h in want:
         v = {**base[2].get(h, {}), **over[2].get(h, {})}
         addr = v.get("ansible_host", "")
-        if not addr or addr.startswith("TBD"):
+        if not addr or placeholder(addr):
             continue
         on_mesh = on_mesh or "ansible_host" in over[2].get(h, {})
         probe.append((h, addr, v.get("ansible_port", "22")))
@@ -109,26 +126,67 @@ def mesh(a):
 
 
 def names(text):
-    """host -> the name it gave, from ansible's one-line output; only a read that succeeded.
+    """host -> the name it gave, from ansible's one-line output; None for a host that
+    answered and whose name could not be read. A host that did not answer is not in it.
 
-    ansible adds " (stderr) ..." to the line when the remote shell warns."""
-    out = {}
+    ansible adds " (stderr) ..." to the line when the remote shell warns. It also says
+    UNREACHABLE of a host that answered and refused the login, with ssh's words, which
+    can run over several lines."""
+    out, silent = {}, None
     for line in text.splitlines():
         m = re.match(r"(\S+) \| (?:CHANGED|SUCCESS)\b.*?\b%s ?(\S*?)(?: \(stderr\).*)?\s*$" % MARK, line)
         if m:
-            out[m.group(1)] = m.group(2)
+            out[m.group(1)], silent = m.group(2) or None, None
+            continue
+        m = re.match(r"(\S+) \| ([A-Z]+)", line)
+        if m:
+            silent = m.group(1) if m.group(2) == "UNREACHABLE" else None
+            if not silent:
+                out.setdefault(m.group(1), None)
+        if silent and re.search(r"Permission denied|Too many authentication failures", line):
+            out.setdefault(silent, None)
     return out
 
 
-def judge(expected, got):
+def carriers(hosts, hostvars, role, group, group_vars):
+    """The hosts that carry a component placed by `role`, as deploy-component.sh's
+    verification splits them. A placement that cannot be read leaves every host in."""
+    if not role:
+        return hosts
+    if not role.startswith("host:"):
+        return [h for h in hosts if str((hostvars.get(h) or {}).get("router_role", "A")).upper() == role.upper()]
+    import yaml
+    value = None
+    for f in sorted(glob.glob(os.path.join(group_vars, group, "*.yml"))) + [os.path.join(group_vars, "all.yml")]:
+        if os.path.basename(os.path.dirname(f)) != group and value is not None:
+            break
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = yaml.safe_load(fh)
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(d, dict) and role[5:] in d:
+            value = d[role[5:]]
+    value = value.strip() if isinstance(value, str) else ""
+    return [value] if value in hosts else hosts
+
+
+def judge(expected, got, carry, unbuilt):
     out = []
     for h in expected:
-        if h not in got:
-            out.append(("no", h, "NOT confirmed: no answer when its name was read"))
-        elif got[h] != h:
-            out.append(("no", h, "NOT confirmed: the host that answered is named %s" % (got[h] or "nothing")))
+        if h in got:
+            if got[h] == h:
+                out.append(("ok" if h in carry else "other", h, "confirmed: /etc/hostname names it"))
+            elif got[h] is None:
+                out.append(("wrong", h, "NOT confirmed: it answered, but its name could not be read"))
+            else:
+                out.append(("wrong", h, "NOT confirmed: the host that answered is named %s" % got[h]))
+        elif h in unbuilt:
+            out.append(("unbuilt" if h in carry else "away", h, "not built yet: its address is %s" % unbuilt[h]))
+        elif h in carry:
+            out.append(("down", h, "NOT confirmed: no answer when its name was read"))
         else:
-            out.append(("ok", h, "confirmed: /etc/hostname names it"))
+            out.append(("away", h, "no answer; it does not carry this component"))
     return out
 
 
@@ -150,19 +208,25 @@ def confirm(a):
                            {g: e.get("hosts") or [] for g, e in groups.items()}, a.group)
         if not expected:
             return 3
+        in_group = expected
         if a.node:
             if a.node not in expected:
-                print("no\t%s\tNOT confirmed: not a host of %s in the loaded inventories" % (a.node, a.group))
+                print("wrong\t%s\tNOT confirmed: not a host of %s in the loaded inventories" % (a.node, a.group))
                 return 1
             expected = [a.node]
         read = run(["ansible", *a.inventory, a.node or a.group, "-m", "shell", "-a", READ, "-o"])
     except (OSError, ValueError, AttributeError) as e:
         print("host_identity: %s" % e, file=sys.stderr)
         return 2
-    verdicts = judge(expected, names(read.stdout))
+    hostvars = (inv.get("_meta") or {}).get("hostvars") or {}
+    address = {h: str((hostvars.get(h) or {}).get("ansible_host", "")) for h in expected}
+    verdicts = judge(expected, names(read.stdout),
+                     carriers(in_group, hostvars, a.write_role, a.group, a.group_vars),
+                     {h: v for h, v in address.items() if placeholder(v)})
     for v in verdicts:
         print("\t".join(v))
-    return 0 if all(v[0] == "ok" for v in verdicts) else 1
+    said = {v[0] for v in verdicts}
+    return 1 if "wrong" in said else 4 if "down" in said else 0
 
 
 def main(argv):
@@ -175,6 +239,8 @@ def main(argv):
     c = sub.add_parser("confirm")
     c.add_argument("--group", required=True)
     c.add_argument("--node", default="")
+    c.add_argument("--write-role", default="")
+    c.add_argument("--group-vars", default="")
     c.add_argument("--wrap", default="")
     c.add_argument("--profile", default="")
     # What follows -- is the inventory's own words (-i file ...).
