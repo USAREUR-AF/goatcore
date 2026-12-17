@@ -30,7 +30,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # message, so its randomness comes from the backend (`backend::fill_random`) like
 # every other random byte; ml-kem 0.3's own `encapsulate` draws from a second RNG.
 ml-kem = { version = "0.3", features = ["hazmat", "zeroize"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 sha3 = { version = "0.12", features = ["zeroize"] }
 # SHAKE256 for the X-Wing seed expansion; sha3 0.12 moved it to this crate.
 shake = { version = "0.1", features = ["zeroize"] }
