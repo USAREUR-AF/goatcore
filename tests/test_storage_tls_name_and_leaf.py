@@ -24,10 +24,13 @@ TLS = ANS / "roles/minio/tasks/tls.yml"
 EXAMPLE = ANS / "group_vars/_examples/zagros_hosts"
 HOST = "minio.zagros.zagros.lan"
 ENTRY = HOST + ":192.0.2.10"
+BLOCK = ("# BEGIN goat minio storage name (rendered by the minio role; do not edit)\n{}    " + HOST
+         + "\n# END goat minio storage name (rendered by the minio role; do not edit)\n")
 CLIENTS = {
     "writer": ("roles/audit-subscriber/templates/docker-compose.yml.j2", "roles/audit-subscriber/defaults/main.yml"),
     "portal": ("roles/goat-zenoh-portal/templates/docker-compose.yml.j2", "roles/goat-zenoh-portal/defaults/main.yml"),
     "obs-host": ("roles/obs-host/templates/docker-compose.yml.j2", "roles/obs-host/defaults/main.yml"),
+    "goat-obs": ("../compose/goat-obs/docker-compose.yml", None),
     "prometheus": ("../compose/mgmt-host/docker-compose.minio-tls.yml", None),
 }
 
@@ -80,13 +83,22 @@ class StorageTls(unittest.TestCase):
         self.mint()
         self.assertEqual(self.check(), 0, getattr(self, "out", ""))
         self.assertEqual(self.check(), 0, self.out)
-        self.assertEqual((self.tmp / "hosts").read_text(), f"127.0.0.1    localhost\n192.0.2.10    {HOST}\n")
+        self.assertEqual((self.tmp / "hosts").read_text(), "127.0.0.1    localhost\n" + BLOCK.format("192.0.2.10"))
+
+    def test_other_names_on_a_line_with_the_storage_name_stay(self):
+        self.mint()
+        line = f"192.0.2.10    zagros portal.zagros.lan {HOST}\n"
+        (self.tmp / "hosts").write_text(line)
+        self.assertEqual(self.check(), 0, getattr(self, "out", ""))
+        self.assertEqual((self.tmp / "hosts").read_text(), line + BLOCK.format("192.0.2.10"))
+        self.assertEqual(self.check(minio_service_host_entry=""), 0, self.out)
+        self.assertEqual((self.tmp / "hosts").read_text(), line)
 
     def test_a_changed_address_replaces_the_line(self):
         self.mint()
         self.assertEqual(self.check(), 0, getattr(self, "out", ""))
         self.assertEqual(self.check(minio_service_host_entry=HOST + ":192.0.2.11"), 0, self.out)
-        self.assertEqual((self.tmp / "hosts").read_text(), f"127.0.0.1    localhost\n192.0.2.11    {HOST}\n")
+        self.assertEqual((self.tmp / "hosts").read_text(), "127.0.0.1    localhost\n" + BLOCK.format("192.0.2.11"))
 
     def test_without_an_entry_the_hosts_file_is_left_alone(self):
         self.mint()
@@ -136,6 +148,23 @@ class StorageTls(unittest.TestCase):
                 self.assertNotIn(HOST, json.dumps(self.render(client, minio_tls_enabled=True)))
                 if client != "prometheus":  # that file is used only with storage TLS
                     self.assertNotIn(HOST, json.dumps(self.render(client, minio_service_host_entry=ENTRY)))
+
+    def test_the_console_route_uses_the_address_and_checks_the_name(self):
+        for entry, url in (("", f"https://{HOST}:9001"), (ENTRY, "https://192.0.2.10:9001"),
+                           (HOST + ":2001:db8::10", "https://[2001:db8::10]:9001")):
+            with self.subTest(entry=entry):
+                out = self.tmp / "route.yml"
+                code = self.play([{"ansible.builtin.template": {
+                    "src": str(ANS / "roles/minio/templates/traefik-minio.yml.j2"), "dest": str(out), "mode": "0600"}}],
+                    {**yaml.safe_load((ANS / "roles/minio/defaults/main.yml").read_text()),
+                     "site_id": "zagros", "site_dns_zone": "zagros.lan", "mesh_ip_a": "192.0.2.10", "minio_tls_enabled": True,
+                     "minio_service_host": HOST, "minio_service_host_entry": entry})
+                self.assertEqual(code, 0, self.out)
+                http = yaml.safe_load(out.read_text())["http"]
+                (service,) = http["services"].values()
+                self.assertEqual(service["loadBalancer"]["servers"], [{"url": url}])
+                (transport,) = http["serversTransports"].values()
+                self.assertEqual(transport["serverName"], HOST)
 
     def test_the_example_site_agrees_with_its_certificate_and_zone(self):
         site = yaml.safe_load((EXAMPLE / "minio.yml").read_text())

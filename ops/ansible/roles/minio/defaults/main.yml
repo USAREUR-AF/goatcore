@@ -265,7 +265,8 @@ minio_tls_enabled: false
 minio_service_host: ""
 # Where minio_service_host is, as "<name>:<address>", for a site whose DNS does
 # not serve the name to the host itself and to its containers. The host gets a
-# line in /etc/hosts; the writer, the portal and Prometheus get extra_hosts.
+# marked block in /etc/hosts; the writer, the portal and Prometheus get
+# extra_hosts; Traefik's console route gets the address.
 # Other plays read it, so set it in group_vars. Empty: DNS serves the name.
 minio_service_host_entry: ""
 minio_tls_dir: /etc/minio/tls

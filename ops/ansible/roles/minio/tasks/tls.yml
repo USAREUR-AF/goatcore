@@ -41,13 +41,13 @@
   when: minio_service_host_entry | length > 0
 
 - name: Resolve the storage name on this host
-  ansible.builtin.lineinfile:
+  ansible.builtin.blockinfile:
     path: "{{ minio_hosts_file | default('/etc/hosts') }}"
-    regexp: "\\s{{ minio_service_host | regex_escape }}(\\s|$)"
-    line: "{{ minio_service_host_entry.split(':', 1)[1] }}    {{ minio_service_host }}"
+    marker: "# {mark} goat minio storage name (rendered by the minio role; do not edit)"
+    block: "{{ (minio_service_host_entry.split(':', 1)[1] ~ '    ' ~ minio_service_host) if minio_service_host_entry else '' }}"
+    state: "{{ 'present' if minio_service_host_entry else 'absent' }}"
     mode: "0644"
     unsafe_writes: true
-  when: minio_service_host_entry | length > 0
 
 - name: Verify storage certificate against organization root and service name
   ansible.builtin.command:

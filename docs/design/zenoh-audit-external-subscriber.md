@@ -146,8 +146,9 @@ certificate and a name before the writer starts.
   from there. The role stops and names the mint command when a file is missing. The leaf is renewed as the others are.
 - **Name.** `minio_service_host` is `minio.<site>.<zone>`, the name the site's LAN zone already serves. The MinIO role
   waits for health on the host, and the writers, the portal and Prometheus connect from containers, so one setting,
-  `minio_service_host_entry` (`<name>:<address>`), gives them all the address: a line in the host's `/etc/hosts`, and
-  `extra_hosts` in the compose files. It is empty where DNS serves the name to the host and its containers.
+  `minio_service_host_entry` (`<name>:<address>`), gives them all the address: a marked block in the host's `/etc/hosts`,
+  and `extra_hosts` in the compose files. Traefik's route to the MinIO console uses the address, and still checks the
+  certificate against the name. It is empty where DNS serves the name to the host and its containers.
 - **Settings.** The site file also states `minio_s3_endpoint` and `minio_tls_ca_src`, because plays that do not load
   the MinIO role read them. Change B adds all of these. Change C turns them on, with `minio_tls_enabled: true`, in
   the same step as the new writer, and leaves the writer's endpoint unset so that it follows `minio_s3_endpoint`.
