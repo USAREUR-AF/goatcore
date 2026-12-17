@@ -1149,15 +1149,16 @@
         - manifest.ory_site.enabled
         - onboard_action == 'enroll'
 
-    - name: "Ory site: assert at least one credential method requested per site needing create"
+    - name: "Ory site: assert a password is requested per site needing create"
       ansible.builtin.assert:
         that:
-          - ory_site_decisions[item].credentials_requested.password | default(false) or ory_site_decisions[item].credentials_requested.passkey | default(false)
+          - ory_site_decisions[item].credentials_requested.password | default(false)
         fail_msg: |
           Site '{{ item }}' has manifest.ory_site.enabled=true and identity
-          needs provisioning but neither credentials.password nor
-          credentials.passkey is true. Set at least one in the manifest
-          or omit the credentials block to accept the default
+          needs provisioning but credentials.password is not true. The
+          password is this leg's only first credential (it refuses a passkey,
+          E_PASSKEY_NEEDS_PASSWORD). Set credentials.password: true in the
+          manifest or omit the credentials block to accept the default
           ({{ ory_site_credentials_default }}).
       loop: "{{ manifest.ory_site.sites }}"
       loop_control:
