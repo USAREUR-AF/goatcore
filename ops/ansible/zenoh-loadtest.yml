@@ -56,7 +56,9 @@
     # What the metadata-only writer needs on top: the site it receives at, a
     # state directory of its own and the CA that signed the store's certificate.
     loadtest_audit_receiving_site: "{{ audit_subscriber_receiving_site | default('', true) or site_id }}"
-    loadtest_audit_state_dir: "{{ loadtest_audit_dir }}/state"
+    # One directory for each writer ID: the writer's watermark belongs to its ID,
+    # and it does not start on another's.
+    loadtest_audit_state_dir: "{{ loadtest_audit_dir }}/state/{{ loadtest_audit_subscriber_id | default(inventory_hostname ~ '-loadtest') }}"
     loadtest_s3_ca_bundle: "{{ audit_subscriber_s3_ca_bundle | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
 
     loadtest_loadgen_cert_dir: /opt/loadtest/certs
@@ -123,6 +125,20 @@
       ansible.builtin.set_fact:
         _lt_metadata_writer: "{{ _labels['io.goat.audit-subscriber.cutover'] | default('', true) | length > 0 }}"
       when: loadtest_state == 'present'
+
+    # The writer refuses any other ID at its first start, which is after the
+    # router and the object store have changed.
+    - name: Loadtest subscriber | the metadata-only writer accepts its ID
+      vars:
+        _id: "{{ loadtest_audit_subscriber_id | default(inventory_hostname ~ '-loadtest') }}"
+      ansible.builtin.assert:
+        that: _id is match('^[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          The load test's writer ID is "{{ _id }}". The metadata-only audit writer
+          takes letters, digits, "-" and "_" only. Set loadtest_audit_subscriber_id
+          in this site's group_vars. Nothing on the host has changed.
+        quiet: true
+      when: loadtest_state == 'present' and _lt_metadata_writer | bool
 
     - name: Loadtest subscriber image | look for the storage CA
       ansible.builtin.stat:

@@ -65,7 +65,7 @@ class SecondWriter(unittest.TestCase):
 echo "$*" >> {self.tmp}/calls
 case "$*" in
   "image inspect"*) cat {self.tmp}/labels ;;
-  *--initialize-state-after*) echo '{{}}' > {self.dir}/state/watermark.json ;;
+  *--initialize-state-after*) echo '{{}}' > "$(sed -n 's/^ *- "\\(.*\\):\\/state"$/\\1/p' docker-compose.yml)/watermark.json" ;;
 esac
 """)
 
@@ -113,7 +113,7 @@ esac
         self.assertEqual(env["AUDIT_SUBSCRIBER_STATE_DIR"], "/state")
         self.assertEqual(env["AUDIT_SUBSCRIBER_S3_CA_BUNDLE"], "/storage-ca/ca.crt")
         self.assertEqual(env["AUDIT_SUBSCRIBER_S3_ENDPOINT"], "https://storage.zagros.lan:9000")
-        self.assertIn(f"{self.dir}/state:/state", svc["volumes"])
+        self.assertIn(f"{self.dir}/state/core-loadtest:/state", svc["volumes"])
         self.assertIn(f"{self.ca}:/storage-ca/ca.crt:ro", svc["volumes"])
 
     def test_the_key_sequence_starts_once_and_before_the_writer(self):
@@ -134,6 +134,17 @@ esac
     def test_the_site_names_the_second_writer(self):
         self.assertEqual(self.run_play(V2, loadtest_audit_subscriber_id="zagros-second"), 0, getattr(self, "out", ""))
         self.assertEqual(self.service()["environment"]["AUDIT_SUBSCRIBER_ID"], "zagros-second")
+
+    def test_another_writer_id_starts_its_own_sequence(self):
+        self.assertEqual(self.run_play(V2), 0, getattr(self, "out", ""))
+        self.assertEqual(self.run_play(V2, loadtest_audit_subscriber_id="second"), 0, self.out)
+        self.assertIn("--initialize-state-after 0", self.calls)
+        self.assertEqual(sorted(p.name for p in (self.dir / "state").iterdir()), ["core-loadtest", "second"])
+
+    def test_an_id_the_metadata_only_writer_would_refuse_is_refused_first(self):
+        self.assertNotEqual(self.run_play(V2, loadtest_audit_subscriber_id="core.zagros.lan-loadtest"), 0)
+        self.refused("core.zagros.lan-loadtest", "loadtest_audit_subscriber_id")
+        self.assertEqual(self.run_play(None, loadtest_audit_subscriber_id="core.zagros.lan-loadtest"), 0, self.out)
 
     def test_the_metadata_only_writer_is_refused_without_https(self):
         self.assertNotEqual(self.run_play(V2, audit_subscriber_s3_endpoint="http://192.0.2.10:9000"), 0)

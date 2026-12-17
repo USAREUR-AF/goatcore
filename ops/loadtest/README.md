@@ -60,7 +60,8 @@ runaway run can fill the disk and wedge the host. Guards:
    rocksdb storage entry + loadtest audit-subscriber → ephemeral bucket; narrows
    the real audit-subscriber off `**`).
 3. On nova-a: `mc` alias configured for the ephemeral bucket (the play sets this up
-   as `loadtest-minio`), and `jq` present.
+   as `loadtest-minio`), and `jq` 1.7 or later present (1.6
+   reads a UTC time one hour off where the host's time zone has summer time).
 
 ## Run
 

@@ -164,8 +164,8 @@ move:
   storage CA; the play first checks that the endpoint is HTTPS and the CA is there, and refuses before it changes
   anything if not;
 - an image without the label runs as it does today;
-- the second writer keeps one subscriber ID and one state directory across runs, started at zero the first time,
-  because its bucket is its own and is wiped;
+- the second writer keeps a state directory for each writer ID across runs, started at zero the first time, because
+  its bucket is its own and is wiped; an ID the writer would not accept is refused with the checks above;
 - the bucket denylist in `ops/loadtest/lib-loadtest.sh` stays as it is, so no run writes to or wipes
   `audit-integrity`;
 - `probe-minio.sh` reads each record's `ts`, the time the writer saw the sample, in place of the publish time from
@@ -201,14 +201,15 @@ files. Whichever merges second rebases, and its store selector feeds the bucket 
 
 | Case | Where | Expected |
 |---|---|---|
-| Each row of the two tables above | role fixture and preflight tests | deploys, or refuses with the running container and files unchanged |
+| Each row of "Which sites are new" and "The refusal comes before the node changes" | role fixture and preflight tests | deploys, or refuses with the running container and files unchanged |
 | Each trace alone: a stopped container, the compose file, a local record, one stored object | role fixture | refused, and the message names that trace |
 | An absent bucket, and an empty bucket | role fixture against a real store | both read as no trace |
 | A wrong credential, and a stopped store | the same | both refused as unreadable |
 | The initialization run twice | role fixture | the second changes nothing |
 | A deviation with `value:` and no `cutover:` | `generate-pins.py` and `goatbuilder pins` parity | both refuse, in the same words |
 | A new site with storage on, from the example | throwaway host | the first object's key ends in `-v2-meta.ndjson`, and its certificate verifies by name from the host and both containers |
-| Load test | the same host | every sequence number is stored, and the delay is reported |
+| The load test's settings and refusals for either image | `tests/test_loadtest_second_writer.py` (built) | the writer's settings, or a refusal with the host unchanged |
+| A load test run | the same throwaway host | every sequence number is stored, and the delay is reported |
 
 ## Legacy design history
 
