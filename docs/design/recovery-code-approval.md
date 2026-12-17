@@ -169,9 +169,12 @@ rule of item 4, and a passwordless credential older than the session never spare
    (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
    refused with 401. No TLS on this hop, per ADR 1323 decision 1.
 3. **The sweeper.** Every minute the console lists, for each identity with a `recovery_code_mints` row
-   younger than the recovery lifespan plus one hour, its active sessions from Kratos, and applies the
-   rule of item 4 to each session whose `authentication_methods` include the code recovery method
-   (`code_recovery`). It is also the hook's backstop: a session a failed hook call left open ends at
+   younger than the recovery lifespan plus one hour plus Kratos's session lifespan (24 hours,
+   `session.lifespan` in the `ory` role's `kratos.yaml.j2`), its active sessions from Kratos, and
+   applies the rule of item 4 to each session whose `authentication_methods` include the code recovery
+   method (`code_recovery`). A code used in its last minute opens a session due to end an hour later;
+   the added session lifespan keeps its identity in the sweep until that session has ended by itself,
+   so a console that was down when the hour passed still ends it. It is also the hook's backstop: a session a failed hook call left open ends at
    the sweeper's next pass.
 4. **The rule, judged against the session.** A `code_recovery` session ends when either holds:
    a passwordless WebAuthn credential was added after the session was authenticated (the credential's
