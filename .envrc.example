@@ -3759,6 +3759,9 @@ export STANDIN_FAIL_ON=""
 # ops/ansible/inventory/generate-relays.sh, ops/netbird/netbird-boot-selfheal.sh …
 export STATE_DIR=""
 
+# .github/agent-approval/check.py
+export STATUS_SHA=""
+
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
 
