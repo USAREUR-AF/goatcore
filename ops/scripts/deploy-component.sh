@@ -775,7 +775,7 @@ may_roll() {
 rolled_who() { if [ -n "$NODE" ]; then printf '%s' "$NODE"; elif [ -n "$ONLY_GROUP" ]; then printf 'every %s host' "$ONLY_GROUP"; else printf 'every host'; fi; }
 # reconfirm <group> — the names once more before a rollback's result is read. A row
 # counts only from a host that still gives its name: MOVING keeps the hosts the play
-# was for, so one that does not is reported as not rolled back.
+# was for, so one that does not is reported as not confirmed.
 reconfirm() { MOVING="$CARRY"; confirm_hosts "$1" "$NODE" "$READONLY_AWS_MODE" || true; }
 MESH_INV="-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
 ON_PROFILE=0; if [ "$PROFILE" = "$NAME" ] && [ "$MGMT" = "Connected" ]; then ON_PROFILE=1; fi
@@ -1036,11 +1036,23 @@ for host, l, r in rows(os.environ['pl_rows']):
     else:
         print('NO %s: NOT rolled back — ledger tail: %s' % (host, (l.split('>>', 1)[1] if '>>' in l else l).strip()[:140]))
 for h in os.environ['pl_hosts'].split():
-    if h not in seen: print('NO %s: NOT rolled back — no ledger row came back from this host' % h)
+    if h not in seen: print('NO %s: NOT confirmed — its name or its ledger row could not be confirmed after the play' % h)
 ")"
     if [ -n "$_said" ]; then printf '%s\n' "$_said" | while IFS= read -r l; do note "${l#?? }"; done; fi
     if printf '%s\n' "$_said" | grep -q '^NO '; then RC=1; fi
     if [ "$LEDGER_RC" != 0 ]; then note "$G: ledger read FAILED (exit $LEDGER_RC)"; RC=1; fi
+    # One machine moved: say it when the group is not on one image now.
+    if [ -n "$NODE" ] && printf '%s\n' "$_said" | grep -q '^OK '; then
+      _mix="$(pl_rows="$OTHERS_ROWS" pl_others="$OTHERS" pl_node="$NODE" pl_want="$TARGET" "$PY" -c "import json, os
+$play_short_py
+on = {os.environ['pl_node']: os.environ['pl_want']}
+for host, l, r in rows(os.environ['pl_rows']):
+    if isinstance(r, dict) and r.get('ref'): on[host] = r['ref']
+if len({digest(x) for x in on.values()}) > 1:
+    print(', '.join('%s %s' % (h, short(on[h]) if h in on else 'not read') for h in sorted(set(on) | set(os.environ['pl_others'].split()))))
+")"
+      [ -z "$_mix" ] || note "$G: its hosts are on different images now: $_mix"
+    fi
     MOVED=$((MOVED + $(printf '%s\n' "$_said" | grep -c '^OK ' || true)))
   done
   if [ "$DRY" = 1 ]; then note "$COMP on $GOATNET: DRY: nothing was read or changed"; exit 0; fi
@@ -1118,7 +1130,7 @@ for line in os.environ["rb_rows"].splitlines():
         tail = (line.split(">>", 1)[1] if ">>" in line else line).strip()[:140]
         print("NO %s: NOT rolled back — ledger tail: %s" % (host, tail))
 for h in os.environ["rb_hosts"].split():
-    if h not in seen: print("NO %s: NOT rolled back — no ledger row came back from this host" % h)
+    if h not in seen: print("NO %s: NOT confirmed — its name or its ledger row could not be confirmed after the play" % h)
 ')"
     if [ -n "$_said" ]; then printf '%s\n' "$_said" | while IFS= read -r l; do note "${l#?? }"; done; fi
     if printf '%s\n' "$_said" | grep -q '^NO '; then RC=1; fi

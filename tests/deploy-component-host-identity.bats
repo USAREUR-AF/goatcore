@@ -92,6 +92,7 @@ case "$cmd" in
     for h in $(hosts_of "$pattern"); do
       case "$words" in *rollback*) : > "$STUBS/rolled-$h" ;; esac
       [ "$kind" = image ] || echo "$h" >> "$STUBS/written"
+      [ "$kind" = image ] || [ ! -e "$STUBS/after-$h" ] || mv "$STUBS/after-$h" "$STUBS/row-$h"
       echo "$h : ok=1 changed=1 unreachable=0 failed=0"
     done
     [ ! -e "$STUBS/swap-after-play" ] || mv "$STUBS/swap-after-play" "$STUBS/names" ;;
@@ -132,8 +133,9 @@ deploy() {
     "${BASH_UNDER_TEST:-/bin/bash}" ./ops/scripts/deploy-component.sh widget --goatnet test_site "$@"
 }
 kinds() { cut -d' ' -f1 "$STUBS/calls" | tr '\n' ' '; }
-# row <host> <action> <its image> <the one before> — the newest ledger row of a host.
-row() { printf '{"ref":"example/widget@sha256:%s","prior_ref":"example/widget@sha256:%s","action":"%s"}\n' "$3" "$4" "$2" > "$STUBS/row-$1"; }
+# row <host> <action> <its image> <the one before> [after] — the newest ledger row of a
+# host, or with "after" the row it has once a play ran on it.
+row() { printf '{"ref":"example/widget@sha256:%s","prior_ref":"example/widget@sha256:%s","action":"%s"}\n' "$3" "$4" "$2" > "$STUBS/${5:-row}-$1"; }
 image() { printf "$1%.0s" $(seq 64); }
 # written — the hosts a play ran on, in order.
 written() { tr '\n' ' ' < "$STUBS/written"; }
@@ -323,13 +325,13 @@ PLAY="    rollback_via: play"
   printf 'host-a other-host\nhost-b host-b\n' > "$STUBS/swap-after-play"
   deploy --play-rollback
   [ "$status" -ne 0 ]
-  [[ "$output" == *"host-a: NOT rolled back"* ]]; [[ "$output" == *"host-b: rolled back"* ]]
+  [[ "$output" == *"host-a: NOT confirmed"* ]]; [[ "$output" == *"host-b: rolled back"* ]]
   printf 'host-a host-a\nhost-b host-b\n' > "$STUBS/names"; rm -f "$STUBS"/rolled-*
   printf 'host-a other-host\nhost-b host-b\n' > "$STUBS/swap-after-play"
   declare_component "[test_hosts]" "$RELEASE"
   deploy --release-rollback
   [ "$status" -ne 0 ]
-  [[ "$output" == *"host-a: NOT rolled back"* ]]; [[ "$output" == *"host-b: rolled back"* ]]
+  [[ "$output" == *"host-a: NOT confirmed"* ]]; [[ "$output" == *"host-b: rolled back"* ]]
 }
 
 # --- a play rollback of one machine leaves its group on one image
@@ -352,11 +354,16 @@ PLAY="    rollback_via: play"
 
 @test "a play rollback of one machine goes on when the group went back to the same image, or did not move" {
   row host-a rollback "$(image 1)" "$(image 9)"; row host-b deploy "$(image 9)" "$(image 1)"
+  row host-b rollback "$(image 1)" "$(image 9)" after
   deploy --play-rollback --group test_hosts --node host-b
-  [ "$(written)" = "host-b " ]
-  : > "$STUBS/written"; row host-a deploy "$(image 9)" "$(image 2)"
+  [ "$status" -eq 0 ]; [ "$(written)" = "host-b " ]
+  [[ "$output" != *"different images"* ]]
+  # host-a did not move: the output says which image each host is on
+  : > "$STUBS/written"; row host-a deploy "$(image 9)" "$(image 2)"; row host-b deploy "$(image 9)" "$(image 1)"
+  row host-b rollback "$(image 1)" "$(image 9)" after
   deploy --play-rollback --group test_hosts --node host-b
-  [ "$(written)" = "host-b " ]
+  [ "$status" -eq 0 ]; [ "$(written)" = "host-b " ]
+  [[ "$output" == *"test_hosts: its hosts are on different images now: host-a widget@sha256:999999999999, host-b widget@sha256:111111111111"* ]]
 }
 
 @test "the others were already rolled back to two images: the image --to names is taken, and only one a ledger names" {
@@ -370,9 +377,12 @@ PLAY="    rollback_via: play"
   [[ "$output" == *"host-a was rolled back to widget@sha256:111111111111, host-c was rolled back to widget@sha256:222222222222"* ]]
   deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 5)"
   [ "$status" -ne 0 ]; [ "$(written)" = "" ]
-  deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 2)"
-  [ "$(written)" = "host-b " ]
-  grep '^play' "$STUBS/calls" | tail -1 | grep -q "example/widget@sha256:$(image 2)"
+  # its own earlier image, a third one: taken, and the output names every host's image
+  row host-b rollback "$(image 3)" "$(image 9)" after
+  deploy --play-rollback --group test_hosts --node host-b --to "example/widget@sha256:$(image 3)"
+  [ "$status" -eq 0 ]; [ "$(written)" = "host-b " ]
+  grep '^play' "$STUBS/calls" | tail -1 | grep -q "example/widget@sha256:$(image 3)"
+  [[ "$output" == *"on different images now: host-a widget@sha256:111111111111, host-b widget@sha256:333333333333, host-c widget@sha256:222222222222"* ]]
 }
 
 @test "a play rollback of one machine is refused while another host cannot be read, until the image is named" {

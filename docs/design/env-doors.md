@@ -107,9 +107,10 @@ refuses when one of them was rolled back to another image, and names both images
 <image>@sha256:<digest>` names the image for the machine. It is accepted only
 when the ledger rows just read name that repository and digest; another image
 goes through a deploy and its ladder. When the others were already rolled back
-to two images, the image it names is taken. A rollback that leaves a host behind
-prints that option with the image. **Built** in `deploy-component.sh`;
-`goatbuilder rollback` has no `--node`.
+to two images, the image it names is taken. When the machine has moved and the
+group is on different images, the output names each host and its image. A
+rollback that leaves a host behind prints that option with the image. **Built**
+in `deploy-component.sh`; `goatbuilder rollback` has no `--node`.
 
 **`door-open.sh` closes only a session it started.** That is a listener in the
 process group of the door it recorded. Any other listener on the port is left
