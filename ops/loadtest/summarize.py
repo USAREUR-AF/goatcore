@@ -459,7 +459,7 @@ type: measurement
 | Route-only / peak achieved | ~1M/s (200k–4M) | {fmt_rate(peak)} | | |
 | MinIO per-lane (first drop) | ~30k/s (5k–150k) | {('first drop @ ' + fmt_rate(drop_rate)) if drop_rate else 'no drops in sweep'} | | |
 | rocksdb completeness | 1.000 until ~100k/s | (see table) | | |
-| publish→MinIO median lag (low rate) | ~2.5s (0–5.5s; batch timer) | (see table) | | |
+| observed→stored (MinIO) median lag (low rate) | ~2.5s (0–5.5s; batch timer) | (see table) | | |
 | publish→rocksdb median lag | ~2ms (0.5–20ms) | (see table) | | |
 | Locking (put p99 under load) | flat (no backpressure leak) | (see lag chart) | | |
 
