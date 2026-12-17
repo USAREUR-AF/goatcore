@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agent-approval: who may approve a pull request the agent App opened (ADR 1334).
+"""agent-approval: who may approve a pull request the agent App took part in (ADR 1334).
 
 Runs from the base branch (see .github/workflows/agent-approval.yml). It never
 checks out, builds or runs the pull request's code: it reads the pull
@@ -7,7 +7,15 @@ request, its reviews, its commits, its changed paths and one team's members
 from the GitHub API, and the sensitive paths from CODEOWNERS on the base
 branch.
 
-A pull request not opened by the agent App passes. On one the App opened:
+The rule applies to a pull request the agent App opened or pushed to. Under
+ADR 1334 Amendment 1 a person opens every such pull request and authors every
+commit, so the App's part shows only in who pushed. The check finds a push by
+the App in three places: the event that started this run (its sender), the
+earlier `pull_request_target` runs of agent-approval.yml for the pull request
+(their triggering actor), and the `agent-approval-pushed` commit status this
+check posts on a head the App pushed. The App holds no statuses permission, so
+it can neither post nor remove that status. A pull request the App neither
+opened nor pushed to passes. On one it did:
 
   - an approval at the pull request's head must come from a member of the
     approver team;
@@ -20,7 +28,7 @@ Configuration, from the deployment of this check, never compiled in:
   AGENT_APPROVER_TEAM    the approver team's slug in this organization
   AGENT_APPROVAL_TOKEN   a token that holds read:org, to list the team
 
-Exit 0: the rule holds, or the pull request is not the App's. Exit 1: the
+Exit 0: the rule holds, or the App took no part in the pull request. Exit 1: the
 rule does not hold; the job summary says what approval is missing. Exit 2:
 the check could not decide (missing configuration or an API failure); it
 fails closed.
@@ -40,6 +48,9 @@ from pathlib import Path
 API = "https://api.github.com"
 # GitHub's own committer on web and squash commits is no person.
 NOT_A_PERSON = {"web-flow"}
+# The commit status posted on a head the App pushed; see the module docstring.
+PUSHED_MARKER = "agent-approval-pushed"
+WORKFLOW_FILE = "agent-approval.yml"
 
 
 class ApiError(Exception):
@@ -124,6 +135,23 @@ def commit_people(commits: list[dict]) -> set[str]:
     return people
 
 
+def pushers_from_runs(runs: list[dict], number: int) -> set[str]:
+    """The accounts that started a `pull_request_target` run of this check for
+    pull request `number`: its opener, and each account that pushed to it."""
+    out = set()
+    for r in runs:
+        if not any(p.get("number") == number for p in r.get("pull_requests") or []):
+            continue
+        login = (r.get("triggering_actor") or r.get("actor") or {}).get("login")
+        if login:
+            out.add(login)
+    return out
+
+
+def marked_pushed(statuses: list[dict]) -> bool:
+    return any(s.get("context") == PUSHED_MARKER for s in statuses)
+
+
 @dataclass
 class Facts:
     pr_author: str
@@ -132,6 +160,7 @@ class Facts:
     commits: list[dict]
     changed: list[str]
     team: set[str]
+    app_pushed: bool = False
 
 
 @dataclass
@@ -143,8 +172,8 @@ class Verdict:
 
 
 def decide(f: Facts, app_login: str, team_slug: str, patterns: list[str]) -> Verdict:
-    if f.pr_author != app_login:
-        return Verdict(True, f"not opened by {app_login}; the rule does not apply")
+    if f.pr_author != app_login and not f.app_pushed:
+        return Verdict(True, f"{app_login} neither opened nor pushed to it; the rule does not apply")
     approved = approvers_at_head(f.reviews, f.head)
     members = sorted(approved & f.team)
     touched = sensitive(f.changed, patterns)
@@ -169,8 +198,9 @@ def decide(f: Facts, app_login: str, team_slug: str, patterns: list[str]) -> Ver
 # ---------------------------------------------------------------- GitHub API
 
 
-def api(path: str, token: str) -> list | dict:
-    """GET every page of an API path."""
+def api(path: str, token: str, key: str = "") -> list | dict:
+    """GET every page of an API path. With `key`, the path returns an object
+    whose list under `key` is paged; that list is returned."""
     out: list = []
     url = f"{API}{path}{'&' if '?' in path else '?'}per_page=100"
     while url:
@@ -185,9 +215,9 @@ def api(path: str, token: str) -> list | dict:
                 link = resp.headers.get("Link", "")
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             raise ApiError(f"GET {path}: {e}") from e
-        if isinstance(body, dict):
+        if isinstance(body, dict) and not key:
             return body
-        out.extend(body)
+        out.extend(body[key] if key else body)
         m = re.search(r'<([^>]+)>;\s*rel="next"', link)
         url = m.group(1) if m else ""
     return out
@@ -197,8 +227,23 @@ def read_pr(repo: str, number: str, token: str) -> dict:
     return api(f"/repos/{repo}/pulls/{number}", token)
 
 
+def app_pushed(repo: str, pr: dict, app: str, token: str) -> bool:
+    """Whether the App pushed to the pull request, read from the earlier runs
+    of this check and from the marker status on each of its commits."""
+    number = pr["number"]
+    branch = urllib.parse.quote(pr["head"]["ref"], safe="")
+    runs = api(f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs"
+               f"?event=pull_request_target&branch={branch}", token, key="workflow_runs")
+    if app in pushers_from_runs(runs, number):
+        return True
+    for c in api(f"/repos/{repo}/pulls/{number}/commits", token):
+        if marked_pushed(api(f"/repos/{repo}/commits/{c['sha']}/statuses", token)):
+            return True
+    return False
+
+
 def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_token: str,
-           pr: dict | None = None) -> Facts:
+           pr: dict | None = None, pushed: bool = False) -> Facts:
     pr = pr or read_pr(repo, number, token)
     return Facts(
         pr_author=pr["user"]["login"],
@@ -207,6 +252,7 @@ def gather(repo: str, number: str, org: str, team_slug: str, token: str, team_to
         commits=api(f"/repos/{repo}/pulls/{number}/commits", token),
         changed=[f["filename"] for f in api(f"/repos/{repo}/pulls/{number}/files", token)],
         team={m["login"] for m in api(f"/orgs/{org}/teams/{urllib.parse.quote(team_slug)}/members", team_token)},
+        app_pushed=pushed,
     )
 
 
@@ -249,12 +295,26 @@ def main() -> int:
         output(state="error", description="not configured: AGENT_APP_LOGIN")
         return 2
     app = env["AGENT_APP_LOGIN"]
-    if author and author != app:
-        # Decided from the author alone: no team token is needed, so a pull
-        # request from a fork, whose runs get no secrets, is never held.
-        summary(f"agent-approval: pass: not opened by {app}; the rule does not apply")
-        output(state="success", description=f"not opened by {app}")
-        return 0
+    pushed = False
+    if env.get("PR_SENDER") == app:
+        # The App pushed this head: record it where the App cannot remove it.
+        pushed = True
+        output(marker="1")
+    if author != app and not pushed:
+        try:
+            pr = pr or read_pr(repo, env["PR_NUMBER"], env["GITHUB_TOKEN"])
+            pushed = app_pushed(repo, pr, app, env["GITHUB_TOKEN"])
+        except (ApiError, KeyError) as e:
+            summary(f"agent-approval: could not read who pushed to the pull request: {e}. "
+                    "The check fails closed; re-run it.")
+            output(state="error", description="API unreadable; re-run")
+            return 2
+        if not pushed:
+            # Decided without the team token, so a pull request from a fork,
+            # whose runs get no secrets, is never held.
+            summary(f"agent-approval: pass: {app} neither opened nor pushed to it; the rule does not apply")
+            output(state="success", description=f"{app} took no part")
+            return 0
     missing = [k for k in ("AGENT_APPROVER_TEAM", "AGENT_APPROVAL_TOKEN") if not env.get(k)]
     if missing:
         summary(f"agent-approval: not configured; supply {', '.join(missing)} "
@@ -272,7 +332,7 @@ def main() -> int:
         return 2
     try:
         facts = gather(repo, env["PR_NUMBER"], org, env["AGENT_APPROVER_TEAM"],
-                       env["GITHUB_TOKEN"], env["AGENT_APPROVAL_TOKEN"], pr)
+                       env["GITHUB_TOKEN"], env["AGENT_APPROVAL_TOKEN"], pr, pushed)
     except (ApiError, KeyError) as e:
         summary(f"agent-approval: could not read the pull request or the team: {e}. "
                 "The check fails closed; re-run it.")
