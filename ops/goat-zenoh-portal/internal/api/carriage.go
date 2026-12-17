@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -1183,9 +1184,10 @@ func (s *Server) handleRatifyLocalRule(w http.ResponseWriter, r *http.Request) {
 		}
 		if why != "" {
 			_, err := s.reg.DecideLocalRule(ctx, lr.ID, registry.LocalLapsed, why, "portal", "")
-			recovery := "Refresh the pending changes to see the current status."
-			if err == nil {
-				recovery = "The change has been let lapse. Refresh the pending changes."
+			recovery := "The change has been let lapse. Refresh the pending changes."
+			if err != nil {
+				slog.Error("carriage: a pod change whose source was revoked could not be let lapse", "local_rule", lr.ID, "err", err)
+				recovery = "The change could not be let lapse and may still be waiting. Refresh the pending changes and let it lapse."
 			}
 			writeRecoverableError(w, http.StatusConflict, "carriage_source_revoked", "The source's access was revoked in goat, so this pod change cannot be kept.",
 				problemRecovery{Action: "refresh_pending", Message: recovery})

@@ -495,3 +495,16 @@ and carries the recovery action and message in `recovery`. A decision
 refused with `not_owner` tells the operator to act at the owning site.
 Admin approval of a request awaiting sponsorship calls for a sponsor's
 approval. A request at another stage calls for checking the current queue.
+
+Some decisions save part of their work before they stop. The answer then has
+its own code and says what is recorded and what is still open:
+
+| Code | Recorded | Still open |
+|---|---|---|
+| `offboard_keys_open` | The offboard | Some of the person's operator keys may still work |
+| `approval_not_recorded` | The completed request, the relationship, or both; the message names which | The approval; no access was given |
+| `sponsor_approval_not_recorded` | The completed request | The sponsor approval |
+
+"The console could not complete this decision" is the answer to a server fault
+when nothing was recorded. In both cases the cause goes to the console's log,
+not to the answer.

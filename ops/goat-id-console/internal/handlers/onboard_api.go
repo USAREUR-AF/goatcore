@@ -445,7 +445,9 @@ func (s *Server) apiOffboardProposal(w http.ResponseWriter, r *http.Request) {
 	onboardJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "status": status})
 }
 
-// decisionRefusal supplies the same safe message to the console and API.
+// decisionRefusal supplies the same safe message to the console and API. A
+// 5xx says only that the decision could not be completed, unless part of it
+// was recorded: then it says what is recorded and what is still open.
 func decisionRefusal(err error) (int, onboardAPIError, onboardRecovery) {
 	var de *decideError
 	if !errors.As(err, &de) {
@@ -468,13 +470,20 @@ func decisionRefusal(err error) (int, onboardAPIError, onboardRecovery) {
 	}
 	if de.code == codeNotOwner {
 		code = codeNotOwner
-		recovery = onboardRecovery{Action: "use_owning_site", Message: "Open the request at the owning site and record the decision there."}
+		recovery = useOwningSite
 	}
 	if de.recovery != nil {
 		recovery = *de.recovery
 	}
 	if de.status >= 500 || message == "" || strings.Contains(message, "://") {
 		message = "The console could not complete this decision."
+		if de.saved != "" {
+			message = ""
+		}
+	}
+	if de.saved != "" {
+		code = de.code
+		message = strings.TrimSpace(de.saved + " " + message)
 	}
 	return de.status, onboardAPIError{Code: code, Message: message}, recovery
 }

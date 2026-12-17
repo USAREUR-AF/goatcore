@@ -105,11 +105,6 @@ func GrantIDForRequest(requestID string) string {
 	return "grant-" + hex.EncodeToString(sum[:8])
 }
 
-// validateGrant checks the structural invariants before a write. Grantee kind
-// is the closed set; grantee id + producer are required; the effective window
-// must be well-ordered. It does NOT validate that the producer exists (a grant
-// may be minted preemptively for a producer the caller names — existence is the
-// handler's live check against the registry).
 // GrantFieldErrors reports independent corrections to a grant before it is written.
 type GrantFieldErrors []GrantFieldError
 
@@ -122,6 +117,11 @@ type GrantFieldError struct {
 func (e GrantFieldErrors) Error() string { return ErrGrantInvalid.Error() + ": " + e[0].Message }
 func (e GrantFieldErrors) Unwrap() error { return ErrGrantInvalid }
 
+// validateGrant checks the structural invariants before a write. Grantee kind
+// is the closed set; grantee id + producer are required; the effective window
+// must be well-ordered. It does NOT validate that the producer exists (a grant
+// may be minted preemptively for a producer the caller names — existence is the
+// handler's live check against the registry).
 func validateGrant(g *Grant) error {
 	var fields GrantFieldErrors
 	if g.GranteeKind != GranteeOrg && g.GranteeKind != GranteePrincipal {

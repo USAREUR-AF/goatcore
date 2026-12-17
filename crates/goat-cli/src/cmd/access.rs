@@ -901,7 +901,7 @@ async fn copublish(
                 Err(e) => {
                     emit_copublish_audit(ctx, "pubsub.write-scope.revoke", &id, "", "", false)
                         .await;
-                    return Err(map_access_err(e));
+                    return Err(map_grant_err(e));
                 }
             }
             if json {

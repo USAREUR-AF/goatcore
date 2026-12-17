@@ -650,6 +650,11 @@ async fn access_carriage_and_queue_render_the_actual_refusal() {
         "error": {"code": "not_owner", "message": "The site that owns this request must record its decision."},
         "recovery": {"action": "use_owning_site", "message": "Open the request at the owning site and record the decision there."}
     });
+    let not_custodian = json!({
+        "code": "forbidden",
+        "detail": "Only the producer's custodian can change this grant.",
+        "recovery": {"action": "ask_custodian", "message": "Ask the producer's custodian to revoke the grant."}
+    });
     let cases = [
         (
             "/api/access/grants",
@@ -673,6 +678,14 @@ async fn access_carriage_and_queue_render_the_actual_refusal() {
             1,
             "E_CARRIAGE_EXPIRED",
             &fixtures["expiredChange"],
+        ),
+        (
+            "/api/access/grants/grant-fixture/revoke",
+            &["access", "co-publish", "revoke", "grant-fixture"][..],
+            403,
+            1,
+            "",
+            &not_custodian,
         ),
         (
             "/api/onboard/proposals/fixture/approve",

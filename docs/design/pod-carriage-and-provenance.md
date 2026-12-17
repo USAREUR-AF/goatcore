@@ -477,3 +477,6 @@ recovery from the `what`, `why`, and `fix` refusal envelope. When the pod
 returns a conflict without a remedy, Gatepost asks the operator to refresh
 the pod's rules. For other refusals without a remedy, its fallback asks the
 operator to review the current pod state, with sign-in guidance for 401 and 403.
+
+If a change whose source was revoked cannot be let lapse, the answer says that
+it may still be waiting, and the cause goes to the portal's log.

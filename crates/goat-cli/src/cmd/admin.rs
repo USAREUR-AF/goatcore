@@ -7551,6 +7551,20 @@ fn offboard_conflict_note(id: &str, handle: &str, env: &str, status: &str) -> St
     )
 }
 
+/// The warning for an offboard the console did not complete. With
+/// `offboard_keys_open` the row IS offboarded and only operator keys were left
+/// open; a second offboard of it would answer 409.
+fn offboard_failure_note(e: &PortalError, id: &str, handle: &str, env: &str) -> String {
+    if e.error_code() == Some("offboard_keys_open") {
+        return format!(
+            "  warning: proposal {id} (handle {handle} env {env}) is recorded as offboarded, but the console could not revoke all of the person's operator keys, and a remaining key may still work. List them with `goat admin operator-key list --status active` and revoke each one with `goat admin operator-key revoke <id>`."
+        );
+    }
+    format!(
+        "  warning: console offboard for proposal {id} (handle {handle} env {env}) failed: {e} — the onboarding console row is still live; re-run this revoke or offboard the proposal in the identity console before re-inviting."
+    )
+}
+
 /// Offboard EVERY offboard-eligible console proposal row for `handle` in
 /// `env_name`. Returns "offboarded" when every eligible proposal was marked
 /// offboarded as part of this revoke, "none" when no eligible proposal
@@ -7625,10 +7639,7 @@ async fn revoke_console_proposal(
             // keep going, so one transient 500 or timeout cannot leave every
             // later eligible row uncut (#578).
             Err(e) => {
-                eprintln!(
-                    "  warning: console offboard for proposal {} (handle {} env {}) failed: {e} — the onboarding console row is still live; re-run this revoke or offboard the proposal in the identity console before re-inviting.",
-                    p.id, p.handle, p.env
-                );
+                eprintln!("{}", offboard_failure_note(&e, &p.id, &p.handle, &p.env));
                 any_failed = true;
             }
         }
@@ -10824,6 +10835,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, "failed");
+    }
+
+    // The console recorded the offboard and then could not revoke every operator
+    // key: the leg reads failed, and the warning does not call the row live.
+    #[tokio::test]
+    async fn an_offboard_with_open_operator_keys_is_reported_as_recorded() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!([
+            {
+                "id": "p1",
+                "env": "zagros",
+                "handle": "alice",
+                "email": "alice@example.test",
+                "status": "onboarded",
+                "escalated": false,
+                "complete": true,
+                "petitions": "[]"
+            }
+        ])
+        .to_string();
+        mock_list_proposals(&server, &body).await;
+        Mock::given(method("POST"))
+            .and(path("/api/onboard/proposals/p1/offboard"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "error": {"code": "offboard_keys_open", "message": "This person is recorded as offboarded, but their operator keys could not all be revoked."}
+            })))
+            .mount(&server)
+            .await;
+
+        let portal = panoscope_core::portal::PortalClient::new(server.uri(), "k".into());
+        let outcome = revoke_console_proposal(&portal, "alice", "zagros", false)
+            .await
+            .unwrap();
+        assert_eq!(outcome, "failed");
+
+        let e = portal
+            .decide_proposal("p1", "offboard", "")
+            .await
+            .unwrap_err();
+        let note = offboard_failure_note(&e, "p1", "alice", "zagros");
+        assert!(note.contains("is recorded as offboarded"), "{note}");
+        assert!(
+            note.contains("goat admin operator-key revoke <id>"),
+            "{note}"
+        );
+        assert!(!note.contains("still live"), "{note}");
     }
 
     // The mixed case from #578: an archived row that answers 500, followed by a
