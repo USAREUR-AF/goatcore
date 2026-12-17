@@ -143,10 +143,14 @@ part is designed, not built.
 after they used the code without doing so, the sessions the code opened end, so a code never leaves a
 long-lived session behind.
 
-**Detail.** ADR 1319 decision 11: "the sessions the code opened end once the passkey is registered,
-through a Kratos web hook on settings after WebAuthn (`selfservice.flows.settings.after.webauthn.hooks`)
-that calls goat-id-console, and a console sweeper ends them one hour after the code was used if no
-passwordless passkey exists."
+**Detail.** ADR 1319 decision 11, its Recovery code row: "Two parts end the sessions the code opened
+(`DELETE /admin/identities/{id}/sessions`): a Kratos web hook on settings after WebAuthn
+(`selfservice.flows.settings.after.webauthn.hooks`) calls the console as soon as the passkey is
+registered, and a console sweeper revokes, every minute, the sessions of any identity whose code was
+used more than one hour ago and which holds no passwordless WebAuthn credential." [ADR
+1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md)
+Amendment 1 changes which sessions end and when: each session the code opened ends on its own, by the
+rule of item 4, and a passwordless credential older than the session never spares it.
 
 1. **The hook.** The `ory` role renders, when `ory_kratos_passwordless` is on, a `web_hook` under
    `selfservice.flows.settings.after.webauthn.hooks`: `POST` to the console's
@@ -159,7 +163,7 @@ passwordless passkey exists."
    the passkey they registered.
 2. **The hop.** Kratos and the console run on one machine, so the hop is in ADR 1323's same-machine
    category: kernel-isolated, caller identity checked. Kratos and the console share a Docker network
-   with `internal: true` that only those two join (decision 5's shape), named `kratos-console-hook`, and
+   with `internal: true` that only those two join (ADR 1323 decision 5's shape), named `kratos-console-hook`, and
    the console publishes the route on that network only, not on `mgmt` or the front door. The caller's
    identity is the network's membership and a bearer token Kratos sends in `Authorization`
    (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
