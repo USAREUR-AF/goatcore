@@ -231,7 +231,7 @@ func (s *Server) uploadSchema(w http.ResponseWriter, r *http.Request) {
 		if verr := decoder.ValidateFormatAgainstFDS(t.Format, bodyBytes); verr != nil {
 			var fme *decoder.FormatFDSMismatchError
 			if errors.As(verr, &fme) {
-				writeSchemaFormatMismatch(w, "top-level Protobuf message", fme.DeclaredName, fme.FoundNames)
+				writeSchemaFormatMismatch(w, "Protobuf message", fme.DeclaredName, fme.FoundNames)
 				return
 			}
 			writeInvalidSchemaFile(w, "fds_decode", "The .fds file could not be read as a Protobuf descriptor.", verr)

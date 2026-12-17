@@ -5,7 +5,7 @@
     "headers": {"Content-Type": "application/problem+json"},
     "body": {
       "code": "format_mismatch",
-      "detail": "This topic expects a top-level Protobuf message named \"Observation\". The uploaded file does not define it. The file defines Status.",
+      "detail": "This topic expects a Protobuf message named \"Observation\". The uploaded file does not define it. The file defines Status.",
       "recovery": {"action": "match_topic_format", "message": "Upload a schema that defines the expected name. If the topic format is wrong, update it before retrying."},
       "field_errors": [{"field": "file", "code": "format_mismatch", "message": "Choose a file that defines \"Observation\"."}]
     },

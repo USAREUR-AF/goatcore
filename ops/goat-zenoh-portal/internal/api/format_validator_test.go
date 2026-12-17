@@ -52,7 +52,7 @@ func TestSchema_UploadRejectsFormatFDSMismatch(t *testing.T) {
 	resp := doUpload(t, c, url, apiKey, body, ctype)
 	problem := assertProblem(t, resp, http.StatusUnprocessableEntity, "format_mismatch")
 	detail, _ := problem["detail"].(string)
-	if !strings.Contains(detail, `expects a top-level Protobuf message named "Track"`) {
+	if !strings.Contains(detail, `expects a Protobuf message named "Track"`) {
 		t.Errorf("body should name the expected Protobuf message: %s", detail)
 	}
 	if !strings.Contains(detail, "The file defines Status, SoftwareVersion.") {
