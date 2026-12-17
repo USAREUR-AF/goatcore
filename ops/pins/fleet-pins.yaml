@@ -302,20 +302,20 @@ components:
     var: microscope_image
     image_workflow: .github/workflows/microscope-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: microscope
     single_homed_role: A
-    fleet: ghcr.io/{{ ghcr_org }}/microscope@sha256:8a5462ffbc6c766373d6771dcd36e4ebec92453c2a9b187fbf1db9b19b815364
+    fleet: ghcr.io/{{ ghcr_org }}/microscope:sha-1c02551@sha256:cb9829ee564f784f965b669cba6f6af12ba695771986ac34ffd7816269320130
   netvis:
     owns_state: false
     rollback: pin-revert
     var: netvis_image
     image_workflow: .github/workflows/netvis-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: netvis
     single_homed_role: A
-    fleet: ghcr.io/{{ ghcr_org }}/netvis@sha256:89528e88c0814c4629d4c9facfb7083c005e4e9b4e74f48d6334cd3daf0cf053
+    fleet: ghcr.io/{{ ghcr_org }}/netvis:sha-1c02551@sha256:d82f38b4f3e51f64dad53ba35412ba9cab01c80e97e904a04efac6ec11e8cc51
   consistency-aggregator:
     owns_state: false
     rollback: pin-revert
@@ -333,10 +333,10 @@ components:
     var: crypto_posture_image
     image_workflow: .github/workflows/crypto-posture-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: crypto-posture
     deploy_playbook: crypto-posture-deploy.yml
-    fleet: ghcr.io/{{ ghcr_org }}/goat-crypto-posture@sha256:d7128303dcf829f7133d43239dc196f2803ce165c243eb0373288abc8fe620c3
+    fleet: ghcr.io/{{ ghcr_org }}/goat-crypto-posture:sha-1c02551@sha256:dd6c83144e7d78397231c4f7292e54b90c38b4e0a4529b5cc30f7e45b0d9eaa9
   fabric-crawler:
     owns_state: false
     rollback: pin-revert
@@ -346,9 +346,9 @@ components:
     var: fabric_crawler_image
     image_workflow: .github/workflows/fabric-crawler-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: fabric-crawler
-    fleet: ghcr.io/{{ ghcr_org }}/goat-fabric-crawler@sha256:06ba0657585cf2e07a0ca24b63ca135e7d9bdefb5d7b5405a9ca55195a46998c
+    fleet: ghcr.io/{{ ghcr_org }}/goat-fabric-crawler:sha-1c02551@sha256:757d02f7fef1a1a1c796d3adad16769e5a86d3517b6e13dab4f346d4b0c1a399
     single_homed_role: A
   fabric-health:
     owns_state: false
@@ -359,9 +359,9 @@ components:
     var: fabric_health_image
     image_workflow: .github/workflows/fabric-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: fabric-health
-    fleet: ghcr.io/{{ ghcr_org }}/goat-fabric-health@sha256:253970777185295252f3e30d4ee8096a85552af3bc9aa03f5d8b17751aff57ef
+    fleet: ghcr.io/{{ ghcr_org }}/goat-fabric-health:sha-1c02551@sha256:94234d90b96fc46c4096789bdad2fc1c1114ba07599c5a9e45925c43c8a9c10e
     single_homed_role: A
   goat-topology:
     owns_state: false
@@ -369,22 +369,22 @@ components:
     var: goat_topology_image
     image_workflow: .github/workflows/goat-topology-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: goat-topology
     deploy_playbook: topology-deploy.yml
     render_watch:
     - /opt/goat-topology/docker-compose.yml
-    fleet: ghcr.io/{{ ghcr_org }}/goat-topology@sha256:3a3d9311fd68544b81655aa8f5e9ce039703ad2bafc78a540cd47c104c3569f1
+    fleet: ghcr.io/{{ ghcr_org }}/goat-topology:sha-1c02551@sha256:03a79153d4f959bbf94f0c471eba61e685a858e8540bf934daf62856a6d84a19
   flashlight:
     owns_state: false
     rollback: pin-revert
     var: flashlight_image
     image_workflow: .github/workflows/flashlight-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: 88f56e710ec6925320c6b41a4d83b4f93ef1ab22
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: flashlight
     deploy_playbook: flashlight.yml
-    fleet: ghcr.io/{{ ghcr_org }}/flashlight@sha256:3042df91b7f2c5846719a5ef12862cf27da49ff125dccc211161187ce6f78af5
+    fleet: ghcr.io/{{ ghcr_org }}/flashlight:sha-1c02551@sha256:4852b7eddd681222be304d369caf19a2275b83f850f0ba1aa1b357b9cd6937ae
   grant-keyd:
     owns_state: true
     rollback: none
@@ -419,9 +419,9 @@ components:
     var: mesh_health_image
     image_workflow: .github/workflows/mesh-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: mesh-health
-    fleet: ghcr.io/{{ ghcr_org }}/goat-mesh-health@sha256:c788a98aa3ce8b3aa00afe91e86d935115a41b4894a1f949d90844e31c68f9ea
+    fleet: ghcr.io/{{ ghcr_org }}/goat-mesh-health:sha-1c02551@sha256:4bffee332f9f06f9b089fa74df151c06d5afbd5dd456fd96c289fcfd56cf6004
     single_homed_role: A
   node-net-health:
     owns_state: false
@@ -432,9 +432,9 @@ components:
     var: node_net_health_image
     image_workflow: .github/workflows/node-net-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: node-net-health
-    fleet: ghcr.io/{{ ghcr_org }}/goat-node-net-health@sha256:fc1741dc7b9035129acf9e0ec54d47adf39b097bdd39286618857f21caa2895a
+    fleet: ghcr.io/{{ ghcr_org }}/goat-node-net-health:sha-1c02551@sha256:7b371e199122b189d13403be0238aaa5123e177d0efd35de2d5aa307c27cee50
   ntp-health-pub:
     owns_state: false
     rollback: pin-revert
@@ -444,9 +444,9 @@ components:
     var: ntp_health_pub_image
     image_workflow: .github/workflows/ntp-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: ntp-health-pub
-    fleet: ghcr.io/{{ ghcr_org }}/goat-ntp-health-pub@sha256:327760d397571be90a6ade4181d5c3024374ce065ce28e2882b0f460aa1789db
+    fleet: ghcr.io/{{ ghcr_org }}/goat-ntp-health-pub:sha-1c02551@sha256:d3e14f404db2dcbaae0a7119ae6c9a8a796c6bc83853b459bbf822f3596377c8
   kratos-selfservice-ui:
     owns_state: true
     rollback: none
@@ -462,11 +462,11 @@ components:
     var: panoscope_image
     image_workflow: .github/workflows/panoscope-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: 88f56e710ec6925320c6b41a4d83b4f93ef1ab22
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: panoscope
     single_homed_role: A
     deploy_playbook: panoscope.yml
-    fleet: ghcr.io/{{ ghcr_org }}/panoscope@sha256:8f8f61b3f6090b3a37db94e5dea525d7fb67e521eda1861e5f226a2c9dd1eefe
+    fleet: ghcr.io/{{ ghcr_org }}/panoscope:sha-1c02551@sha256:777bed931c49270e78b99e749b8e5d4beb980c11d4a73ee99f9cdd355d1fd0a3
   presence-health:
     owns_state: false
     rollback: pin-revert
@@ -476,9 +476,9 @@ components:
     var: presence_health_image
     image_workflow: .github/workflows/presence-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: presence-health
-    fleet: ghcr.io/{{ ghcr_org }}/goat-presence-health@sha256:88a12cf48c1dd9868659d573f3895ebff5accdce6537ac08007fad5166ed5a8e
+    fleet: ghcr.io/{{ ghcr_org }}/goat-presence-health:sha-1c02551@sha256:21a5b507b963a14debc8fce50ce39fed64f7e28ff5cccaf4e26c2fe26fd803f1
     single_homed_role: A
   stethoscope:
     owns_state: false
@@ -486,10 +486,10 @@ components:
     var: stethoscope_image
     image_workflow: .github/workflows/stethoscope-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: stethoscope
     deploy_playbook: stethoscope.yml
-    fleet: ghcr.io/{{ ghcr_org }}/stethoscope@sha256:66b41440561660adff5024ccd679aad6b16779c50b81458207011bfbd47c2b31
+    fleet: ghcr.io/{{ ghcr_org }}/stethoscope:sha-1c02551@sha256:9837673632857e53242a8b13a33901c51280a9b8fdc7689f9f144683d309bbd1
   time-health:
     owns_state: false
     rollback: pin-revert
@@ -499,14 +499,14 @@ components:
     var: time_health_image
     image_workflow: .github/workflows/time-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: time-health
-    fleet: ghcr.io/{{ ghcr_org }}/goat-time-health@sha256:d875d0d11ca1fe236367cdae109975ddd6e03cc2ebc2cac09c730b5b0fb32bec
+    fleet: ghcr.io/{{ ghcr_org }}/goat-time-health:sha-1c02551@sha256:0e7b56af343fa557ee8d1f4819dcc33c04be9b96e1edae01cd11a79977bc78e3
     single_homed_role: A
   # The reader beside a Zenoh router that turns its timestamp-rejection log lines
   # into a per-peer reading (ADR 1232, roles/peer-health). Built in goatstuff by
   # peer-health-image.yml; the digest is the multi-arch index published from
-  # goatstuff main at 5ba1191.
+  # goatstuff main at 1c02551.
   peer-health:
     owns_state: false
     rollback: pin-revert
@@ -516,10 +516,10 @@ components:
     var: peer_health_image
     image_workflow: .github/workflows/peer-health-image.yml
     image_repository: USAREUR-AF/goatstuff
-    source_commit: 5ba119107057e1ab0e0fcf6d127a219d57b48480
+    source_commit: 1c02551d68df39f1c40b90e56953079075084f12
     ledger_component: peer-health
     deploy_playbook: peer-health-deploy.yml
-    fleet: ghcr.io/{{ ghcr_org }}/goat-peer-health@sha256:99765edd5097aecd3a262ba2b34f3b1348583360c15088384075a4883d5474a7
+    fleet: ghcr.io/{{ ghcr_org }}/goat-peer-health:sha-1c02551@sha256:67529f5c52fd94de9d7e4e57ae4000093fa85d3e63ce057db312101588b5de69
     single_homed_role: A
   e2e-canary:
     owns_state: false

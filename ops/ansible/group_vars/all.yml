@@ -450,7 +450,7 @@ presence_health_site: "nova-a"
 # generated pins.yml overrides these.
 onboard_runner_image: "ghcr.io/{{ ghcr_org }}/onboard-runner@sha256:3ed6f8dc01bfcaa8063029cbf2b7cff3cd4314aa293b17a2f4240357d0b4b444"
 kratos_selfservice_ui_image: "ghcr.io/{{ ghcr_org }}/kratos-selfservice-ui-node-patched:sha-ef94e9a@sha256:618352eac1cfe374e855afead991dda62373f82a983bf5f2d2be3e6153b02f8c"
-presence_health_image: "ghcr.io/{{ ghcr_org }}/goat-presence-health@sha256:88a12cf48c1dd9868659d573f3895ebff5accdce6537ac08007fad5166ed5a8e"
+presence_health_image: "ghcr.io/{{ ghcr_org }}/goat-presence-health:sha-1c02551@sha256:21a5b507b963a14debc8fce50ce39fed64f7e28ff5cccaf4e26c2fe26fd803f1"
 # === end oss-generic roles-g4 ===
 
 # ---------------------------------------------------------------------------
@@ -500,9 +500,9 @@ id_admin_console_image_compose_fallback: "ghcr.io/{{ ghcr_org }}/goat-id-console
 # component's row in ops/pins/fleet-pins.yaml, rendered into
 # group_vars/<member>/pins.yml for every listed goatnet; these three lines
 # carry the same `fleet:` value and change with it.
-mesh_health_image: "ghcr.io/{{ ghcr_org }}/goat-mesh-health@sha256:c788a98aa3ce8b3aa00afe91e86d935115a41b4894a1f949d90844e31c68f9ea"
-node_net_health_image: "ghcr.io/{{ ghcr_org }}/goat-node-net-health@sha256:fc1741dc7b9035129acf9e0ec54d47adf39b097bdd39286618857f21caa2895a"
-ntp_health_pub_image: "ghcr.io/{{ ghcr_org }}/goat-ntp-health-pub@sha256:327760d397571be90a6ade4181d5c3024374ce065ce28e2882b0f460aa1789db"
+mesh_health_image: "ghcr.io/{{ ghcr_org }}/goat-mesh-health:sha-1c02551@sha256:4bffee332f9f06f9b089fa74df151c06d5afbd5dd456fd96c289fcfd56cf6004"
+node_net_health_image: "ghcr.io/{{ ghcr_org }}/goat-node-net-health:sha-1c02551@sha256:7b371e199122b189d13403be0238aaa5123e177d0efd35de2d5aa307c27cee50"
+ntp_health_pub_image: "ghcr.io/{{ ghcr_org }}/goat-ntp-health-pub:sha-1c02551@sha256:d3e14f404db2dcbaae0a7119ae6c9a8a796c6bc83853b459bbf822f3596377c8"
 # The goatnet whose measurement the MinIO delete-marker alert description cites.
 minio_delete_marker_evidence_site: "ZAGROS"
 # --- end oss-generic roles-g3 -----------------------------------------------
