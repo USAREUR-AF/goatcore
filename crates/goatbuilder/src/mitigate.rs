@@ -376,21 +376,48 @@ fn write_record(path: &Path, r: &Record) -> Result<()> {
     write_record_with(path, r, std::io::Write::write_all)
 }
 
-/// Writes the record through `put`, which puts the bytes into an open file.
+/// Writes the record through `put`, which puts the bytes into an open file. The text goes
+/// to a temporary file in the same directory, is synced, and is renamed over the record,
+/// so a write that stops part way leaves the old record whole.
 fn write_record_with(
     path: &Path,
     r: &Record,
     put: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) -> Result<()> {
     let text = serde_yaml::to_string(r).map_err(|e| refuse(format!("record: {e}")))?;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| refuse(format!("{}: {e}", d.display())))?;
-    }
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(dir).map_err(|e| refuse(format!("{}: {e}", dir.display())))?;
     let text =
         format!("# ADR 1340 decision 2: written by goatbuilder mitigate. Commit it.\n{text}");
-    let mut f =
-        std::fs::File::create(path).map_err(|e| refuse(format!("{}: {e}", path.display())))?;
-    put(&mut f, text.as_bytes()).map_err(|e| refuse(format!("{}: {e}", path.display())))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    // Not *.yaml, so open_record never reads a temporary file left by a killed process.
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        put(&mut f, text.as_bytes())?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(refuse(format!("{}: {e}", tmp.display())));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(refuse(format!(
+            "{} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        )));
+    }
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| refuse(format!("{}: {e}", dir.display())))
 }
 
 /// The goatnets the component runs on, each with its member groups and its ledger; a

@@ -552,16 +552,16 @@ components:
         lift: [mitigate-lift]
       degrades: "The goat docs site is unreachable: Traefik answers 404 for its hostname."
       # Thrown (exit 0) when the route file is gone and Traefik, on this host, answers 404
-      # for the hostname (a second file declaring the same Host() rule would still serve
-      # it). Lifted (exit 1) when the route file is back. Anything else, Traefik down or
-      # slow included, exits 2: no answer, neither thrown nor lifted.
+      # for the hostname and curl completes (a second file declaring the same Host() rule
+      # would still serve it). Lifted (exit 1) when the route file is back. Anything else,
+      # Traefik down or slow included, exits 2: no answer, neither thrown nor lifted.
       verify: >-
         d='{{ traefik_dynamic_dir | default("/etc/traefik/dynamic") }}';
         h='{{ goat_docs_hostname | default("docs." ~ site_id ~ "." ~ site_dns_zone) }}';
         test ! -e "$d/goat-docs.yml" || exit 1;
         for i in 1 2 3 4 5 6 7 8 9 10; do
-        c=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' --resolve "$h:443:127.0.0.1" "https://$h/");
-        [ "$c" = 404 ] && exit 0; sleep 1; done; exit 2
+        c=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' --resolve "$h:443:127.0.0.1" "https://$h/") && [ "$c" = 404 ] && exit 0;
+        sleep 1; done; exit 2
       drill: null
   # Opt-in services (`opt_in: true`): each runs only on a goatnet whose row
   # lists it under `opt_in:`, so these rows move no other goatnet's resolved
