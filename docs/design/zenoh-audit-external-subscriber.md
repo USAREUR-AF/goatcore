@@ -77,8 +77,8 @@ and handling decision before further archival; existing locks must be respected.
 
 | Part | Status |
 |---|---|
-| Metadata-only writer, its role settings, the image-label gate and GB-612 | built |
-| Fleet pin, role default, new-site start, existing-site refusal, storage certificate and name, example site, load test | designed, not built |
+| Metadata-only writer, its role settings, the image-label gate and GB-612; the load test with either writer | built |
+| Fleet pin, role default, new-site start, existing-site refusal, storage certificate and name, example site | designed, not built |
 
 goatcore's fleet pin moves to the metadata-only writer (`cutover: v2`), at goatstuff `1c02551d68` or a later
 build. A new site starts with it. A site that already ran the older writer is refused until a person has followed
