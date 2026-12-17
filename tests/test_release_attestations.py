@@ -9,7 +9,6 @@ image a goatcore workflow pushes (ADR 1318, docs/design/sbom-and-provenance.md
 section 6). These cases run its rules on small workflows, then the checker on
 this tree."""
 import importlib.util
-import re
 import subprocess
 import sys
 import textwrap
@@ -138,6 +137,14 @@ class ReleaseFiles(unittest.TestCase):
                      'curl -sS -X POST --data-binary @dist/tool "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/1/assets?name=tool"'):
             self.assertTrue(has(check({"a.yml": workflow(run(line))}), "without an actions/attest-build-provenance step"), line)
         self.assertEqual(check({"v.yml": workflow(run('gh -R "$GITHUB_REPOSITORY" release view "$TAG"'))}), [])
+
+    def test_gh_flags_between_release_and_its_command_are_assets(self):
+        for line in ('gh release -R o/r upload "$TAG" dist/tool',
+                     'gh release --repo=o/r create "$TAG" dist/tool',
+                     'gh -R o/r release --repo o/r upload "$TAG" dist/tool'):
+            self.assertTrue(has(check({"a.yml": workflow(run(line))}), "without an actions/attest-build-provenance step"), line)
+        for line in ('gh release -R o/r view "$TAG"', 'gh release --repo=o/r create "$TAG" --notes x'):
+            self.assertEqual(check({"v.yml": workflow(run(line))}), [], line)
 
     def test_a_composite_action_that_publishes_or_pushes_is_refused(self):
         def action(step):
@@ -327,6 +334,8 @@ class ApprovedSteps(unittest.TestCase):
         self.assertEqual(got, [mod.APPROVED + ": the line for other.yml | j | Gone matches no verify step: remove it"])
         got = check({"r.yml": self.BASE}, approved=self.LINES + "\nr.yml | attest | x | both | sha256:1")
         self.assertTrue(has(got, "not `workflow | job | step | provenance, sbom or provenance+sbom | sha256:<digest>`"), got)
+        got = check({"r.yml": self.BASE}, approved=self.LINES + "\n" + self.LINES.splitlines()[0])
+        self.assertTrue(has(got, "a second line for r.yml | attest | Verify the attestations: keep one"), got)
 
     def test_a_verify_step_needs_a_name_it_alone_has_in_its_job(self):
         twice = "\n      - name: Verify the attestations\n        run: echo done"

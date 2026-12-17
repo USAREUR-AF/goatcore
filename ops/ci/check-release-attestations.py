@@ -128,16 +128,18 @@ def joined_lines(script):
     return re.sub(r"\\\n\s*", " ", script).splitlines()
 
 
-# gh, then any global flags (`gh -R owner/repo release upload`), then the command.
-GH = r"\bgh(?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+(?!release\b)[^\s-]\S*)?)*\s+"
+# Global flags, as `gh -R owner/repo release upload` and `gh release -R owner/repo upload`
+# write them: a flag, then its value unless the value is the next command word.
+FLAGS = r"(?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+(?!(?:release|upload|create)\b)[^\s-]\S*)?)*"
+GH = r"\bgh" + FLAGS + r"\s+release" + FLAGS + r"\s+"
 
 
 def gh_release_files(line):
     """True when a `gh release upload`, a `gh release create` given files, or a call
     to GitHub's upload host (uploads.github.com: `gh api`, curl) is on the line."""
-    if re.search(GH + r"release\s+upload\b", line) or "uploads.github.com" in line:
+    if re.search(GH + r"upload\b", line) or re.search(r"\buploads\.github\.com\b", line):
         return True
-    m = re.search(GH + r"release\s+create\b(.*)", line)
+    m = re.search(GH + r"create\b(.*)", line)
     if not m:
         return False
     # A word is a run of quoted and unquoted parts, so --title="Release notes" is one.
@@ -515,6 +517,9 @@ def parse_approved(text):
         cells = [c.strip() for c in line.split(" | ")]
         if len(cells) != 5 or cells[3] not in KINDS or not re.fullmatch(r"sha256:[0-9a-f]{64}", cells[4]):
             bad.append(f"{APPROVED} line {n}: not `workflow | job | step | provenance, sbom or provenance+sbom | sha256:<digest>`")
+            continue
+        if tuple(cells[:3]) in out:
+            bad.append(f"{APPROVED} line {n}: a second line for {' | '.join(cells[:3])}: keep one")
             continue
         out[tuple(cells[:3])] = (KINDS[cells[3]], cells[4])
     return out, bad

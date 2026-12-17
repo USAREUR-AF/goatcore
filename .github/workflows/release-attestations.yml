@@ -21,6 +21,7 @@ on:
       - 'ops/ci/check-release-attestations.py'
       - 'ops/ci/release-verify-steps.txt'
       - 'tests/test_release_attestations.py'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   push:
     branches: [main]
     paths:
@@ -49,7 +50,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python3 -c "import yaml" || pip install --no-cache-dir pyyaml==6.0.2
+      - run: python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       - name: the checker's rules, on small workflows
         run: python3 tests/test_release_attestations.py -v
       - name: the checker, on this tree
