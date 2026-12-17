@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +156,55 @@ func TestSweepRecoverySessions(t *testing.T) {
 	n, err := s.SweepRecoverySessions(context.Background())
 	if err != nil || n != 1 || strings.Join(deleted, ",") != "recent-code" {
 		t.Fatalf("ended %d (%v), deleted %v", n, err, deleted)
+	}
+}
+
+// A code used in the last minute of its lifespan, and a console that was down
+// when that session's hour passed: the first sweep after the outage ends it.
+func TestSweepRecoverySessionsAfterAnOutageAtTheEndOfTheLifespan(t *testing.T) {
+	s := newOnboardTestServer(t)
+	now := time.Now()
+	usedAt := now.Add(-4 * time.Hour) // its hour passed three hours ago
+	mintedAt := usedAt.Add(-s.recoveryLifespan() + 30*time.Second)
+	var mu sync.Mutex
+	var deleted []string
+	kr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/identities/late/sessions":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "late-code", "active": true,
+				"authentication_methods": []map[string]any{{"method": "code_recovery", "completed_at": usedAt.UTC().Format(time.RFC3339)}}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/identities/late":
+			_, _ = w.Write([]byte(`{"id":"late","traits":{"email":"u@example.org"}}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/sessions/"):
+			mu.Lock()
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/admin/sessions/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer kr.Close()
+	s.Kratos = map[string]*kratos.Client{"tenant": kratos.NewClient(kr.URL)}
+	if _, err := s.Onboard.RecordRecoveryMint(context.Background(), onboardstore.RecoveryMint{Subject: "late", Minter: "m", MintedAt: mintedAt.Unix(), ExpiresAt: mintedAt.Add(s.recoveryLifespan()).Unix(), Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.SweepRecoverySessions(context.Background())
+	if err != nil || n != 1 || strings.Join(deleted, ",") != "late-code" {
+		t.Fatalf("ended %d (%v), deleted %v", n, err, deleted)
+	}
+}
+
+// The sweep's window is only right while kratosSessionLifespan is what the ory
+// role renders.
+func TestKratosSessionLifespanMatchesTheRole(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "ansible", "roles", "ory", "templates", "ory", "kratos.yaml.j2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\nsession:\n  lifespan: " + strconv.Itoa(int(kratosSessionLifespan.Hours())) + "h\n"
+	if !strings.Contains(string(b), want) {
+		t.Fatalf("kratos.yaml.j2 does not render session.lifespan as %s", kratosSessionLifespan)
 	}
 }
 

@@ -22,6 +22,10 @@ import (
 // added after it (ADR 1319 decision 11).
 const recoverySessionHour = time.Hour
 
+// kratosSessionLifespan is session.lifespan in the ory role's kratos.yaml.j2,
+// the same on every deployment. It is how long a session nobody ends lives.
+const kratosSessionLifespan = 24 * time.Hour
+
 // recoverySessionEnd is one session the rule ends, and why.
 type recoverySessionEnd struct {
 	SessionID string
@@ -140,15 +144,19 @@ func (s *Server) handlePasskeyRegistered(w http.ResponseWriter, r *http.Request)
 }
 
 // SweepRecoverySessions is §4b item 3: for every identity with a code minted
-// within the recovery lifespan plus an hour, it ends the code sessions the
-// rule names. It keeps no state; the mint record and Kratos are its inputs.
+// within the recovery lifespan plus an hour plus a session's lifespan, it ends
+// the code sessions the rule names. A code used in its last minute opens a
+// session due to end at mint + lifespan + an hour; the session lifespan on top
+// keeps its identity in the sweep for as long as that session can live, so a
+// console that was down when the hour passed still ends it.
+// It keeps no state; the mint record and Kratos are its inputs.
 // A failure for one identity is logged and the sweep goes on to the next.
 func (s *Server) SweepRecoverySessions(ctx context.Context) (int, error) {
 	if err := s.recoverySweepReady(); err != nil {
 		return 0, err
 	}
 	cli := s.Kratos["tenant"]
-	since := time.Now().Add(-(s.recoveryLifespan() + recoverySessionHour)).Unix()
+	since := time.Now().Add(-(s.recoveryLifespan() + recoverySessionHour + kratosSessionLifespan)).Unix()
 	subjects, err := s.Onboard.RecentRecoveryMintSubjects(ctx, since)
 	if err != nil {
 		return 0, err
