@@ -56,7 +56,7 @@ hmac = "0.12"
 pem = "3"
 # Self-claims: leaf certs carry Ed25519 keys (signed by the P-256 CA) —
 # claim artifacts are signed/verified with the leaf key.
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 # `verify`: federate init picks the root that signed the profile certificate's
 # chain by verifying that signature against each bundle root (#1289). Not the
 # P-256-only check in names.rs: the offline CA's X.509 root is Ed25519

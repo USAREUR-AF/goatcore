@@ -57,7 +57,7 @@ toml = "1.1"
 shlex = "2"
 # `federate` phase 5: our verifying key, derived from the seed that signs our
 # package, shown to be read aloud.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # `update`: SHA256SUMS's keyless signature checked in process (src/update/signature.rs):
 # ECDSA and Ed25519 by ring, certificates by x509-parser. Both were already linked
 # (ring through rustls, x509-parser through goat-federation), so nothing new is built.
