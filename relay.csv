@@ -17,3 +17,6 @@ utc,commit,trigger,runner,cpu_model,transport,flows,metric,value,unit,tls_mode,b
 2026-12-17T21:21:22Z,81564e52112bf7960fbeffb0f11c489d11f1dbd1,push,ubuntu-24.04,AMD EPYC 9V74 80-Core Processor,ws-tls,1,throughput,319.8,Mbit/s,kernel,,,baseline 1/10
 2026-12-17T21:21:22Z,81564e52112bf7960fbeffb0f11c489d11f1dbd1,push,ubuntu-24.04,AMD EPYC 9V74 80-Core Processor,ws-tls,8,throughput,1047.3,Mbit/s,kernel,,,baseline 1/10
 2026-12-17T21:21:22Z,81564e52112bf7960fbeffb0f11c489d11f1dbd1,push,ubuntu-24.04,AMD EPYC 9V74 80-Core Processor,ws-tls,8,peak_rss,13204.0,KiB,kernel,,,baseline 1/10
+2026-12-18T13:27:46Z,d9ed08676e44f89ec3dcd7e05cff314e66764202,push,ubuntu-24.04,INTEL(R) XEON(R) PLATINUM 8573C,ws-tls,1,throughput,361.0,Mbit/s,kernel,,,baseline 0/10
+2026-12-18T13:27:46Z,d9ed08676e44f89ec3dcd7e05cff314e66764202,push,ubuntu-24.04,INTEL(R) XEON(R) PLATINUM 8573C,ws-tls,8,throughput,724.2,Mbit/s,kernel,,,baseline 0/10
+2026-12-18T13:27:46Z,d9ed08676e44f89ec3dcd7e05cff314e66764202,push,ubuntu-24.04,INTEL(R) XEON(R) PLATINUM 8573C,ws-tls,8,peak_rss,11592.0,KiB,kernel,,,baseline 0/10
