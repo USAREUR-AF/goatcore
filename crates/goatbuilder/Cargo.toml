@@ -72,7 +72,7 @@ tempfile = "3"
 # Golden command tests, the same framework and conventions as goat-cli
 # (crates/goat-cli/tests/cli_golden.rs): `.toml` cases in tests/cmd/,
 # regenerated with `TRYCMD=overwrite cargo test -p goatbuilder --test cli_golden`.
-trycmd = "0.15"
+trycmd = "1.2"
 # update/signature.rs: a certificate no trusted CA issued.
 rcgen = "0.14"
 # tests/support/sigstore.rs: certificate validity windows for the stand-in Sigstore.
