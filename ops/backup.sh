@@ -116,6 +116,25 @@ run_remote "rm -rf $REMOTE_TMP"
 echo "  Snapshot saved: $SNAPSHOT_PATH/"
 echo "  Tarball: $TARBALL"
 
+# Print the closing block for a backup whose 1Password copy was not made and
+# exit with the status given as $1. The upload is part of the backup as the
+# header describes it, so a backup without it is not a success; the restore
+# steps printed for a complete backup name the 1Password item and do not
+# apply here.
+finish_local_only() {
+  echo ""
+  echo "============================================"
+  echo "  Local snapshot only - the 1Password copy was not made"
+  echo "============================================"
+  echo ""
+  echo "  Local snapshot: $SNAPSHOT_PATH/"
+  echo "  Tarball:        $TARBALL"
+  echo ""
+  echo "  Upload manually when 1Password is available:"
+  echo "    op document create '$TARBALL' --title '$SNAPSHOT_NAME' --vault Private"
+  exit "$1"
+}
+
 # --------------------------------------------------
 # Step 4: Upload to 1Password
 # --------------------------------------------------
@@ -124,8 +143,7 @@ echo "[4/4] Uploading to 1Password..."
 if ! command -v op >/dev/null 2>&1; then
   echo "  WARNING: 1Password CLI (op) not installed. Skipping upload."
   echo "  Install: brew install 1password-cli"
-  echo "  Manual upload: op document create '$TARBALL' --title '$SNAPSHOT_NAME' --vault Private"
-  exit 0
+  finish_local_only 2
 fi
 
 # Check if signed in
@@ -136,10 +154,7 @@ if ! op account get >/dev/null 2>&1; then
   else
     echo "  Run: eval \$(op signin)"
     echo "  Then re-run this script."
-    echo ""
-    echo "  Or upload manually:"
-    echo "    op document create '$TARBALL' --title '$SNAPSHOT_NAME' --vault Private"
-    exit 0
+    finish_local_only 3
   fi
 fi
 
@@ -148,8 +163,8 @@ ITEM_TITLE="$SNAPSHOT_NAME"
 if op document create "$TARBALL" --title "$ITEM_TITLE" --vault Private 2>/dev/null; then
   echo "  Uploaded to 1Password: $ITEM_TITLE (vault: Private)"
 else
-  echo "  Upload failed. Try manually:"
-  echo "    op document create '$TARBALL' --title '$SNAPSHOT_NAME' --vault Private"
+  echo "  Upload failed."
+  finish_local_only 4
 fi
 
 echo ""
