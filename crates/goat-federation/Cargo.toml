@@ -20,7 +20,7 @@ serde_json = "1"
 toml = "1.1"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 pem = "3"
 sha2 = "0.10"
 # `verify`: init picks the root that signed the profile certificate's chain by
