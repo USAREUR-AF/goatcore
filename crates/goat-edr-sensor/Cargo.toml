@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-aya = { version = "0.13.1", default-features = false }
+aya = { version = "0.16.0", default-features = false }
 goat-edr-sensor-common = { version = "0.1.0", path = "../goat-edr-sensor-common", features = ["user"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
