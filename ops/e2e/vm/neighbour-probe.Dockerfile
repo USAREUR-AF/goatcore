@@ -4,7 +4,7 @@
 # loaded onto the goatlite under test by ops/e2e/neighbour-probe/run-founder.sh. It sits in
 # ops/e2e/vm/, whose pinned bases Dependabot already refreshes (.github/dependabot.yml).
 # The base is pinned by digest, the ubuntu:24.04 release the CI apt cache holds packages for.
-FROM ubuntu:noble-20261024.1@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+FROM ubuntu:noble-20261120.1@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UBUNTU_MIRROR=
 # CI passes the runner's Ubuntu mirror (.github/actions/apt-failover); unset, the image's sources stay.
 RUN if [ -n "$UBUNTU_MIRROR" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then \
