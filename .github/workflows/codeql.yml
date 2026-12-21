@@ -136,7 +136,7 @@ jobs:
             --go-grpc_out=. --go-grpc_opt=module=github.com/usareur-af/goatcore/signal-server \
             proto/signalexchange.proto proto/federation.proto
 
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         id: init
         with:
           languages: ${{ matrix.language }}
@@ -174,7 +174,7 @@ jobs:
             exit 1
           fi
 
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         id: analyze
         with:
           category: "/language:${{ matrix.language }}"
