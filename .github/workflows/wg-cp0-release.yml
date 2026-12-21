@@ -339,7 +339,7 @@ jobs:
           test -s release-assets/wg-cp0.intoto.jsonl
           test -s release-assets/wg-cp0.spdx.intoto.jsonl
           (cd release-assets && sha256sum -c SHA256SUMS)
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           files: release-assets/*
