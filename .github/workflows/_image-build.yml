@@ -149,7 +149,7 @@ jobs:
             org.opencontainers.image.title=${{ env.IMAGE_TITLE }}
             org.opencontainers.image.description=${{ inputs.description }}
           cache-from: type=gha,scope=${{ inputs.tag_prefix }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ inputs.tag_prefix }}-${{ matrix.arch }},ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}-{1},ignore-error=true', inputs.tag_prefix, matrix.arch) || '' }}
           # The attestations are signed in the merge job (ADR 1318); BuildKit's
           # unsigned ones would add an entry to the index and change its digest.
           provenance: false

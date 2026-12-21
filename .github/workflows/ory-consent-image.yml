@@ -198,7 +198,7 @@ jobs:
             org.opencontainers.image.title=kratos-selfservice-ui-node-patched
             org.opencontainers.image.description=oryd/kratos-selfservice-ui-node + identity groups forwarding into JWT id_token (Block 82B-rbac)
           cache-from: type=gha,scope=ory-consent-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=ory-consent-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=ory-consent-{0},ignore-error=true', matrix.arch) || '' }}
           outputs: |
             type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ (vars.GOAT_PUBLISH == 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) }}
 

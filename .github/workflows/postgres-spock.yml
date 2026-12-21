@@ -219,7 +219,7 @@ jobs:
           load: true
           tags: postgres-spock:smoke
           cache-from: type=gha,scope=postgres-spock
-          cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=postgres-spock,ignore-error=true' || '' }}
       # The build did not finish (an outside package source down): when only
       # conf/ or init/ changed, the published image with this change's conf/ and
       # init/ (ci-image.sh overlay, its image id in the log); a change to the
@@ -786,7 +786,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=postgres-spock
-          cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=postgres-spock,ignore-error=true' || '' }}
 
       # A push that changed only conf/ or init/ whose source build did not
       # finish (the reproducible job compared the layered image instead):

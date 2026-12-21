@@ -99,8 +99,12 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.100.0'
-      - name: Cache cargo registry + build target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored on every ref, saved on main only: a copy saved on a pull request is read by
+      # that pull request alone and counts against the repository's 10 GB
+      # (docs/design/ci-discipline.md, "Actions cache").
+      - name: Restore cargo registry + build target
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -136,6 +140,15 @@ jobs:
       - name: Build goat and goatbuilder
         working-directory: crates
         run: cargo build --release --locked -p goat-cli -p goatbuilder
+      - name: Save cargo registry + build target (main)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       # The runner on a checkout shaped like the public one (no group_vars pins.yml, no
       # goatbuilder.yaml, no goatnet in fleet-pins.yaml): it prepares both sovereigns
       # from files every checkout carries (docs/tutorials/04-two-sovereigns.md).

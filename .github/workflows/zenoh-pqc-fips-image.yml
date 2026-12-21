@@ -109,7 +109,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=zenoh-pqc-fips-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=zenoh-pqc-fips-${{ matrix.arch }},ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=zenoh-pqc-fips-{0},ignore-error=true', matrix.arch) || '' }}
       - name: Build probe stage (${{ matrix.arch }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
