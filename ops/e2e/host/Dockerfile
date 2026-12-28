@@ -4,7 +4,7 @@
 # the docker CLI and compose plugin talking to the runner's daemon through the
 # mounted socket. The ledger role writes /var/lib/goat/<component>/ here exactly
 # as on a Thor.
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG UBUNTU_MIRROR=
 # CI passes the runner's Ubuntu mirror (.github/actions/apt-failover); unset, the image's sources stay.
 RUN if [ -n "$UBUNTU_MIRROR" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then \

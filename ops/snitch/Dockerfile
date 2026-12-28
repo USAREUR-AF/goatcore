@@ -5,7 +5,7 @@
 # Windows operator laptop) can download a working probe binary from the
 # collector at /bin/snitch?os=<goos>&arch=<goarch>. CGO_ENABLED=0 across
 # all targets — pure Go, no native deps.
-FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 WORKDIR /src
 # The Go Cryptographic Module v1.0.0 (CMVP certificate 5247), for the server and the six
 # probe binaries; cmd/snitch/fips.go sets fips140=only.
@@ -25,7 +25,7 @@ RUN set -eux; \
     done
 
 # Stage 2 — Runtime (needs ping, arp, ip, avahi-browse for probing on Linux)
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     iputils-ping \
