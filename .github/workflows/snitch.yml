@@ -111,7 +111,7 @@ jobs:
           cache-dependency-path: ops/snitch/go.sum
       - run: go vet ./...
       - name: golangci-lint (Block 50A.3 — strict config)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.12.1
           working-directory: ops/snitch
@@ -474,7 +474,7 @@ jobs:
             test -s "release-assets/$asset.sigstore.json"
           done 3< release-assets/SHA256SUMS
       - name: Create or update Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: release-assets/*
           generate_release_notes: true
