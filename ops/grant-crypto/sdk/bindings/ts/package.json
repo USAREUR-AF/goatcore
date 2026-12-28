@@ -21,10 +21,10 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "koffi": "3.5.0"
+    "koffi": "3.5.1"
   },
   "devDependencies": {
-    "typescript": "7.0.2",
-    "@types/node": "26.6.11"
+    "typescript": "7.1.2",
+    "@types/node": "26.6.12"
   }
 }
